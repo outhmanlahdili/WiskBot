@@ -126,14 +126,47 @@ pub fn curated_models_for_provider(provider: &str) -> Vec<String> {
             "gemma2-9b-it".to_string(),
         ],
         "openrouter" => vec![
-            "meta-llama/llama-3.3-70b-instruct:free".to_string(),
-            "google/gemini-2.0-flash-exp:free".to_string(),
-            "qwen/qwen-2.5-coder-32b-instruct:free".to_string(),
-            "deepseek/deepseek-r1:free".to_string(),
+            "openrouter/free".to_string(),
+            "z-ai/glm-5.3:free".to_string(),
+            "nvidia/nemotron-3.5-lightning:free".to_string(),
+            "google/gemma-4-31b-it:free".to_string(),
         ],
         "lmstudio" => vec!["local-model".to_string()],
         _ => vec!["llama3.2".to_string(), "qwen2.5-coder".to_string()],
     }
+}
+
+fn select_catalog_models(provider: &str, raw_ids: Vec<String>, limit: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let valid: Vec<String> = raw_ids
+        .into_iter()
+        .filter(|id| validate_model_id(provider, id).is_ok() && seen.insert(id.clone()))
+        .collect();
+
+    if provider != "openrouter" {
+        return valid.into_iter().take(limit).collect();
+    }
+
+    let mut router_free = Vec::new();
+    let mut tagged_free = Vec::new();
+    let mut paid = Vec::new();
+
+    for id in valid {
+        if id == "openrouter/free" {
+            router_free.push(id);
+        } else if id.ends_with(":free") && !id.starts_with("scaledown/toolcall") {
+            tagged_free.push(id);
+        } else {
+            paid.push(id);
+        }
+    }
+
+    router_free
+        .into_iter()
+        .chain(tagged_free)
+        .chain(paid)
+        .take(limit)
+        .collect()
 }
 
 fn shared_http_client() -> Result<&'static Client, CoreError> {
@@ -365,17 +398,17 @@ pub async fn check_provider_health(
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let body = read_bounded_json(resp, MAX_HEALTH_BODY_BYTES).await;
-                    let mut models: Vec<String> = body
+                    let raw_models: Vec<String> = body
                         .get("data")
                         .and_then(|v| v.as_array())
                         .map(|arr| {
                             arr.iter()
                                 .filter_map(|m| m.get("id").and_then(|n| n.as_str()))
                                 .map(str::to_string)
-                                .take(40)
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let mut models = select_catalog_models(provider, raw_models, 40);
                     if models.is_empty() && provider != "lmstudio" {
                         models = curated_models_for_provider(provider);
                     }
@@ -1147,5 +1180,27 @@ mod tests {
         assert!(res.requires_api_key);
         assert!(!res.has_api_key);
         assert!(!res.models.is_empty());
+    }
+
+    #[test]
+    fn openrouter_catalog_prioritizes_free_models_and_skips_invalid_ids() {
+        let raw = vec![
+            "openai/gpt-paid".to_string(),
+            "~alias/invalid:free".to_string(),
+            "google/gemma-4-31b-it:free".to_string(),
+            "anthropic/claude-paid".to_string(),
+            "openrouter/free".to_string(),
+            "z-ai/glm-5.3:free".to_string(),
+        ];
+        let selected = select_catalog_models("openrouter", raw, 4);
+        assert_eq!(
+            selected,
+            vec![
+                "openrouter/free",
+                "google/gemma-4-31b-it:free",
+                "z-ai/glm-5.3:free",
+                "openai/gpt-paid",
+            ]
+        );
     }
 }

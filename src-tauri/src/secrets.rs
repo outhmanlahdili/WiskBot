@@ -62,3 +62,299 @@ pub fn resolve_provider_secret(provider: &str) -> Result<(Option<String>, String
     }
     Ok((None, "none".to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires live OpenRouter API key in OS keyring and network access"]
+    fn live_openrouter_free_model_smoke_test() {
+        tauri::async_runtime::block_on(async {
+            let (api_key, key_source) =
+                resolve_provider_secret("openrouter").expect("read openrouter secret");
+            assert!(
+                api_key.is_some(),
+                "expected OpenRouter API key in OS keyring or OPENROUTER_API_KEY env var"
+            );
+            println!("Keyring check OK (source={key_source})");
+
+            let health = wiskbot_core::check_provider_health(
+                "openrouter",
+                None,
+                api_key.as_deref(),
+                &key_source,
+            )
+            .await
+            .expect("provider health call");
+            println!(
+                "Health: available={}, auth_error={}, status={}, top_models={:?}",
+                health.available,
+                health.auth_error,
+                health.status_message,
+                health.models.iter().take(6).collect::<Vec<_>>()
+            );
+            assert!(health.available, "OpenRouter health check failed: {}", health.status_message);
+            assert!(!health.auth_error, "OpenRouter auth failed");
+            assert_eq!(
+                health.models.first().map(String::as_str),
+                Some("openrouter/free"),
+                "expected openrouter/free first in model list"
+            );
+
+            // Try free models in order (handles transient upstream 429 on individual free slugs).
+            let candidates = [
+                "openrouter/free",
+                "google/gemma-4-31b-it:free",
+                "google/gemma-4-26b-a4b-it:free",
+                "scaledown/toolcall-fast:free",
+            ];
+            let mut succeeded_model = None;
+            let mut reply = String::new();
+            let mut last_err = String::new();
+
+            for model_id in candidates {
+                let cfg = wiskbot_core::ProviderRequestConfig {
+                    provider: "openrouter".to_string(),
+                    model_id: model_id.to_string(),
+                    base_url: None,
+                    api_key: api_key.clone(),
+                    temperature: 0.2,
+                };
+                let messages = vec![
+                    wiskbot_core::ProviderMessage {
+                        role: wiskbot_core::ChatRole::System,
+                        content: "You are Wisk, a concise local-first assistant.".to_string(),
+                    },
+                    wiskbot_core::ProviderMessage {
+                        role: wiskbot_core::ChatRole::User,
+                        content: "Reply with exactly: WISKBOT_OK".to_string(),
+                    },
+                ];
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let mut chunks = 0usize;
+                match wiskbot_core::stream_chat(&cfg, &messages, cancel, |_delta| {
+                    chunks += 1;
+                })
+                .await
+                {
+                    Ok(text) if !text.trim().is_empty() => {
+                        println!(
+                            "Stream OK on model={model_id} (chunks={chunks}): {:?}",
+                            text.trim()
+                        );
+                        succeeded_model = Some(model_id);
+                        reply = text;
+                        break;
+                    }
+                    Ok(_) => {
+                        last_err = format!("{model_id}: empty response");
+                    }
+                    Err(e) => {
+                        println!("Candidate {model_id} failed: {e}");
+                        last_err = e.to_string();
+                    }
+                }
+            }
+
+            assert!(
+                succeeded_model.is_some() && !reply.trim().is_empty(),
+                "all OpenRouter free model candidates failed; last error: {last_err}"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires live OpenRouter API key in OS keyring and network access"]
+    fn live_openrouter_chat_and_tool_loop_e2e() {
+        tauri::async_runtime::block_on(async {
+            let (api_key, key_source) =
+                resolve_provider_secret("openrouter").expect("read openrouter secret");
+            assert!(api_key.is_some(), "missing OpenRouter API key");
+            println!("=== Live E2E OpenRouter Chat + Tool Loop (key_source={key_source}) ===");
+
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let base = std::env::temp_dir().join(format!("wiskbot_live_e2e_{stamp}"));
+            let data_dir = base.join("data");
+            let workspace_dir = base.join("workspace");
+            std::fs::create_dir_all(&workspace_dir).expect("create workspace");
+            std::fs::write(workspace_dir.join("seed.txt"), "WiskBot Phase 3 live workspace")
+                .expect("write seed file");
+
+            let store = wiskbot_core::BotStore::new(data_dir.clone());
+            store.init_and_seed().expect("seed starter bots");
+            let mut bot = store.get_bot("wisk").expect("get wisk");
+            let mut cfg = bot.config.clone().expect("wisk config");
+            cfg.model.provider = "openrouter".to_string();
+            cfg.model.model_id = "openrouter/free".to_string();
+            cfg.permissions.allowed_root = Some(workspace_dir.to_string_lossy().to_string());
+            store
+                .update_bot_config(
+                    "wisk",
+                    wiskbot_core::UpdateBotConfigRequest {
+                        name: cfg.name,
+                        avatar_id: cfg.avatar_id,
+                        description: cfg.description,
+                        role: cfg.role,
+                        execution_target: cfg.execution_target,
+                        model: cfg.model,
+                        permissions: cfg.permissions,
+                        schedule: cfg.schedule,
+                    },
+                )
+                .expect("save config");
+            bot = store.get_bot("wisk").expect("reload wisk");
+
+            let system_prompt = wiskbot_core::build_system_prompt(&bot);
+            let user_prompt = "Use the write_file tool to create a file named greeting.txt with content 'Hello from WiskBot OpenRouter!' and then confirm once done.";
+            println!("User: {user_prompt}");
+
+            let candidates = [
+                "google/gemma-4-31b-it:free",
+                "scaledown/toolcall-fast:free",
+                "openrouter/free",
+            ];
+
+            let mut used_model = None;
+            let mut first_reply = String::new();
+            let mut parsed_tool = None;
+
+            for model_id in candidates {
+                let req_cfg = wiskbot_core::ProviderRequestConfig {
+                    provider: "openrouter".to_string(),
+                    model_id: model_id.to_string(),
+                    base_url: None,
+                    api_key: api_key.clone(),
+                    temperature: 0.2,
+                };
+                let msgs = vec![
+                    wiskbot_core::ProviderMessage {
+                        role: wiskbot_core::ChatRole::System,
+                        content: system_prompt.clone(),
+                    },
+                    wiskbot_core::ProviderMessage {
+                        role: wiskbot_core::ChatRole::User,
+                        content: user_prompt.to_string(),
+                    },
+                ];
+                let cancel = tokio_util::sync::CancellationToken::new();
+                match wiskbot_core::stream_chat(&req_cfg, &msgs, cancel, |_| {}).await {
+                    Ok(reply) => {
+                        println!("\n[Turn 1 | model={model_id}]\n{reply}");
+                        match wiskbot_core::parse_tool_call_from_response(&reply) {
+                            Ok(Some(parsed)) => {
+                                used_model = Some(model_id);
+                                first_reply = reply;
+                                parsed_tool = Some(parsed);
+                                break;
+                            }
+                            Ok(None) => {
+                                println!("(Model {model_id} replied without a wiskbot_tool block; trying next candidate)");
+                            }
+                            Err(e) => {
+                                println!("(Model {model_id} emitted malformed tool block: {e}; trying next candidate)");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        println!("(Model {model_id} request failed: {e})");
+                    }
+                }
+            }
+
+            let model_id = used_model.expect("at least one free OpenRouter model should emit a valid wiskbot_tool call");
+            let parsed = parsed_tool.expect("parsed tool");
+            println!(
+                "\n[Parsed Tool] name={}, risk={:?}, preview={}",
+                parsed.call.name(),
+                parsed.call.risk_level(),
+                parsed.call.arguments_preview()
+            );
+
+            let perms = &bot.config.as_ref().expect("cfg").permissions;
+            let verdict = wiskbot_core::evaluate_tool_policy(&parsed.call, perms, false);
+            println!("[Policy Gate] verdict={verdict:?}");
+            assert_eq!(
+                verdict,
+                wiskbot_core::PolicyVerdict::RequireApproval {
+                    allow_session_option: false
+                },
+                "write_file must require explicit approval without session bypass"
+            );
+
+            // Simulate user clicking "Approve Once"
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let tool_out = wiskbot_core::execute_sync_tool(
+                &parsed.call,
+                Some(&workspace_dir),
+                Some(&data_dir),
+                "wisk",
+                &store,
+                &cancel,
+            )
+            .expect("execute approved write_file");
+            println!("[Executed Tool After Approval] {tool_out}");
+
+            let written = std::fs::read_to_string(workspace_dir.join("greeting.txt"))
+                .expect("greeting.txt created on disk");
+            println!("[Disk Check] greeting.txt = {written:?}");
+            assert!(!written.trim().is_empty());
+
+            // Log audit entry and send Turn 2 back to OpenRouter
+            store
+                .append_audit_entry(
+                    "wisk",
+                    &wiskbot_core::AuditEntry::new(
+                        "wisk".to_string(),
+                        parsed.call.name().to_string(),
+                        parsed.call.arguments_preview(),
+                        parsed.call.risk_level(),
+                        wiskbot_core::ApprovalOutcome::ApprovedOnce,
+                        "executed".to_string(),
+                        tool_out.clone(),
+                    ),
+                )
+                .expect("write audit.jsonl");
+
+            let req_cfg = wiskbot_core::ProviderRequestConfig {
+                provider: "openrouter".to_string(),
+                model_id: model_id.to_string(),
+                base_url: None,
+                api_key: api_key.clone(),
+                temperature: 0.2,
+            };
+            let turn2_msgs = vec![
+                wiskbot_core::ProviderMessage {
+                    role: wiskbot_core::ChatRole::System,
+                    content: system_prompt,
+                },
+                wiskbot_core::ProviderMessage {
+                    role: wiskbot_core::ChatRole::User,
+                    content: user_prompt.to_string(),
+                },
+                wiskbot_core::ProviderMessage {
+                    role: wiskbot_core::ChatRole::Assistant,
+                    content: first_reply,
+                },
+                wiskbot_core::ProviderMessage {
+                    role: wiskbot_core::ChatRole::User,
+                    content: format!("[Tool Result: {}]\n{}", parsed.call.name(), tool_out),
+                },
+            ];
+            let final_reply = wiskbot_core::stream_chat(&req_cfg, &turn2_msgs, cancel, |_| {})
+                .await
+                .expect("turn 2 final assistant reply");
+            println!("\n[Turn 2 Final Assistant Reply | model={model_id}]\n{}", final_reply.trim());
+            assert!(!final_reply.trim().is_empty());
+
+            let audit_entries = store.load_audit_log("wisk").expect("load audit.jsonl");
+            assert_eq!(audit_entries.len(), 1);
+            println!("[Audit Log Verified] {} entry persisted to audit.jsonl", audit_entries.len());
+
+            let _ = std::fs::remove_dir_all(&base);
+        });
+    }
+}
