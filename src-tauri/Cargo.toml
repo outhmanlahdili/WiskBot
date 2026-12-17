@@ -1,0 +1,19 @@
+[package]
+name = "wiskbot-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WiskBot local-first desktop multi-agent workspace"
+
+[lib]
+name = "wiskbot_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+wiskbot-core = { path = "../crates/wiskbot-core" }

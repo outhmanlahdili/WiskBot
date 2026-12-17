@@ -1,0 +1,99 @@
+:root {
+  color-scheme: light;
+
+  --font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+
+  /* WiskBot Brand Tokens — Light (Default) */
+  --brand-forest: #063d00;
+  --brand-forest-hover: #0b5403;
+  --brand-forest-deep: #042900;
+  --brand-emerald: #4d9f46;
+  --brand-emerald-soft: rgba(77, 159, 70, 0.14);
+
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f7f9f7;
+  --bg-inspector: #fafcfa;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f0f5f0;
+  --bg-surface-active: #e6f0e6;
+  --bg-input: #ffffff;
+  --bg-code: #f4f7f4;
+
+  --text-primary: #0f1a10;
+  --text-secondary: #394a3a;
+  --text-muted: #4f6250;
+  --text-on-brand: #ffffff;
+
+  --border-subtle: #e0e8e0;
+  --border-strong: #c2d2c2;
+  --border-focus: #4d9f46;
+
+  --danger-text: #9b1c20;
+  --danger-bg: #fdf2f2;
+  --danger-border: #efc6c7;
+  --warning-text: #7c4509;
+  --warning-bg: #fefce8;
+  --warning-border: #ead793;
+  --success-text: #063d00;
+  --success-bg: #edf7ed;
+  --success-border: #bddcbd;
+
+  /* Opaque toast backgrounds so floating notifications stay legible */
+  --toast-success-bg: #edf7ed;
+  --toast-error-bg: #fdf2f2;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  --shadow-modal: 0 20px 48px -16px rgba(6, 32, 6, 0.22);
+  --shadow-toast: 0 10px 24px -10px rgba(6, 32, 6, 0.22);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --brand-forest: #4d9f46;
+  --brand-forest-hover: #5cb254;
+  --brand-forest-deep: #063d00;
+  --brand-emerald: #5cb254;
+  --brand-emerald-soft: rgba(92, 178, 84, 0.18);
+
+  --bg-canvas: #0d110e;
+  --bg-sidebar: #111612;
+  --bg-inspector: #101511;
+  --bg-surface: #151b16;
+  --bg-surface-hover: #1c241d;
+  --bg-surface-active: #202d22;
+  --bg-input: #0e130f;
+  --bg-code: #0b0f0c;
+
+  --text-primary: #edf3ee;
+  --text-secondary: #b2c3b4;
+  --text-muted: #92a694;
+  --text-on-brand: #051604;
+
+  --border-subtle: #222c23;
+  --border-strong: #324234;
+  --border-focus: #5cb254;
+
+  --danger-text: #fca5a5;
+  --danger-bg: rgba(153, 27, 27, 0.22);
+  --danger-border: rgba(248, 113, 113, 0.38);
+  --warning-text: #fde68a;
+  --warning-bg: rgba(133, 77, 14, 0.24);
+  --warning-border: rgba(251, 191, 36, 0.38);
+  --success-text: #a5e59f;
+  --success-bg: rgba(77, 159, 70, 0.18);
+  --success-border: rgba(92, 178, 84, 0.4);
+
+  --toast-success-bg: #172719;
+  --toast-error-bg: #2a1517;
+
+  --shadow-modal: 0 24px 56px -12px rgba(0, 0, 0, 0.65);
+  --shadow-toast: 0 12px 28px -8px rgba(0, 0, 0, 0.6);
+}
