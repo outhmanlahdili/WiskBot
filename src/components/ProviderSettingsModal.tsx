@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, KeyRound, RefreshCw, ShieldAlert, X } from "lucide-react";
+import { Check, KeyRound, RefreshCw, ShieldCheck, X } from "lucide-react";
 import type { ProviderHealth, ProviderSettingsSummary } from "../types/bot";
 
 interface ProviderSettingsModalProps {
@@ -12,7 +12,8 @@ interface ProviderSettingsModalProps {
     provider: string,
     baseUrl: string | null,
     apiKey: string | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
+  onDeleteKey: (provider: string) => Promise<boolean>;
   onTestProvider: (provider: string, baseUrl?: string | null) => Promise<void>;
 }
 
@@ -51,10 +52,12 @@ export function ProviderSettingsModal({
   busy,
   onClose,
   onSaveProvider,
+  onDeleteKey,
   onTestProvider,
 }: ProviderSettingsModalProps) {
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [confirmRemoveProvider, setConfirmRemoveProvider] = useState<string | null>(null);
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
 
   const modalRef = useRef<HTMLDivElement>(null);
@@ -62,7 +65,6 @@ export function ProviderSettingsModal({
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
 
-  // Hydrate drafts ONLY on open transition; immediately scrub unsaved key drafts on close.
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       wasOpenRef.current = true;
@@ -73,6 +75,7 @@ export function ProviderSettingsModal({
       }
       setUrlDrafts(urls);
       setKeyDrafts({});
+      setConfirmRemoveProvider(null);
       const timer = window.setTimeout(() => {
         const firstInput = modalRef.current?.querySelector<HTMLElement>("input");
         (firstInput ?? closeBtnRef.current)?.focus();
@@ -83,11 +86,11 @@ export function ProviderSettingsModal({
     if (!open && wasOpenRef.current) {
       wasOpenRef.current = false;
       setKeyDrafts({});
+      setConfirmRemoveProvider(null);
       prevFocusRef.current?.focus();
     }
   }, [open, providers]);
 
-  // Scrub key drafts on unmount as defense-in-depth.
   useEffect(() => {
     return () => setKeyDrafts({});
   }, []);
@@ -121,36 +124,43 @@ export function ProviderSettingsModal({
 
   if (!open) return null;
 
-  async function handleSaveRow(provider: string) {
+  async function handleSaveRow(provider: string): Promise<boolean> {
     const baseUrl = urlDrafts[provider] ?? "";
-    const keyInput = keyDrafts[provider];
-    await onSaveProvider(
+    const rawKey = keyDrafts[provider] ?? "";
+    const trimmedKey = rawKey.trim();
+    // Never delete existing keyring entry when backspaced blank — only Send non-empty keys; use Remove Key to delete.
+    const ok = await onSaveProvider(
       provider,
       baseUrl,
-      keyInput !== undefined ? keyInput : null,
+      trimmedKey.length > 0 ? trimmedKey : null,
     );
-    setKeyDrafts((prev) => {
-      const next = { ...prev };
-      delete next[provider];
-      return next;
-    });
+    if (ok) {
+      setKeyDrafts((prev) => {
+        const next = { ...prev };
+        delete next[provider];
+        return next;
+      });
+    }
+    return ok;
   }
 
   async function handleClearKey(provider: string) {
-    await onSaveProvider(provider, null, "");
-    setKeyDrafts((prev) => {
-      const next = { ...prev };
-      delete next[provider];
-      return next;
-    });
+    const ok = await onDeleteKey(provider);
+    if (ok) {
+      setConfirmRemoveProvider(null);
+      setKeyDrafts((prev) => {
+        const next = { ...prev };
+        delete next[provider];
+        return next;
+      });
+    }
   }
 
   async function handleTestRow(provider: string) {
     setTestingProvider(provider);
     try {
-      // If the user typed a key into this row, save it first before testing so Test uses it.
-      const pendingKey = keyDrafts[provider];
-      if (pendingKey !== undefined && pendingKey.trim().length > 0) {
+      const pendingKey = keyDrafts[provider]?.trim() ?? "";
+      if (pendingKey.length > 0) {
         await handleSaveRow(provider);
       } else {
         await onTestProvider(provider, urlDrafts[provider] ?? null);
@@ -191,13 +201,13 @@ export function ProviderSettingsModal({
         </header>
 
         <div className="modal__body">
-          <div className="banner banner--warning" role="note">
+          <div className="banner banner--info" role="note">
             <div className="banner__content">
-              <ShieldAlert size={15} aria-hidden="true" className="banner__icon" />
+              <ShieldCheck size={15} aria-hidden="true" className="banner__icon" />
               <p className="banner__text">
-                Phase 2 stores API keys in session memory only (never written to{" "}
-                <code>config.json</code> or <code>history.jsonl</code>). Hosted BYOK keys are
-                host-pinned to official endpoints. OS keyring persistence arrives in Phase 3.
+                API keys are stored securely in your <strong>OS Keyring</strong> (Windows Credential
+                Manager) — never written to <code>config.json</code>, <code>history.jsonl</code>, or{" "}
+                <code>localStorage</code>. Hosted BYOK keys are host-pinned to official endpoints.
               </p>
             </div>
           </div>
@@ -217,6 +227,8 @@ export function ProviderSettingsModal({
                 };
                 const health = healthByProvider[item.provider];
                 const isTesting = testingProvider === item.provider;
+                const hasPendingKey = (keyDrafts[item.provider]?.trim().length ?? 0) > 0;
+                const confirmingRemove = confirmRemoveProvider === item.provider;
 
                 return (
                   <form
@@ -237,11 +249,11 @@ export function ProviderSettingsModal({
                             }`}
                           >
                             <KeyRound size={10} aria-hidden="true" />
-                            {item.key_source === "memory"
-                              ? "Key in memory"
+                            {item.key_source === "keyring"
+                              ? "In OS Keyring"
                               : item.key_source === "env"
                                 ? "From env"
-                                : "Key needed"}
+                                : "Not set"}
                           </span>
                         )}
                         {health && (
@@ -303,15 +315,35 @@ export function ProviderSettingsModal({
                                   : "Paste API key..."
                               }
                             />
-                            {item.key_source === "memory" && (
+                            {item.key_source === "keyring" && !confirmingRemove && (
                               <button
                                 type="button"
-                                className="btn btn--sm"
+                                className="btn btn--danger btn--sm"
                                 disabled={busy}
-                                onClick={() => void handleClearKey(item.provider)}
+                                onClick={() => setConfirmRemoveProvider(item.provider)}
                               >
-                                Clear
+                                Remove Key
                               </button>
+                            )}
+                            {item.key_source === "keyring" && confirmingRemove && (
+                              <div className="inline-confirm">
+                                <button
+                                  type="button"
+                                  className="btn btn--danger btn--sm"
+                                  disabled={busy}
+                                  onClick={() => void handleClearKey(item.provider)}
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn--sm"
+                                  disabled={busy}
+                                  onClick={() => setConfirmRemoveProvider(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
                             )}
                           </div>
                         </div>
@@ -342,7 +374,9 @@ export function ProviderSettingsModal({
                           onClick={() => void handleTestRow(item.provider)}
                         >
                           <RefreshCw size={12} aria-hidden="true" />
-                          <span>{isTesting ? "Checking..." : "Test"}</span>
+                          <span>
+                            {isTesting ? "Checking..." : hasPendingKey ? "Save & Test" : "Test"}
+                          </span>
                         </button>
                         <button
                           type="submit"

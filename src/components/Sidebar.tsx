@@ -7,6 +7,7 @@ interface SidebarProps {
   bots: BotSummary[];
   selectedBotId: string | null;
   streamingBotIds: string[];
+  pendingApprovalBotIds: string[];
   searchQuery: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
   theme: "light" | "dark";
@@ -21,6 +22,7 @@ export function Sidebar({
   bots,
   selectedBotId,
   streamingBotIds,
+  pendingApprovalBotIds,
   searchQuery,
   searchInputRef,
   theme,
@@ -98,6 +100,7 @@ export function Sidebar({
           filteredBots.map((bot) => {
             const isSelected = bot.id === selectedBotId;
             const isBotStreaming = streamingBotIds.includes(bot.id);
+            const needsApproval = pendingApprovalBotIds.includes(bot.id);
             const errorMessage =
               bot.status.kind === "invalid_config" ? bot.status.message : null;
 
@@ -114,13 +117,19 @@ export function Sidebar({
                   <div className="bot-item__top">
                     <span className="bot-item__name">
                       {bot.name}
-                      {isBotStreaming && (
+                      {needsApproval ? (
+                        <span
+                          className="sidebar__approval-dot"
+                          title="Waiting for approval"
+                          aria-label="Waiting for approval"
+                        />
+                      ) : isBotStreaming ? (
                         <span
                           className="sidebar__stream-dot"
                           title="Generating response"
                           aria-label="Generating response"
                         />
-                      )}
+                      ) : null}
                     </span>
                     {errorMessage ? (
                       <span className="badge badge--error" title={errorMessage}>

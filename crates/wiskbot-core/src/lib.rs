@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod context;
 pub mod error;
 pub mod history;
@@ -5,8 +6,10 @@ pub mod models;
 pub mod presets;
 pub mod providers;
 pub mod storage;
+pub mod tools;
 pub mod validation;
 
+pub use audit::{AuditEntry, AUDIT_FILE};
 pub use context::{
     build_system_prompt, compute_context_budget, estimate_tokens, prepare_context_messages,
     ContextBudget, PreparedContext,
@@ -24,4 +27,10 @@ pub use providers::{
     stream_chat, ProviderHealth, ProviderMessage, ProviderRequestConfig, KNOWN_PROVIDERS,
 };
 pub use storage::BotStore;
+pub use tools::{
+    evaluate_tool_policy, execute_command_tool, execute_sync_tool, execute_tool,
+    parse_tool_call_from_response, resolve_scoped_path, strip_verbatim_prefix,
+    verify_workspace_root, verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome,
+    ParsedToolResponse, PolicyVerdict, ToolCall, ToolCallRecord, ToolRiskLevel,
+};
 pub use validation::{sanitize_bot_id, validate_base_url, validate_bot_id, validate_model_id};

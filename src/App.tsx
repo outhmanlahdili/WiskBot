@@ -6,6 +6,7 @@ import {
   clearChatHistory,
   createBot,
   deleteBot,
+  deleteProviderApiKey,
   formatBackendError,
   getBot,
   getContextBudget,
@@ -14,6 +15,7 @@ import {
   isTauriRuntime,
   listBots,
   loadChatHistory,
+  resolveToolApproval,
   saveMemory,
   saveProviderSettings,
   saveRawConfig,
@@ -28,17 +30,23 @@ import { ProviderSettingsModal } from "./components/ProviderSettingsModal";
 import { RightInspector } from "./components/RightInspector";
 import { Sidebar } from "./components/Sidebar";
 import type {
+  ApprovalDecision,
   BotDetails,
   BotSummary,
   ChatMessage,
   ChatStreamChunkEvent,
   ChatStreamDoneEvent,
   ChatStreamErrorEvent,
+  ChatStreamResetEvent,
+  ChatToolEvent,
   ContextBudget,
   CreateBotRequest,
   InspectorTab,
   ProviderHealth,
   ProviderSettingsSummary,
+  ToolApprovalClearedEvent,
+  ToolApprovalRequest,
+  ToolCallRecord,
   UpdateBotConfigRequest,
   WorkspaceInfo,
 } from "./types/bot";
@@ -51,6 +59,7 @@ interface ToastState {
 interface StreamBuffer {
   streamId: string;
   text: string;
+  tools: ToolCallRecord[];
 }
 
 type PendingNavigation =
@@ -69,6 +78,8 @@ export function App() {
   const [activeBot, setActiveBot] = useState<BotDetails | null>(null);
   const [messagesByBot, setMessagesByBot] = useState<Record<string, ChatMessage[]>>({});
   const [streamingByBot, setStreamingByBot] = useState<Record<string, StreamBuffer>>({});
+  const [approvalByBot, setApprovalByBot] = useState<Record<string, ToolApprovalRequest>>({});
+  const [submittingApprovalId, setSubmittingApprovalId] = useState<string | null>(null);
   const [budgetByBot, setBudgetByBot] = useState<Record<string, ContextBudget>>({});
   const [streamAnnouncement, setStreamAnnouncement] = useState("");
 
@@ -83,6 +94,7 @@ export function App() {
 
   const [reloadVersion, setReloadVersion] = useState(0);
   const [configSyncVersion, setConfigSyncVersion] = useState(0);
+  const [memorySyncVersion, setMemorySyncVersion] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
   const [inspectorDirty, setInspectorDirty] = useState(false);
   const [rawConfigError, setRawConfigError] = useState<string | null>(null);
@@ -97,11 +109,16 @@ export function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const selectReqRef = useRef(0);
+  const selectedBotIdRef = useRef<string | null>(null);
   const healthReqByProviderRef = useRef<Record<string, number>>({});
   const historyEpochByBotRef = useRef<Record<string, number>>({});
   const finishedStreamsRef = useRef<Set<string>>(new Set());
   const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingModalRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    selectedBotIdRef.current = selectedBotId;
+  }, [selectedBotId]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -275,6 +292,7 @@ export function App() {
             [bot_id]: {
               streamId: stream_id,
               text: (current?.text ?? "") + delta,
+              tools: current?.tools ?? [],
             },
           };
         });
@@ -285,12 +303,105 @@ export function App() {
       }
       unlisteners.push(u1);
 
+      const uReset = await listen<ChatStreamResetEvent>("chat-stream-reset", (event) => {
+        if (!active) return;
+        const { bot_id, stream_id } = event.payload;
+        setStreamingByBot((prev) => {
+          const current = prev[bot_id];
+          if (!current || current.streamId !== stream_id) return prev;
+          return {
+            ...prev,
+            [bot_id]: { ...current, text: "" },
+          };
+        });
+      });
+      if (!active) {
+        uReset();
+        return;
+      }
+      unlisteners.push(uReset);
+
+      const uTool = await listen<ChatToolEvent>("chat-tool-event", (event) => {
+        if (!active) return;
+        const { bot_id, stream_id, record } = event.payload;
+        if (finishedStreamsRef.current.has(stream_id)) return;
+        setStreamingByBot((prev) => {
+          const current = prev[bot_id];
+          if (current && current.streamId !== stream_id) return prev;
+          return {
+            ...prev,
+            [bot_id]: {
+              streamId: stream_id,
+              text: current?.text ?? "",
+              tools: [...(current?.tools ?? []), record],
+            },
+          };
+        });
+        if (
+          record.tool === "update_memory" &&
+          record.ok &&
+          selectedBotIdRef.current === bot_id
+        ) {
+          void getBot(bot_id)
+            .then((fresh) => {
+              if (!active || selectedBotIdRef.current !== bot_id) return;
+              setActiveBot(fresh);
+              setMemorySyncVersion((v) => v + 1);
+            })
+            .catch(() => {
+              // Non-fatal; disk file was still updated.
+            });
+        }
+      });
+      if (!active) {
+        uTool();
+        return;
+      }
+      unlisteners.push(uTool);
+
+      const uAppr = await listen<ToolApprovalRequest>("tool-approval-required", (event) => {
+        if (!active) return;
+        const req = event.payload;
+        setApprovalByBot((prev) => ({ ...prev, [req.bot_id]: req }));
+        setStreamAnnouncement(`Approval required for ${req.tool}.`);
+      });
+      if (!active) {
+        uAppr();
+        return;
+      }
+      unlisteners.push(uAppr);
+
+      const uApprCleared = await listen<ToolApprovalClearedEvent>(
+        "tool-approval-cleared",
+        (event) => {
+          if (!active) return;
+          const { bot_id, request_id } = event.payload;
+          setApprovalByBot((prev) => {
+            if (prev[bot_id]?.request_id !== request_id) return prev;
+            const next = { ...prev };
+            delete next[bot_id];
+            return next;
+          });
+        },
+      );
+      if (!active) {
+        uApprCleared();
+        return;
+      }
+      unlisteners.push(uApprCleared);
+
       const u2 = await listen<ChatStreamDoneEvent>("chat-stream-done", (event) => {
         if (!active) return;
         const { bot_id, stream_id, message, cancelled, context_budget } = event.payload;
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
           if (prev[bot_id] && prev[bot_id].streamId !== stream_id) return prev;
+          const next = { ...prev };
+          delete next[bot_id];
+          return next;
+        });
+        setApprovalByBot((prev) => {
+          if (prev[bot_id]?.stream_id !== stream_id) return prev;
           const next = { ...prev };
           delete next[bot_id];
           return next;
@@ -321,6 +432,12 @@ export function App() {
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
           if (prev[bot_id] && prev[bot_id].streamId !== stream_id) return prev;
+          const next = { ...prev };
+          delete next[bot_id];
+          return next;
+        });
+        setApprovalByBot((prev) => {
+          if (prev[bot_id]?.stream_id !== stream_id) return prev;
           const next = { ...prev };
           delete next[bot_id];
           return next;
@@ -562,6 +679,11 @@ export function App() {
           delete next[botId];
           return next;
         });
+        setApprovalByBot((prev) => {
+          const next = { ...prev };
+          delete next[botId];
+          return next;
+        });
         setBudgetByBot((prev) => {
           const next = { ...prev };
           delete next[botId];
@@ -604,7 +726,7 @@ export function App() {
             }
             return {
               ...prev,
-              [botId]: { streamId: ack.stream_id, text: "" },
+              [botId]: { streamId: ack.stream_id, text: "", tools: [] },
             };
           });
         }
@@ -623,8 +745,12 @@ export function App() {
     try {
       const stopped = await stopGeneration(botId);
       if (!stopped) {
-        // Stream already exited on backend; clear any lingering frontend indicator.
         setStreamingByBot((prev) => {
+          const next = { ...prev };
+          delete next[botId];
+          return next;
+        });
+        setApprovalByBot((prev) => {
           const next = { ...prev };
           delete next[botId];
           return next;
@@ -643,6 +769,11 @@ export function App() {
       historyEpochByBotRef.current[botId] =
         (historyEpochByBotRef.current[botId] ?? 0) + 1;
       setStreamingByBot((prev) => {
+        const next = { ...prev };
+        delete next[botId];
+        return next;
+      });
+      setApprovalByBot((prev) => {
         const next = { ...prev };
         delete next[botId];
         return next;
@@ -683,8 +814,12 @@ export function App() {
   );
 
   const handleSaveProvider = useCallback(
-    async (provider: string, baseUrl: string | null, apiKey: string | null) => {
-      if (!isTauriRuntime()) return;
+    async (
+      provider: string,
+      baseUrl: string | null,
+      apiKey: string | null,
+    ): Promise<boolean> => {
+      if (!isTauriRuntime()) return false;
       setBusy(true);
       try {
         const updated = await saveProviderSettings(provider, baseUrl, apiKey);
@@ -693,8 +828,10 @@ export function App() {
         );
         await refreshProviderHealth(provider, updated.base_url);
         showToast("success", `Updated ${provider} settings`);
+        return true;
       } catch (err) {
         showToast("error", formatBackendError(err));
+        return false;
       } finally {
         setBusy(false);
       }
@@ -702,7 +839,51 @@ export function App() {
     [refreshProviderHealth, showToast],
   );
 
-  // Global keyboard shortcuts (disabled whenever any modal is open).
+  const handleDeleteProviderKey = useCallback(
+    async (provider: string): Promise<boolean> => {
+      if (!isTauriRuntime()) return false;
+      setBusy(true);
+      try {
+        const updated = await deleteProviderApiKey(provider);
+        setProviderSettings((prev) =>
+          prev.map((item) => (item.provider === provider ? updated : item)),
+        );
+        await refreshProviderHealth(provider, updated.base_url);
+        showToast("success", `Removed ${provider} key from OS Keyring`);
+        return true;
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refreshProviderHealth, showToast],
+  );
+
+  const handleResolveApproval = useCallback(
+    async (requestId: string, botId: string, decision: ApprovalDecision) => {
+      if (!isTauriRuntime()) return;
+      setSubmittingApprovalId(requestId);
+      try {
+        const resolved = await resolveToolApproval(requestId, botId, decision);
+        if (!resolved) {
+          setApprovalByBot((prev) => {
+            if (prev[botId]?.request_id !== requestId) return prev;
+            const next = { ...prev };
+            delete next[botId];
+            return next;
+          });
+          showToast("error", "Approval request expired or was already cancelled.");
+        }
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+      } finally {
+        setSubmittingApprovalId(null);
+      }
+    },
+    [showToast],
+  );
   const anyModalOpen = modalOpen || providerModalOpen || pendingNav !== null;
   useEffect(() => {
     if (anyModalOpen) return;
@@ -722,14 +903,20 @@ export function App() {
   }, [anyModalOpen]);
 
   const activeMessages = activeBot ? messagesByBot[activeBot.id] ?? [] : [];
-  const activeStreamingText = activeBot
-    ? streamingByBot[activeBot.id]?.text ?? null
-    : null;
+  const activeStream = activeBot ? streamingByBot[activeBot.id] ?? null : null;
+  const activeStreamingText = activeStream ? activeStream.text : null;
+  const activeStreamingTools = activeStream ? activeStream.tools : [];
+  const rawPendingApproval = activeBot ? approvalByBot[activeBot.id] ?? null : null;
+  const activePendingApproval =
+    rawPendingApproval && activeStream && rawPendingApproval.stream_id === activeStream.streamId
+      ? rawPendingApproval
+      : null;
   const activeBudget = activeBot ? budgetByBot[activeBot.id] ?? null : null;
   const activeProviderName = activeBot?.config?.model.provider ?? "ollama";
   const activeProviderHealth = healthByProvider[activeProviderName] ?? null;
   const activeCheckingHealth = Boolean(checkingHealthByProvider[activeProviderName]);
   const streamingBotIds = Object.keys(streamingByBot);
+  const pendingApprovalBotIds = Object.keys(approvalByBot);
 
   return (
     <div className="workspace-shell">
@@ -737,6 +924,7 @@ export function App() {
         bots={bots}
         selectedBotId={selectedBotId}
         streamingBotIds={streamingBotIds}
+        pendingApprovalBotIds={pendingApprovalBotIds}
         searchQuery={searchQuery}
         searchInputRef={searchInputRef}
         theme={theme}
@@ -754,6 +942,9 @@ export function App() {
         bot={activeBot}
         messages={activeMessages}
         streamingText={activeStreamingText}
+        streamingTools={activeStreamingTools}
+        pendingApproval={activePendingApproval}
+        submittingApprovalId={submittingApprovalId}
         contextBudget={activeBudget}
         providerHealth={activeProviderHealth}
         checkingHealth={activeCheckingHealth}
@@ -775,12 +966,14 @@ export function App() {
         onRefreshProviderHealth={() =>
           refreshProviderHealth(activeProviderName, activeBot?.config?.model.base_url)
         }
+        onResolveApproval={handleResolveApproval}
       />
 
       <RightInspector
         bot={activeBot}
         reloadVersion={reloadVersion}
         configSyncVersion={configSyncVersion}
+        memorySyncVersion={memorySyncVersion}
         activeTab={inspectorTab}
         busy={busy}
         rawConfigError={rawConfigError}
@@ -808,6 +1001,7 @@ export function App() {
         busy={busy}
         onClose={() => setProviderModalOpen(false)}
         onSaveProvider={handleSaveProvider}
+        onDeleteKey={handleDeleteProviderKey}
         onTestProvider={refreshProviderHealth}
       />
 

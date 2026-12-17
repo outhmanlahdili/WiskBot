@@ -14,14 +14,19 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
+  ApprovalDecision,
   BotDetails,
   ChatMessage,
   ContextBudget,
   InspectorTab,
   ProviderHealth,
+  ToolApprovalRequest,
+  ToolCallRecord,
 } from "../types/bot";
+import { ApprovalCard } from "./ApprovalCard";
 import { BotAvatar } from "./BotAvatar";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { ToolCallBlock } from "./ToolCallBlock";
 
 const PROVIDER_OPTIONS = [
   { value: "ollama", label: "Ollama" },
@@ -75,6 +80,9 @@ interface CenterWorkspaceProps {
   bot: BotDetails | null;
   messages: ChatMessage[];
   streamingText: string | null;
+  streamingTools: ToolCallRecord[];
+  pendingApproval: ToolApprovalRequest | null;
+  submittingApprovalId: string | null;
   contextBudget: ContextBudget | null;
   providerHealth: ProviderHealth | null;
   checkingHealth: boolean;
@@ -91,12 +99,20 @@ interface CenterWorkspaceProps {
   onClearHistory: () => Promise<void>;
   onSwitchModel: (provider: string, modelId: string) => Promise<void>;
   onRefreshProviderHealth: () => Promise<void>;
+  onResolveApproval: (
+    requestId: string,
+    botId: string,
+    decision: ApprovalDecision,
+  ) => Promise<void>;
 }
 
 export function CenterWorkspace({
   bot,
   messages,
   streamingText,
+  streamingTools,
+  pendingApproval,
+  submittingApprovalId,
   contextBudget,
   providerHealth,
   checkingHealth,
@@ -113,6 +129,7 @@ export function CenterWorkspace({
   onClearHistory,
   onSwitchModel,
   onRefreshProviderHealth,
+  onResolveApproval,
 }: CenterWorkspaceProps) {
   const [draftByBot, setDraftByBot] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
@@ -148,12 +165,12 @@ export function CenterWorkspace({
     stickToBottomRef.current = true;
   }, [bot?.id]);
 
-  // Smart auto-scroll when switching bots or receiving new messages/stream chunks.
+  // Smart auto-scroll when switching bots or receiving new messages/stream chunks/approvals.
   useEffect(() => {
     const el = threadRef.current;
     if (!el || !stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [bot?.id, messages.length, streamingText]);
+  }, [bot?.id, messages.length, streamingText, streamingTools.length, pendingApproval?.request_id]);
 
   // Auto-resize composer textarea gently up to 160px.
   useEffect(() => {
@@ -571,7 +588,16 @@ export function CenterWorkspace({
                   {msg.role === "user" ? (
                     <p className="chat-msg__plain">{msg.content}</p>
                   ) : (
-                    <MarkdownMessage content={msg.content} />
+                    <>
+                      {msg.tool_calls && msg.tool_calls.length > 0 && (
+                        <div className="tool-block-list">
+                          {msg.tool_calls.map((tc) => (
+                            <ToolCallBlock key={tc.id} record={tc} />
+                          ))}
+                        </div>
+                      )}
+                      {msg.content && <MarkdownMessage content={msg.content} />}
+                    </>
                   )}
                 </div>
               </article>
@@ -586,17 +612,35 @@ export function CenterWorkspace({
                     <span className="chat-msg__model">{activeModel}</span>
                     <span className="chat-msg__streaming-tag">Generating</span>
                   </div>
-                  {streamingText.length === 0 ? (
+                  {streamingTools.length > 0 && (
+                    <div className="tool-block-list">
+                      {streamingTools.map((tc) => (
+                        <ToolCallBlock key={tc.id} record={tc} />
+                      ))}
+                    </div>
+                  )}
+                  {pendingApproval && (
+                    <ApprovalCard
+                      request={pendingApproval}
+                      submitting={submittingApprovalId === pendingApproval.request_id}
+                      onDecide={onResolveApproval}
+                    />
+                  )}
+                  {!pendingApproval && streamingText.length === 0 ? (
                     <div className="thinking-indicator">
                       <span className="thinking-indicator__dot" />
-                      <span>Thinking with {activeProvider} · {activeModel}...</span>
+                      <span>
+                        {streamingTools.length > 0
+                          ? `Continuing after tool result with ${activeProvider} · ${activeModel}...`
+                          : `Thinking with ${activeProvider} · ${activeModel}...`}
+                      </span>
                     </div>
-                  ) : (
+                  ) : streamingText.length > 0 ? (
                     <div className="streaming-body">
                       <MarkdownMessage content={streamingText} />
                       <span className="stream-cursor" aria-hidden="true" />
                     </div>
-                  )}
+                  ) : null}
                 </div>
               </article>
             )}

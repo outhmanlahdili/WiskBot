@@ -1,10 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ApprovalDecision,
+  AuditEntry,
   BotDetails,
   BotSummary,
   ChatMessage,
   ContextBudget,
   CreateBotRequest,
+  DirectoryCheckResult,
   ErrorPayload,
   ProviderHealth,
   ProviderSettingsSummary,
@@ -130,4 +133,26 @@ export async function sendChatMessage(
 
 export async function stopGeneration(botId: string): Promise<boolean> {
   return invoke<boolean>("stop_generation", { botId });
+}
+
+export async function deleteProviderApiKey(
+  provider: string,
+): Promise<ProviderSettingsSummary> {
+  return invoke<ProviderSettingsSummary>("delete_provider_api_key", { provider });
+}
+
+export async function resolveToolApproval(
+  requestId: string,
+  botId: string,
+  decision: ApprovalDecision,
+): Promise<boolean> {
+  return invoke<boolean>("resolve_tool_approval", { requestId, botId, decision });
+}
+
+export async function verifyDirectoryPath(path: string): Promise<DirectoryCheckResult> {
+  return invoke<DirectoryCheckResult>("verify_directory_path", { path });
+}
+
+export async function loadAuditLog(botId: string): Promise<AuditEntry[]> {
+  return invoke<AuditEntry[]>("load_audit_log", { botId });
 }

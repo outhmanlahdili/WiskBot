@@ -1,0 +1,1295 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
+
+use crate::error::CoreError;
+use crate::models::{PermissionMode, ToolPermissions};
+use crate::storage::BotStore;
+use crate::validation::{is_symlink_or_reparse_metadata, reject_symlink_or_reparse};
+
+const MAX_READ_TOOL_BYTES: usize = 128 * 1024; // 128 KiB
+const MAX_WRITE_TOOL_BYTES: usize = 512 * 1024; // 512 KiB
+const MAX_LIST_ENTRIES: usize = 200;
+const MAX_CMD_OUTPUT_BYTES: usize = 64 * 1024; // 64 KiB
+const COMMAND_TIMEOUT_SECS: u64 = 30;
+const MAX_COMMAND_LEN: usize = 2000;
+const MAX_PATH_DEPTH: usize = 24;
+const WRITE_PREVIEW_CHARS: usize = 2000;
+
+const WINDOWS_RESERVED_STEMS: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+static WRITE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolRiskLevel {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    ApproveOnce,
+    AllowSession,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    AutoAllowed,
+    ApprovedOnce,
+    AllowedSession,
+    Denied,
+    Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tool", content = "arguments", rename_all = "snake_case")]
+pub enum ToolCall {
+    ReadFile {
+        path: String,
+    },
+    ListDir {
+        #[serde(default)]
+        path: String,
+    },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    RunCommand {
+        command: String,
+    },
+    UpdateMemory {
+        content: String,
+        #[serde(default = "default_memory_mode")]
+        mode: String,
+    },
+}
+
+fn default_memory_mode() -> String {
+    "append".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallRecord {
+    pub id: String,
+    pub tool: String,
+    pub arguments_preview: String,
+    pub risk_level: ToolRiskLevel,
+    pub decision: ApprovalOutcome,
+    pub ok: bool,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyVerdict {
+    AutoAllow,
+    RequireApproval { allow_session_option: bool },
+    Deny { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedToolResponse {
+    pub preamble: String,
+    pub call: ToolCall,
+}
+
+/// Strips Windows `\\?\` verbatim drive prefix so tools like `cmd.exe` accept `current_dir` cleanly.
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            if rest.as_bytes().get(1) == Some(&b':') {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Checks whether a relative path targets a sensitive credential/dotfile (`.env`, `*.pem`, `*.key`, SSH keys).
+pub fn is_sensitive_filename(path_str: &str) -> bool {
+    let normalized = path_str.replace('\\', "/");
+    let Some(file_name) = normalized
+        .split('/')
+        .rfind(|seg| !seg.trim().is_empty())
+        .map(|s| s.trim().to_ascii_lowercase())
+    else {
+        return false;
+    };
+
+    file_name == ".env"
+        || file_name.starts_with(".env.")
+        || file_name == ".npmrc"
+        || file_name == ".pypirc"
+        || file_name == ".netrc"
+        || file_name == "id_rsa"
+        || file_name.starts_with("id_rsa.")
+        || file_name == "id_ed25519"
+        || file_name.starts_with("id_ed25519.")
+        || file_name == "credentials.json"
+        || file_name.ends_with(".pem")
+        || file_name.ends_with(".key")
+        || file_name.ends_with(".pfx")
+        || file_name.ends_with(".p12")
+}
+
+impl ToolCall {
+    pub fn name(&self) -> &'static str {
+        match self {
+            ToolCall::ReadFile { .. } => "read_file",
+            ToolCall::ListDir { .. } => "list_dir",
+            ToolCall::WriteFile { .. } => "write_file",
+            ToolCall::RunCommand { .. } => "run_command",
+            ToolCall::UpdateMemory { .. } => "update_memory",
+        }
+    }
+
+    pub fn risk_level(&self) -> ToolRiskLevel {
+        match self {
+            ToolCall::ReadFile { path } if is_sensitive_filename(path) => ToolRiskLevel::High,
+            ToolCall::ReadFile { .. } | ToolCall::ListDir { .. } => ToolRiskLevel::Low,
+            ToolCall::UpdateMemory { mode, .. } if mode == "replace" => ToolRiskLevel::High,
+            ToolCall::UpdateMemory { .. } => ToolRiskLevel::Medium,
+            ToolCall::WriteFile { .. } | ToolCall::RunCommand { .. } => ToolRiskLevel::High,
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        match self {
+            ToolCall::ReadFile { path } => !is_sensitive_filename(path),
+            ToolCall::ListDir { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Validates tool arguments before requesting approval or executing.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        match self {
+            ToolCall::ReadFile { path } => {
+                if path.trim().is_empty() {
+                    return Err(CoreError::Validation(
+                        "read_file requires a non-empty 'path'".to_string(),
+                    ));
+                }
+                reject_raw_path_hazards(path)
+            }
+            ToolCall::ListDir { path } => {
+                if !path.trim().is_empty() {
+                    reject_raw_path_hazards(path)?;
+                }
+                Ok(())
+            }
+            ToolCall::WriteFile { path, content } => {
+                if path.trim().is_empty() {
+                    return Err(CoreError::Validation(
+                        "write_file requires a non-empty 'path'".to_string(),
+                    ));
+                }
+                reject_raw_path_hazards(path)?;
+                if content.len() > MAX_WRITE_TOOL_BYTES {
+                    return Err(CoreError::Validation(format!(
+                        "write_file content exceeds {} KiB limit",
+                        MAX_WRITE_TOOL_BYTES / 1024
+                    )));
+                }
+                Ok(())
+            }
+            ToolCall::RunCommand { command } => {
+                let trimmed = command.trim();
+                if trimmed.is_empty() {
+                    return Err(CoreError::Validation(
+                        "run_command requires a non-empty 'command'".to_string(),
+                    ));
+                }
+                if trimmed.len() > MAX_COMMAND_LEN {
+                    return Err(CoreError::Validation(format!(
+                        "run_command exceeds {MAX_COMMAND_LEN} characters"
+                    )));
+                }
+                // Reject control characters (newlines, ESC/ANSI) and Unicode BiDi override chars
+                // to prevent spoofing command previews inside the Approval Card.
+                if trimmed.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+                    return Err(CoreError::Validation(
+                        "run_command must be a single line without control or BiDi override characters".to_string(),
+                    ));
+                }
+                Ok(())
+            }
+            ToolCall::UpdateMemory { content, mode } => {
+                if content.trim().is_empty() {
+                    return Err(CoreError::Validation(
+                        "update_memory requires non-empty 'content'".to_string(),
+                    ));
+                }
+                if content.len() > MAX_WRITE_TOOL_BYTES {
+                    return Err(CoreError::Validation(format!(
+                        "update_memory content exceeds {} KiB limit",
+                        MAX_WRITE_TOOL_BYTES / 1024
+                    )));
+                }
+                if mode != "append" && mode != "replace" {
+                    return Err(CoreError::Validation(
+                        "update_memory 'mode' must be 'append' or 'replace'".to_string(),
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Produces a clear, human-readable preview for the inline Approval Card and audit log.
+    pub fn arguments_preview(&self) -> String {
+        match self {
+            ToolCall::ReadFile { path } => {
+                if is_sensitive_filename(path) {
+                    format!("Path (sensitive credential file): {path}")
+                } else {
+                    format!("Path: {path}")
+                }
+            }
+            ToolCall::ListDir { path } => {
+                let target = if path.trim().is_empty() { "." } else { path.trim() };
+                format!("Directory: {target}")
+            }
+            ToolCall::WriteFile { path, content } => {
+                let line_count = content.lines().count();
+                let total_chars = content.chars().count();
+                let snippet: String = content.chars().take(WRITE_PREVIEW_CHARS).collect();
+                let suffix = if total_chars > WRITE_PREVIEW_CHARS {
+                    format!(
+                        "\n\n[Preview truncated: showing first {WRITE_PREVIEW_CHARS} of {total_chars} chars]"
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "Path: {path} ({} bytes, {line_count} lines)\n\n{snippet}{suffix}",
+                    content.len()
+                )
+            }
+            ToolCall::RunCommand { command } => format!("Command: {command}"),
+            ToolCall::UpdateMemory { content, mode } => {
+                let total_chars = content.chars().count();
+                let snippet: String = content.chars().take(WRITE_PREVIEW_CHARS).collect();
+                let suffix = if total_chars > WRITE_PREVIEW_CHARS {
+                    format!(
+                        "\n\n[Preview truncated: showing first {WRITE_PREVIEW_CHARS} of {total_chars} chars]"
+                    )
+                } else {
+                    String::new()
+                };
+                format!("Mode: {mode} → MEMORY.md\n\n{snippet}{suffix}")
+            }
+        }
+    }
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Evaluates whether a tool call can auto-run, requires explicit user approval, or is denied.
+/// Enforces WiskBot's invariant: `write_file`, `run_command`, sensitive file reads, and `update_memory`
+/// replace mode ALWAYS require explicit user approval when not denied.
+pub fn evaluate_tool_policy(
+    call: &ToolCall,
+    permissions: &ToolPermissions,
+    session_reads_allowed: bool,
+) -> PolicyVerdict {
+    match call {
+        ToolCall::ReadFile { path } => {
+            if permissions.allowed_root.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                return PolicyVerdict::Deny {
+                    reason: "No Allowed Workspace Folder is configured for this bot. Set one in Right Inspector → Details.".to_string(),
+                };
+            }
+            if is_sensitive_filename(path) {
+                return PolicyVerdict::RequireApproval {
+                    allow_session_option: false,
+                };
+            }
+            if permissions.read_files || session_reads_allowed {
+                PolicyVerdict::AutoAllow
+            } else {
+                PolicyVerdict::RequireApproval {
+                    allow_session_option: true,
+                }
+            }
+        }
+        ToolCall::ListDir { .. } => {
+            if permissions.allowed_root.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                return PolicyVerdict::Deny {
+                    reason: "No Allowed Workspace Folder is configured for this bot. Set one in Right Inspector → Details.".to_string(),
+                };
+            }
+            if permissions.read_files || session_reads_allowed {
+                PolicyVerdict::AutoAllow
+            } else {
+                PolicyVerdict::RequireApproval {
+                    allow_session_option: true,
+                }
+            }
+        }
+        ToolCall::WriteFile { .. } => {
+            if permissions.allowed_root.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                return PolicyVerdict::Deny {
+                    reason: "No Allowed Workspace Folder is configured for this bot. Set one in Right Inspector → Details.".to_string(),
+                };
+            }
+            match permissions.write_files {
+                PermissionMode::Deny => PolicyVerdict::Deny {
+                    reason: "File writes are disabled in this bot's permissions.".to_string(),
+                },
+                PermissionMode::Ask | PermissionMode::Allow => PolicyVerdict::RequireApproval {
+                    allow_session_option: false,
+                },
+            }
+        }
+        ToolCall::RunCommand { .. } => {
+            if permissions.allowed_root.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                return PolicyVerdict::Deny {
+                    reason: "No Allowed Workspace Folder is configured for this bot. Set one in Right Inspector → Details.".to_string(),
+                };
+            }
+            match permissions.shell_exec {
+                PermissionMode::Deny => PolicyVerdict::Deny {
+                    reason: "Shell command execution is disabled in this bot's permissions.".to_string(),
+                },
+                PermissionMode::Ask | PermissionMode::Allow => PolicyVerdict::RequireApproval {
+                    allow_session_option: false,
+                },
+            }
+        }
+        ToolCall::UpdateMemory { mode, .. } => match permissions.update_memory {
+            PermissionMode::Deny => PolicyVerdict::Deny {
+                reason: "Memory updates are disabled in this bot's permissions.".to_string(),
+            },
+            // Full memory replacement always requires explicit approval.
+            PermissionMode::Allow if mode != "replace" => PolicyVerdict::AutoAllow,
+            PermissionMode::Allow | PermissionMode::Ask => PolicyVerdict::RequireApproval {
+                allow_session_option: false,
+            },
+        },
+    }
+}
+
+/// Extracts a single fenced ```wiskbot_tool ... ``` JSON tool call from model output.
+/// Uses `serde_json::Deserializer` stream parsing so embedded ``` code fences inside JSON strings
+/// (e.g. writing Markdown files) never prematurely terminate extraction.
+pub fn parse_tool_call_from_response(text: &str) -> Result<Option<ParsedToolResponse>, CoreError> {
+    let normalized = text.replace("\r\n", "\n");
+    let marker = "```wiskbot_tool";
+    let Some(start_idx) = normalized.find(marker) else {
+        return Ok(None);
+    };
+
+    let after_marker = &normalized[start_idx + marker.len()..];
+    let Some(nl_offset) = after_marker.find('\n') else {
+        return Ok(None);
+    };
+    let json_start = &after_marker[nl_offset + 1..];
+
+    let mut stream = serde_json::Deserializer::from_str(json_start).into_iter::<ToolCall>();
+    let call = match stream.next() {
+        Some(Ok(call)) => call,
+        Some(Err(e)) => {
+            return Err(CoreError::Validation(format!(
+                "Malformed tool call JSON: {e}"
+            )));
+        }
+        None => {
+            return Err(CoreError::Validation(
+                "Tool call block contains no JSON object".to_string(),
+            ));
+        }
+    };
+
+    let trailing = json_start[stream.byte_offset()..].trim_start();
+    if !trailing.starts_with("```") {
+        return Err(CoreError::Validation(
+            "Tool call block is missing closing ``` fence".to_string(),
+        ));
+    }
+
+    call.validate()?;
+
+    let preamble = normalized[..start_idx].trim().to_string();
+    Ok(Some(ParsedToolResponse { preamble, call }))
+}
+
+/// Validates that an `allowed_root` directory exists, is not a symlink/junction (or under one),
+/// and is not a drive/filesystem root.
+pub fn verify_workspace_root(root_str: &str) -> Result<PathBuf, CoreError> {
+    verify_workspace_root_with_data_dir(root_str, None)
+}
+
+/// Same as `verify_workspace_root`, additionally rejecting paths that overlap WiskBot's own `data_dir`.
+pub fn verify_workspace_root_with_data_dir(
+    root_str: &str,
+    data_dir: Option<&Path>,
+) -> Result<PathBuf, CoreError> {
+    let trimmed = root_str.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Validation(
+            "Allowed workspace folder path cannot be empty".to_string(),
+        ));
+    }
+    let root = PathBuf::from(trimmed);
+    reject_symlink_or_reparse(&root)?;
+
+    // Check every existing ancestor component of `root` for symlinks/junctions.
+    let mut walk = PathBuf::new();
+    for comp in root.components() {
+        walk.push(comp);
+        if matches!(comp, Component::Normal(_)) {
+            reject_symlink_or_reparse(&walk)?;
+        }
+    }
+
+    let meta = fs::symlink_metadata(&root).map_err(|source| CoreError::Io {
+        path: trimmed.to_string(),
+        source,
+    })?;
+    if !meta.file_type().is_dir() {
+        return Err(CoreError::Validation(format!(
+            "Allowed workspace path '{trimmed}' is not a directory"
+        )));
+    }
+
+    let canonical = fs::canonicalize(&root).map_err(|source| CoreError::Io {
+        path: trimmed.to_string(),
+        source,
+    })?;
+
+    // Block filesystem / drive roots (e.g. `C:\` or `/`).
+    if canonical.parent().is_none() {
+        return Err(CoreError::Validation(
+            "Allowed workspace folder cannot be a drive or filesystem root".to_string(),
+        ));
+    }
+
+    // Block overlap with WiskBot's own internal `data_dir` (`bots/`, `config.json`, `audit.jsonl`).
+    if let Some(app_data) = data_dir {
+        if let Ok(canonical_data) = fs::canonicalize(app_data) {
+            if canonical.starts_with(&canonical_data) || canonical_data.starts_with(&canonical) {
+                return Err(CoreError::Validation(
+                    "Allowed workspace folder cannot overlap WiskBot's internal data/bots directory".to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(canonical)
+}
+
+/// Resolves a relative path strictly inside `allowed_root`, blocking `..`, absolute escapes,
+/// `.git` writes, Windows reserved device names, symlinks (including dangling ones), and NTFS junctions.
+pub fn resolve_scoped_path(
+    allowed_root: &Path,
+    requested: &str,
+    must_exist: bool,
+    for_write: bool,
+) -> Result<PathBuf, CoreError> {
+    let canonical_root = verify_workspace_root(&allowed_root.to_string_lossy())?;
+    let trimmed = requested.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        if for_write {
+            return Err(CoreError::Validation(
+                "write_file requires a file path, not the root directory".to_string(),
+            ));
+        }
+        return Ok(canonical_root);
+    }
+
+    reject_raw_path_hazards(trimmed)?;
+
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return Err(CoreError::Validation(
+            "Tool paths must be relative to the bot's Allowed Workspace Folder".to_string(),
+        ));
+    }
+
+    let mut clean_rel = PathBuf::new();
+    let mut depth = 0usize;
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => {
+                depth += 1;
+                if depth > MAX_PATH_DEPTH {
+                    return Err(CoreError::Validation(format!(
+                        "Path nesting exceeds maximum depth of {MAX_PATH_DEPTH} segments"
+                    )));
+                }
+                let seg = part.to_string_lossy();
+                let stem = seg.split('.').next().unwrap_or("").to_ascii_lowercase();
+                if WINDOWS_RESERVED_STEMS.contains(&stem.as_str()) {
+                    return Err(CoreError::Validation(format!(
+                        "Path segment '{seg}' uses a reserved Windows device filename"
+                    )));
+                }
+                if for_write && seg.eq_ignore_ascii_case(".git") {
+                    return Err(CoreError::Validation(
+                        "Writing inside .git/ is blocked for safety".to_string(),
+                    ));
+                }
+                clean_rel.push(part);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(CoreError::Validation(
+                    "Path traversal ('..') or rooted paths are not allowed outside the workspace".to_string(),
+                ));
+            }
+        }
+    }
+
+    let candidate = canonical_root.join(&clean_rel);
+
+    // Unconditionally check every segment for symlinks / Windows junctions (including broken/dangling symlinks).
+    let mut walk = canonical_root.clone();
+    for comp in clean_rel.components() {
+        walk.push(comp);
+        reject_symlink_or_reparse(&walk)?;
+    }
+
+    if must_exist {
+        reject_symlink_or_reparse(&candidate)?;
+        let canonical_target = fs::canonicalize(&candidate).map_err(|source| CoreError::Io {
+            path: trimmed.to_string(),
+            source,
+        })?;
+        if !canonical_target.starts_with(&canonical_root) {
+            return Err(CoreError::Validation(
+                "Resolved path escapes the bot's Allowed Workspace Folder".to_string(),
+            ));
+        }
+        Ok(canonical_target)
+    } else {
+        let mut ancestor = candidate.as_path();
+        while !ancestor.exists() {
+            reject_symlink_or_reparse(ancestor)?;
+            ancestor = ancestor.parent().ok_or_else(|| {
+                CoreError::Validation("Invalid target path outside workspace".to_string())
+            })?;
+        }
+        reject_symlink_or_reparse(ancestor)?;
+        let canonical_ancestor = fs::canonicalize(ancestor).map_err(|source| CoreError::Io {
+            path: ancestor.to_string_lossy().to_string(),
+            source,
+        })?;
+        if !canonical_ancestor.starts_with(&canonical_root) {
+            return Err(CoreError::Validation(
+                "Target path resolves outside the bot's Allowed Workspace Folder".to_string(),
+            ));
+        }
+        Ok(candidate)
+    }
+}
+
+fn reject_raw_path_hazards(raw: &str) -> Result<(), CoreError> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(CoreError::Validation(
+            "Path cannot contain control characters".to_string(),
+        ));
+    }
+    if raw.contains("..") {
+        return Err(CoreError::Validation(
+            "Path cannot contain '..' traversal segments".to_string(),
+        ));
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') || raw.contains(':') {
+        return Err(CoreError::Validation(
+            "Path must be a clean relative path inside the workspace (no drive letters, leading slashes, or ':')".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Executes a synchronous workspace/memory tool (`ReadFile`, `ListDir`, `WriteFile`, `UpdateMemory`).
+/// Intended to be called inside `spawn_blocking` (and holding `BotStore` lock for `UpdateMemory`).
+pub fn execute_sync_tool(
+    call: &ToolCall,
+    allowed_root: Option<&Path>,
+    data_dir: Option<&Path>,
+    bot_id: &str,
+    store: &BotStore,
+    cancel: &CancellationToken,
+) -> Result<String, CoreError> {
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    call.validate()?;
+
+    match call {
+        ToolCall::ReadFile { path } => {
+            let root = allowed_root.ok_or_else(|| {
+                CoreError::Validation("No Allowed Workspace Folder configured".to_string())
+            })?;
+            let verified_root =
+                verify_workspace_root_with_data_dir(&root.to_string_lossy(), data_dir)?;
+            let target = resolve_scoped_path(&verified_root, path, true, false)?;
+            let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if !meta.file_type().is_file() {
+                return Err(CoreError::Validation(format!("'{path}' is not a regular file")));
+            }
+            let file = File::open(&target).map_err(|source| CoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let mut buf = Vec::new();
+            file.take((MAX_READ_TOOL_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .map_err(|source| CoreError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+
+            let truncated = buf.len() > MAX_READ_TOOL_BYTES;
+            if truncated {
+                buf.truncate(MAX_READ_TOOL_BYTES);
+            }
+            let mut text = String::from_utf8_lossy(&buf).to_string();
+            if truncated {
+                text.push_str("\n\n[Output truncated at 128 KiB]");
+            }
+            Ok(text)
+        }
+        ToolCall::ListDir { path } => {
+            let root = allowed_root.ok_or_else(|| {
+                CoreError::Validation("No Allowed Workspace Folder configured".to_string())
+            })?;
+            let verified_root =
+                verify_workspace_root_with_data_dir(&root.to_string_lossy(), data_dir)?;
+            let target = resolve_scoped_path(&verified_root, path, true, false)?;
+            let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
+                path: target.to_string_lossy().to_string(),
+                source,
+            })?;
+            if !meta.file_type().is_dir() {
+                return Err(CoreError::Validation("Target path is not a directory".to_string()));
+            }
+            let read_dir = fs::read_dir(&target).map_err(|source| CoreError::Io {
+                path: target.to_string_lossy().to_string(),
+                source,
+            })?;
+
+            let mut rows = Vec::new();
+            let mut truncated = false;
+            for entry_res in read_dir {
+                let Ok(entry) = entry_res else {
+                    continue;
+                };
+                let entry_path = entry.path();
+                let Ok(emeta) = fs::symlink_metadata(&entry_path) else {
+                    continue;
+                };
+                if is_symlink_or_reparse_metadata(&emeta) {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                let kind = if emeta.file_type().is_dir() {
+                    "[dir]"
+                } else {
+                    "[file]"
+                };
+                rows.push(format!("{kind} {name}"));
+                if rows.len() >= MAX_LIST_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+            }
+            rows.sort();
+            if truncated {
+                rows.push(format!("... (capped at {MAX_LIST_ENTRIES} entries)"));
+            }
+            if rows.is_empty() {
+                Ok("(empty directory)".to_string())
+            } else {
+                Ok(rows.join("\n"))
+            }
+        }
+        ToolCall::WriteFile { path, content } => {
+            let root = allowed_root.ok_or_else(|| {
+                CoreError::Validation("No Allowed Workspace Folder configured".to_string())
+            })?;
+            let verified_root =
+                verify_workspace_root_with_data_dir(&root.to_string_lossy(), data_dir)?;
+            let target = resolve_scoped_path(&verified_root, path, false, true)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|source| CoreError::Io {
+                    path: parent.to_string_lossy().to_string(),
+                    source,
+                })?;
+                let canonical_parent = fs::canonicalize(parent).map_err(|source| CoreError::Io {
+                    path: parent.to_string_lossy().to_string(),
+                    source,
+                })?;
+                if !canonical_parent.starts_with(&verified_root) {
+                    return Err(CoreError::Validation(
+                        "Parent directory escapes the bot's Allowed Workspace Folder".to_string(),
+                    ));
+                }
+            }
+            reject_symlink_or_reparse(&target)?;
+
+            let parent = target.parent().unwrap_or(&verified_root);
+            let seq = WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = parent.join(format!(".wiskbot_write_{}_{seq}.tmp", std::process::id()));
+            let write_res = (|| -> Result<(), std::io::Error> {
+                let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+                f.write_all(content.as_bytes())?;
+                f.sync_all()?;
+                Ok(())
+            })();
+            if let Err(source) = write_res {
+                let _ = fs::remove_file(&tmp);
+                return Err(CoreError::Io {
+                    path: path.clone(),
+                    source,
+                });
+            }
+
+            // Bounded retry loop for transient Windows AV / OneDrive sharing locks.
+            let mut last_err: Option<std::io::Error> = None;
+            let mut renamed = false;
+            for attempt in 0..5u64 {
+                match fs::rename(&tmp, &target) {
+                    Ok(()) => {
+                        renamed = true;
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                        if attempt < 4 {
+                            thread::sleep(Duration::from_millis(20 * (attempt + 1)));
+                        }
+                    }
+                }
+            }
+
+            if !renamed {
+                let _ = fs::remove_file(&tmp);
+                return Err(CoreError::Io {
+                    path: path.clone(),
+                    source: last_err.unwrap_or_else(|| {
+                        std::io::Error::other("Atomic write rename failed")
+                    }),
+                });
+            }
+
+            Ok(format!("Wrote {} bytes to {path}", content.len()))
+        }
+        ToolCall::UpdateMemory { content, mode } => {
+            let existing = store.get_bot(bot_id)?;
+            let next_content = if mode == "replace" || existing.memory_md.trim().is_empty() {
+                content.clone()
+            } else {
+                let base = existing.memory_md.trim_end();
+                format!("{base}\n\n{}\n", content.trim())
+            };
+            store.save_memory(bot_id, &next_content)?;
+            Ok(format!("Updated bots/{bot_id}/MEMORY.md ({mode})"))
+        }
+        ToolCall::RunCommand { .. } => Err(CoreError::Validation(
+            "run_command must execute via execute_command_tool".to_string(),
+        )),
+    }
+}
+
+/// Executes an approved `run_command` inside the bot's verified `allowed_root` with sanitized
+/// environment variables, timeout enforcement, and full process-tree cleanup on Windows.
+pub async fn execute_command_tool(
+    command: &str,
+    allowed_root: Option<&Path>,
+    data_dir: Option<&Path>,
+    cancel: CancellationToken,
+) -> Result<String, CoreError> {
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    let call = ToolCall::RunCommand {
+        command: command.to_string(),
+    };
+    call.validate()?;
+
+    let root = allowed_root.ok_or_else(|| {
+        CoreError::Validation("No Allowed Workspace Folder configured".to_string())
+    })?;
+    let canonical_root = verify_workspace_root_with_data_dir(&root.to_string_lossy(), data_dir)?;
+    let cwd = strip_verbatim_prefix(&canonical_root);
+
+    run_scoped_command(&cwd, command, cancel).await
+}
+
+/// Convenience async wrapper executing any tool call (used by unit tests and CLI/daemon callers).
+pub async fn execute_tool(
+    call: &ToolCall,
+    allowed_root: Option<&Path>,
+    bot_id: &str,
+    store: &BotStore,
+    cancel: CancellationToken,
+) -> Result<String, CoreError> {
+    match call {
+        ToolCall::RunCommand { command } => {
+            execute_command_tool(command, allowed_root, None, cancel).await
+        }
+        _ => execute_sync_tool(call, allowed_root, None, bot_id, store, &cancel),
+    }
+}
+
+async fn run_scoped_command(
+    cwd: &Path,
+    command_str: &str,
+    cancel: CancellationToken,
+) -> Result<String, CoreError> {
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", command_str]);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", command_str]);
+        c
+    };
+
+    // Strip all inherited env vars (preventing API keys or host secrets from leaking to child processes)
+    // and pass only minimal OS runtime variables.
+    cmd.env_clear();
+    let allowed_env_keys: &[&str] = if cfg!(windows) {
+        &[
+            "PATH",
+            "Path",
+            "SYSTEMROOT",
+            "SystemRoot",
+            "COMSPEC",
+            "ComSpec",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+            "WINDIR",
+            "OS",
+            "NUMBER_OF_PROCESSORS",
+        ]
+    } else {
+        &["PATH", "HOME", "LANG", "TERM"]
+    };
+    for key in allowed_env_keys {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
+
+    cmd.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().map_err(|source| CoreError::Io {
+        path: cwd.to_string_lossy().to_string(),
+        source,
+    })?;
+
+    let child_pid = child.id();
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+
+    let read_out = async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut s) = stdout {
+            let mut limited = s.take((MAX_CMD_OUTPUT_BYTES + 1) as u64);
+            let _ = limited.read_to_end(&mut buf).await;
+        }
+        buf
+    };
+    let read_err = async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut s) = stderr {
+            let mut limited = s.take((MAX_CMD_OUTPUT_BYTES + 1) as u64);
+            let _ = limited.read_to_end(&mut buf).await;
+        }
+        buf
+    };
+
+    let wait_all = async {
+        let (out_bytes, err_bytes, status_res) = tokio::join!(read_out, read_err, child.wait());
+        (out_bytes, err_bytes, status_res)
+    };
+
+    tokio::pin!(wait_all);
+
+    let (out_bytes, err_bytes, status_res) = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            kill_process_tree(child_pid).await;
+            return Err(CoreError::Cancelled);
+        }
+        timed = tokio::time::timeout(Duration::from_secs(COMMAND_TIMEOUT_SECS), &mut wait_all) => {
+            match timed {
+                Ok(res) => res,
+                Err(_) => {
+                    kill_process_tree(child_pid).await;
+                    return Err(CoreError::Validation(format!(
+                        "Command timed out after {COMMAND_TIMEOUT_SECS}s"
+                    )));
+                }
+            }
+        }
+    };
+
+    let status = status_res.map_err(|source| CoreError::Io {
+        path: cwd.to_string_lossy().to_string(),
+        source,
+    })?;
+
+    let mut combined = String::new();
+    let code = status.code().unwrap_or(-1);
+    combined.push_str(&format!("Exit code: {code}\n"));
+
+    if !out_bytes.is_empty() {
+        let trunc = out_bytes.len() > MAX_CMD_OUTPUT_BYTES;
+        let slice = &out_bytes[..out_bytes.len().min(MAX_CMD_OUTPUT_BYTES)];
+        combined.push_str("\n[stdout]\n");
+        combined.push_str(&String::from_utf8_lossy(slice));
+        if trunc {
+            combined.push_str("\n...[stdout truncated at 64 KiB]");
+        }
+    }
+
+    if !err_bytes.is_empty() {
+        let trunc = err_bytes.len() > MAX_CMD_OUTPUT_BYTES;
+        let slice = &err_bytes[..err_bytes.len().min(MAX_CMD_OUTPUT_BYTES)];
+        combined.push_str("\n[stderr]\n");
+        combined.push_str(&String::from_utf8_lossy(slice));
+        if trunc {
+            combined.push_str("\n...[stderr truncated at 64 KiB]");
+        }
+    }
+
+    Ok(combined.trim_end().to_string())
+}
+
+async fn kill_process_tree(pid: Option<u32>) {
+    let Some(pid) = pid else {
+        return;
+    };
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut kill_cmd = Command::new("taskkill");
+        kill_cmd
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = kill_cmd.status().await;
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut kill_cmd = Command::new("kill");
+        kill_cmd
+            .args(["-KILL", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = kill_cmd.status().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn scoped_path_blocks_traversal_absolute_reserved_names_and_git_writes() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::write(root.join("hello.txt"), "hi").expect("write");
+
+        let ok = resolve_scoped_path(root, "hello.txt", true, false).expect("valid read");
+        assert!(ok.ends_with("hello.txt"));
+
+        for bad in [
+            "../secret.txt",
+            "sub/../../escape.txt",
+            "/etc/passwd",
+            "C:\\Windows\\win.ini",
+            "hello.txt:ads",
+            "con",
+            "sub/nul.txt",
+            "COM1.log",
+        ] {
+            assert!(
+                resolve_scoped_path(root, bad, false, false).is_err(),
+                "Expected path rejection for {bad:?}"
+            );
+        }
+
+        assert!(resolve_scoped_path(root, ".git/config", false, true).is_err());
+
+        // Drive root and WiskBot data_dir overlaps are rejected.
+        let data_dir = tempdir().expect("data_dir");
+        assert!(verify_workspace_root_with_data_dir("C:\\", None).is_err());
+        assert!(verify_workspace_root_with_data_dir(
+            &data_dir.path().to_string_lossy(),
+            Some(data_dir.path())
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn tool_schema_parsing_handles_embedded_backticks_and_rejects_control_commands() {
+        let response = "Let me check your README.\n\n```wiskbot_tool\n{\"tool\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}\n```";
+        let parsed = parse_tool_call_from_response(response)
+            .expect("parse")
+            .expect("some tool");
+        assert_eq!(parsed.preamble, "Let me check your README.");
+        assert_eq!(parsed.call.name(), "read_file");
+        assert_eq!(parsed.call.risk_level(), ToolRiskLevel::Low);
+
+        // Embedded triple backticks inside write_file JSON content must parse cleanly!
+        let md_with_fence = concat!(
+            "Writing example.\n\n```wiskbot_tool\n",
+            r##"{"tool":"write_file","arguments":{"path":"notes.md","content":"# Example\n```rust\nfn main() {}\n```\n"}}"##,
+            "\n```"
+        );
+        let parsed_md = parse_tool_call_from_response(md_with_fence)
+            .expect("parse embedded fence")
+            .expect("tool");
+        match parsed_md.call {
+            ToolCall::WriteFile { path, content } => {
+                assert_eq!(path, "notes.md");
+                assert!(content.contains("```rust"));
+            }
+            _ => panic!("expected WriteFile"),
+        }
+
+        // Multi-line or BiDi-spoofed run_command rejected.
+        let multiline_cmd = "```wiskbot_tool\n{\"tool\":\"run_command\",\"arguments\":{\"command\":\"echo hi\\nwhoami\"}}\n```";
+        assert!(parse_tool_call_from_response(multiline_cmd).is_err());
+
+        // Traversal inside tool JSON rejected.
+        let bad = "```wiskbot_tool\n{\"tool\":\"read_file\",\"arguments\":{\"path\":\"../secrets.env\"}}\n```";
+        assert!(parse_tool_call_from_response(bad).is_err());
+    }
+
+    #[test]
+    fn approval_policy_gates_writes_shell_sensitive_reads_and_memory_replace() {
+        let perms = ToolPermissions {
+            allowed_root: Some("C:\\workspace".to_string()),
+            read_files: true,
+            write_files: PermissionMode::Allow,
+            shell_exec: PermissionMode::Allow,
+            update_memory: PermissionMode::Allow,
+            network: false,
+        };
+
+        // High-risk writes & shell commands MUST still require explicit approval.
+        assert_eq!(
+            evaluate_tool_policy(
+                &ToolCall::WriteFile {
+                    path: "a.txt".to_string(),
+                    content: "x".to_string()
+                },
+                &perms,
+                true
+            ),
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false
+            }
+        );
+        assert_eq!(
+            evaluate_tool_policy(
+                &ToolCall::RunCommand {
+                    command: "dir".to_string()
+                },
+                &perms,
+                true
+            ),
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false
+            }
+        );
+
+        // Sensitive credential files require explicit one-off approval even when read_files=true.
+        assert_eq!(
+            evaluate_tool_policy(
+                &ToolCall::ReadFile {
+                    path: ".env.local".to_string()
+                },
+                &perms,
+                true
+            ),
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false
+            }
+        );
+
+        // update_memory replace mode requires approval even when update_memory=Allow.
+        assert_eq!(
+            evaluate_tool_policy(
+                &ToolCall::UpdateMemory {
+                    content: "wiped".to_string(),
+                    mode: "replace".to_string()
+                },
+                &perms,
+                true
+            ),
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false
+            }
+        );
+
+        // Normal reads auto-allow when read_files=true.
+        assert_eq!(
+            evaluate_tool_policy(
+                &ToolCall::ReadFile {
+                    path: "README.md".to_string()
+                },
+                &perms,
+                false
+            ),
+            PolicyVerdict::AutoAllow
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_read_list_write_and_memory_tools_work_within_scope() {
+        let data_dir = tempdir().expect("data_dir");
+        let work_dir = tempdir().expect("work_dir");
+        let store = BotStore::new(data_dir.path().to_path_buf());
+        store.init_and_seed().expect("seed");
+
+        let cancel = CancellationToken::new();
+
+        let write_out = execute_tool(
+            &ToolCall::WriteFile {
+                path: "notes/hello.txt".to_string(),
+                content: "Hello WiskBot".to_string(),
+            },
+            Some(work_dir.path()),
+            "wisk",
+            &store,
+            cancel.clone(),
+        )
+        .await
+        .expect("write_file");
+        assert!(write_out.contains("Wrote"));
+
+        let read_out = execute_tool(
+            &ToolCall::ReadFile {
+                path: "notes/hello.txt".to_string(),
+            },
+            Some(work_dir.path()),
+            "wisk",
+            &store,
+            cancel.clone(),
+        )
+        .await
+        .expect("read_file");
+        assert_eq!(read_out, "Hello WiskBot");
+
+        let list_out = execute_tool(
+            &ToolCall::ListDir {
+                path: "notes".to_string(),
+            },
+            Some(work_dir.path()),
+            "wisk",
+            &store,
+            cancel.clone(),
+        )
+        .await
+        .expect("list_dir");
+        assert!(list_out.contains("[file] hello.txt"));
+
+        let mem_out = execute_tool(
+            &ToolCall::UpdateMemory {
+                content: "- Remembered Phase 3 tool test.".to_string(),
+                mode: "append".to_string(),
+            },
+            Some(work_dir.path()),
+            "wisk",
+            &store,
+            cancel,
+        )
+        .await
+        .expect("update_memory");
+        assert!(mem_out.contains("MEMORY.md"));
+        assert!(store
+            .get_bot("wisk")
+            .expect("get wisk")
+            .memory_md
+            .contains("Remembered Phase 3 tool test."));
+    }
+
+    #[tokio::test]
+    async fn run_command_executes_in_workspace_dir_and_strips_secret_env_vars() {
+        let work_dir = tempdir().expect("work_dir");
+        let expected_cwd = strip_verbatim_prefix(
+            &fs::canonicalize(work_dir.path()).expect("canonicalize"),
+        );
+
+        let cancel = CancellationToken::new();
+        let cmd = if cfg!(windows) { "cd" } else { "pwd" };
+        let output = execute_command_tool(cmd, Some(work_dir.path()), None, cancel.clone())
+            .await
+            .expect("run_command");
+
+        assert!(output.contains("Exit code: 0"));
+        assert!(
+            output
+                .to_ascii_lowercase()
+                .contains(&expected_cwd.to_string_lossy().to_ascii_lowercase()),
+            "Expected cwd {:?} in output:\n{}",
+            expected_cwd,
+            output
+        );
+
+        // Secret env vars from parent process must not leak into child command.
+        std::env::set_var("WISKBOT_TEST_SECRET_KEY", "secret_should_not_leak");
+        let env_cmd = if cfg!(windows) {
+            "echo %WISKBOT_TEST_SECRET_KEY%"
+        } else {
+            "echo \"$WISKBOT_TEST_SECRET_KEY\""
+        };
+        let env_out = execute_command_tool(env_cmd, Some(work_dir.path()), None, cancel)
+            .await
+            .expect("env check");
+        std::env::remove_var("WISKBOT_TEST_SECRET_KEY");
+        assert!(!env_out.contains("secret_should_not_leak"));
+    }
+}

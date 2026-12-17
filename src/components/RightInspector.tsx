@@ -1,17 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  FolderOpen,
   Laptop,
   RotateCcw,
   Save,
   Server,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
+import { formatBackendError, isTauriRuntime, verifyDirectoryPath } from "../api/bots";
 import { AVATAR_OPTIONS } from "../assets/avatars";
 import type {
   BotDetails,
+  DirectoryCheckResult,
   ExecutionTarget,
   InspectorTab,
+  PermissionMode,
   UpdateBotConfigRequest,
 } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
@@ -34,6 +39,7 @@ interface RightInspectorProps {
   bot: BotDetails | null;
   reloadVersion: number;
   configSyncVersion: number;
+  memorySyncVersion: number;
   activeTab: InspectorTab;
   busy: boolean;
   rawConfigError: string | null;
@@ -50,6 +56,7 @@ export function RightInspector({
   bot,
   reloadVersion,
   configSyncVersion,
+  memorySyncVersion,
   activeTab,
   busy,
   rawConfigError,
@@ -70,6 +77,11 @@ export function RightInspector({
   const [modelId, setModelId] = useState("llama3.2");
   const [baseUrl, setBaseUrl] = useState("http://localhost:11434");
   const [contextWindow, setContextWindow] = useState("8192");
+  const [allowedRoot, setAllowedRoot] = useState("");
+  const [readFiles, setReadFiles] = useState(true);
+  const [updateMemoryMode, setUpdateMemoryMode] = useState<PermissionMode>("ask");
+  const [dirCheck, setDirCheck] = useState<DirectoryCheckResult | null>(null);
+  const [checkingDir, setCheckingDir] = useState(false);
 
   const [skillDraft, setSkillDraft] = useState("");
   const [memoryDraft, setMemoryDraft] = useState("");
@@ -78,6 +90,8 @@ export function RightInspector({
 
   const syncedFullKeyRef = useRef<string | null>(null);
   const syncedConfigVersionRef = useRef<number>(configSyncVersion);
+  const prevDiskMemoryRef = useRef<string>("");
+  const verifyReqRef = useRef<number>(0);
   const avatarBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
     details: null,
@@ -97,6 +111,10 @@ export function RightInspector({
     setModelId(cfg?.model.model_id ?? "llama3.2");
     setBaseUrl(cfg?.model.base_url ?? "");
     setContextWindow(String(cfg?.model.context_window ?? 8192));
+    setAllowedRoot(cfg?.permissions.allowed_root ?? "");
+    setReadFiles(cfg?.permissions.read_files ?? true);
+    setUpdateMemoryMode(cfg?.permissions.update_memory ?? "ask");
+    setDirCheck(null);
     setRawConfigDraft(normalizeEol(target.raw_config));
   };
 
@@ -112,14 +130,15 @@ export function RightInspector({
     if (syncedFullKeyRef.current !== nextKey) {
       syncedFullKeyRef.current = nextKey;
       syncedConfigVersionRef.current = configSyncVersion;
+      prevDiskMemoryRef.current = normalizeEol(bot.memory_md);
+      verifyReqRef.current += 1;
       syncDetailsFromBot(bot);
       setSkillDraft(normalizeEol(bot.skill_md));
       setMemoryDraft(normalizeEol(bot.memory_md));
     }
   }, [bot, reloadVersion, configSyncVersion]);
 
-  // Sync ONLY Details + rawConfigDraft whenever config.json is saved (via Details, Config tab, or Composer model picker)
-  // without ever touching unsaved SKILL.md or MEMORY.md drafts.
+  // Sync ONLY Details + rawConfigDraft whenever config.json is saved externally.
   useEffect(() => {
     if (!bot) return;
     if (syncedConfigVersionRef.current !== configSyncVersion) {
@@ -127,6 +146,19 @@ export function RightInspector({
       syncDetailsFromBot(bot);
     }
   }, [bot, configSyncVersion]);
+
+  // Sync MEMORY.md draft when `update_memory` tool runs, preserving any unsaved user edits.
+  useEffect(() => {
+    if (!bot || memorySyncVersion === 0) return;
+    const nextDisk = normalizeEol(bot.memory_md);
+    if (prevDiskMemoryRef.current !== nextDisk) {
+      const wasClean = normalizeEol(memoryDraft) === prevDiskMemoryRef.current;
+      prevDiskMemoryRef.current = nextDisk;
+      if (wasClean) {
+        setMemoryDraft(nextDisk);
+      }
+    }
+  }, [bot, memorySyncVersion, memoryDraft]);
 
   const detailsDirty = useMemo(() => {
     if (!bot?.config) return false;
@@ -140,7 +172,10 @@ export function RightInspector({
       provider !== cfg.model.provider ||
       modelId !== cfg.model.model_id ||
       baseUrl !== (cfg.model.base_url ?? "") ||
-      contextWindow !== String(cfg.model.context_window ?? 8192)
+      contextWindow !== String(cfg.model.context_window ?? 8192) ||
+      allowedRoot !== (cfg.permissions.allowed_root ?? "") ||
+      readFiles !== cfg.permissions.read_files ||
+      updateMemoryMode !== (cfg.permissions.update_memory ?? "ask")
     );
   }, [
     bot,
@@ -153,6 +188,9 @@ export function RightInspector({
     modelId,
     baseUrl,
     contextWindow,
+    allowedRoot,
+    readFiles,
+    updateMemoryMode,
   ]);
 
   const skillDirty = bot ? normalizeEol(skillDraft) !== normalizeEol(bot.skill_md) : false;
@@ -193,7 +231,12 @@ export function RightInspector({
         base_url: baseUrl.trim() ? baseUrl.trim() : null,
         context_window: clampedCtx,
       },
-      permissions: bot.config.permissions,
+      permissions: {
+        ...bot.config.permissions,
+        allowed_root: allowedRoot.trim() ? allowedRoot.trim() : null,
+        read_files: readFiles,
+        update_memory: updateMemoryMode,
+      },
       schedule: bot.config.schedule,
     });
   }
@@ -506,6 +549,123 @@ export function RightInspector({
                     onChange={(e) => setContextWindow(e.target.value)}
                   />
                 </div>
+              </div>
+
+              <div className="divider" />
+              <h3 className="section-heading">Workspace & Tool Safety</h3>
+
+              <div className="field">
+                <label className="field__label" htmlFor="bot-workspace-input">
+                  Allowed Workspace Folder
+                </label>
+                <div className="key-input-row">
+                  <input
+                    id="bot-workspace-input"
+                    className="input"
+                    value={allowedRoot}
+                    onChange={(e) => {
+                      verifyReqRef.current += 1;
+                      setAllowedRoot(e.target.value);
+                      setDirCheck(null);
+                    }}
+                    placeholder="e.g. C:\Users\you\Projects\my-app"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={checkingDir || !allowedRoot.trim()}
+                    onClick={async () => {
+                      if (!isTauriRuntime()) {
+                        setDirCheck({
+                          valid: false,
+                          canonical_path: null,
+                          message: "Directory verification requires the Tauri desktop runtime.",
+                        });
+                        return;
+                      }
+                      const reqId = ++verifyReqRef.current;
+                      const inputSnapshot = allowedRoot.trim();
+                      setCheckingDir(true);
+                      try {
+                        const res = await verifyDirectoryPath(inputSnapshot);
+                        if (verifyReqRef.current !== reqId) return;
+                        setDirCheck(res);
+                        if (res.valid && res.canonical_path) {
+                          setAllowedRoot(res.canonical_path);
+                        }
+                      } catch (err) {
+                        if (verifyReqRef.current !== reqId) return;
+                        setDirCheck({
+                          valid: false,
+                          canonical_path: null,
+                          message: formatBackendError(err),
+                        });
+                      } finally {
+                        if (verifyReqRef.current === reqId) {
+                          setCheckingDir(false);
+                        }
+                      }
+                    }}
+                  >
+                    <FolderOpen size={12} aria-hidden="true" />
+                    <span>{checkingDir ? "..." : "Verify"}</span>
+                  </button>
+                </div>
+                {dirCheck ? (
+                  <span
+                    className={`field__hint ${dirCheck.valid ? "field__hint--ok" : "field__hint--error"}`}
+                  >
+                    {dirCheck.valid
+                      ? detailsDirty
+                        ? "Valid directory — click Save Changes to apply."
+                        : "Valid directory ready for scoped tools."
+                      : dirCheck.message}
+                  </span>
+                ) : (
+                  <span className="field__hint">
+                    File and shell tools are strictly restricted to this folder. Leave empty to disable workspace tools.
+                  </span>
+                )}
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label className="field__label" htmlFor="bot-read-policy">
+                    Read Files / List Dir
+                  </label>
+                  <select
+                    id="bot-read-policy"
+                    className="select"
+                    value={readFiles ? "auto" : "ask"}
+                    onChange={(e) => setReadFiles(e.target.value === "auto")}
+                  >
+                    <option value="auto">Auto-allow in scope</option>
+                    <option value="ask">Ask before reading</option>
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label className="field__label" htmlFor="bot-memory-policy">
+                    Update MEMORY.md
+                  </label>
+                  <select
+                    id="bot-memory-policy"
+                    className="select"
+                    value={updateMemoryMode}
+                    onChange={(e) => setUpdateMemoryMode(e.target.value as PermissionMode)}
+                  >
+                    <option value="ask">Ask (Recommended)</option>
+                    <option value="allow">Allow automatically</option>
+                    <option value="deny">Deny</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="safety-strip">
+                <ShieldCheck size={14} aria-hidden="true" />
+                <span>
+                  <strong>Write files</strong> &amp; <strong>Shell commands</strong> always require explicit inline approval.
+                </span>
               </div>
 
               <div className="inspector__footer-bar">

@@ -62,7 +62,48 @@ pub fn build_system_prompt(bot: &BotDetails) -> String {
         sections.push(format!("## Persistent Memory (MEMORY.md)\n{memory}"));
     }
 
+    if let Some(cfg) = &bot.config {
+        let tools_section = build_tools_instructions(cfg);
+        if !tools_section.is_empty() {
+            sections.push(tools_section);
+        }
+    }
+
     sections.join("\n\n")
+}
+
+fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
+    let perms = &cfg.permissions;
+    let has_root = perms
+        .allowed_root
+        .as_deref()
+        .map(str::trim)
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+
+    let mut available = Vec::new();
+    if has_root {
+        available.push(r#"- `read_file`: {"tool":"read_file","arguments":{"path":"relative/file.txt"}}"#);
+        available.push(r#"- `list_dir`: {"tool":"list_dir","arguments":{"path":"."}}"#);
+        if perms.write_files != crate::models::PermissionMode::Deny {
+            available.push(r#"- `write_file` (requires user approval): {"tool":"write_file","arguments":{"path":"relative/file.txt","content":"..."}}"#);
+        }
+        if perms.shell_exec != crate::models::PermissionMode::Deny {
+            available.push(r#"- `run_command` (requires user approval): {"tool":"run_command","arguments":{"command":"..."}}"#);
+        }
+    }
+    if perms.update_memory != crate::models::PermissionMode::Deny {
+        available.push(r#"- `update_memory`: {"tool":"update_memory","arguments":{"content":"...","mode":"append"}}"#);
+    }
+
+    if available.is_empty() {
+        return String::new();
+    }
+
+    format!(
+        "## Local Tools\nWhen you need to inspect or act locally, emit ONE fenced `wiskbot_tool` JSON block and stop so the user/app can execute it and return the result:\n```wiskbot_tool\n{{\"tool\":\"read_file\",\"arguments\":{{\"path\":\"README.md\"}}}}\n```\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
+        available.join("\n")
+    )
 }
 
 /// Assembles provider messages within the bot's context window, merging any compaction summary

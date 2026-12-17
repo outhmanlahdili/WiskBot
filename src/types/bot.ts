@@ -11,9 +11,11 @@ export interface ModelSettings {
 }
 
 export interface ToolPermissions {
+  allowed_root: string | null;
   read_files: boolean;
   write_files: PermissionMode;
   shell_exec: PermissionMode;
+  update_memory: PermissionMode;
   network: boolean;
 }
 
@@ -111,6 +113,27 @@ export type InspectorTab = "details" | "skill" | "memory" | "config";
 
 export type ChatRole = "system" | "user" | "assistant";
 
+export type ToolRiskLevel = "low" | "medium" | "high";
+
+export type ApprovalDecision = "approve_once" | "allow_session" | "deny";
+
+export type ApprovalOutcome =
+  | "auto_allowed"
+  | "approved_once"
+  | "allowed_session"
+  | "denied"
+  | "blocked";
+
+export interface ToolCallRecord {
+  id: string;
+  tool: string;
+  arguments_preview: string;
+  risk_level: ToolRiskLevel;
+  decision: ApprovalOutcome;
+  ok: boolean;
+  output: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
@@ -119,6 +142,7 @@ export interface ChatMessage {
   model?: string | null;
   provider?: string | null;
   token_estimate: number;
+  tool_calls?: ToolCallRecord[];
 }
 
 export interface ContextBudget {
@@ -176,4 +200,48 @@ export interface ChatStreamErrorEvent {
   error: ErrorPayload;
   partial_message: ChatMessage | null;
   context_budget?: ContextBudget | null;
+}
+
+export interface ChatStreamResetEvent {
+  stream_id: string;
+  bot_id: string;
+}
+
+export interface ChatToolEvent {
+  stream_id: string;
+  bot_id: string;
+  record: ToolCallRecord;
+}
+
+export interface ToolApprovalRequest {
+  request_id: string;
+  stream_id: string;
+  bot_id: string;
+  tool: string;
+  arguments_preview: string;
+  risk_level: ToolRiskLevel;
+  allow_session_option: boolean;
+}
+
+export interface ToolApprovalClearedEvent {
+  request_id: string;
+  bot_id: string;
+}
+
+export interface DirectoryCheckResult {
+  valid: boolean;
+  canonical_path: string | null;
+  message: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  bot_id: string;
+  tool: string;
+  arguments_preview: string;
+  risk_level: ToolRiskLevel;
+  decision: ApprovalOutcome;
+  status: string;
+  output_preview: string;
 }

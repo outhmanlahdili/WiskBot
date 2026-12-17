@@ -88,6 +88,8 @@ impl Default for ModelSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolPermissions {
+    #[serde(default)]
+    pub allowed_root: Option<String>,
     #[serde(default = "default_true")]
     pub read_files: bool,
     #[serde(default)]
@@ -95,15 +97,19 @@ pub struct ToolPermissions {
     #[serde(default)]
     pub shell_exec: PermissionMode,
     #[serde(default)]
+    pub update_memory: PermissionMode,
+    #[serde(default)]
     pub network: bool,
 }
 
 impl Default for ToolPermissions {
     fn default() -> Self {
         Self {
+            allowed_root: None,
             read_files: true,
             write_files: PermissionMode::Ask,
             shell_exec: PermissionMode::Ask,
+            update_memory: PermissionMode::Ask,
             network: false,
         }
     }

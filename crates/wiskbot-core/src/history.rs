@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::CoreError;
 use crate::models::now_rfc3339;
 use crate::storage::BotStore;
+use crate::tools::ToolCallRecord;
 use crate::validation::{ensure_contained_bot_dir, reject_symlink_or_reparse, safe_bot_dir};
 
 pub const HISTORY_FILE: &str = "history.jsonl";
@@ -36,6 +37,8 @@ pub struct ChatMessage {
     pub provider: Option<String>,
     #[serde(default)]
     pub token_estimate: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallRecord>,
 }
 
 impl ChatMessage {
@@ -44,6 +47,16 @@ impl ChatMessage {
         content: String,
         provider: Option<String>,
         model: Option<String>,
+    ) -> Self {
+        Self::with_tools(role, content, provider, model, Vec::new())
+    }
+
+    pub fn with_tools(
+        role: ChatRole,
+        content: String,
+        provider: Option<String>,
+        model: Option<String>,
+        tool_calls: Vec<ToolCallRecord>,
     ) -> Self {
         let now = now_rfc3339();
         let seq = MSG_ID_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -58,6 +71,7 @@ impl ChatMessage {
             model,
             provider,
             token_estimate,
+            tool_calls,
         }
     }
 }

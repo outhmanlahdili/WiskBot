@@ -312,6 +312,15 @@ pub fn validate_bot_config(cfg: &BotConfig) -> Result<(), CoreError> {
         validate_base_url(url)?;
     }
 
+    if let Some(root) = cfg.permissions.allowed_root.as_deref() {
+        let trimmed = root.trim();
+        if trimmed.len() > 1024 || trimmed.chars().any(|c| c.is_control()) {
+            return Err(CoreError::Validation(
+                "Allowed workspace folder path is invalid or too long".to_string(),
+            ));
+        }
+    }
+
     if cfg.schedule.routines.len() > MAX_ROUTINES {
         return Err(CoreError::Validation(format!(
             "Schedule may contain at most {MAX_ROUTINES} routines"
