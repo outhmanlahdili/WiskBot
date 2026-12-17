@@ -1,0 +1,297 @@
+use serde::{Deserialize, Serialize};
+
+use crate::history::{ChatMessage, ChatRole};
+use crate::models::BotDetails;
+use crate::providers::ProviderMessage;
+
+const MESSAGE_OVERHEAD_TOKENS: usize = 6;
+const RESPONSE_RESERVE_RATIO_NUM: usize = 1;
+const RESPONSE_RESERVE_RATIO_DEN: usize = 5; // reserve ~20% for assistant completion
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextBudget {
+    pub message_count: usize,
+    pub system_tokens: usize,
+    pub history_tokens: usize,
+    pub estimated_tokens: usize,
+    pub context_limit: usize,
+    pub compacted_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedContext {
+    pub messages: Vec<ProviderMessage>,
+    pub budget: ContextBudget,
+}
+
+/// Lightweight deterministic token estimator (~4 chars per token) suitable for local & cloud models.
+pub fn estimate_tokens(text: &str) -> usize {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    trimmed.chars().count().div_ceil(4)
+}
+
+/// Builds the full system prompt from the bot's identity (`config.json`), `SKILL.md`, and `MEMORY.md`.
+pub fn build_system_prompt(bot: &BotDetails) -> String {
+    let (name, role, description) = match &bot.config {
+        Some(cfg) => (
+            cfg.name.trim().to_string(),
+            cfg.role.trim().to_string(),
+            cfg.description.trim().to_string(),
+        ),
+        None => (bot.id.clone(), "Assistant".to_string(), String::new()),
+    };
+
+    let mut sections = Vec::new();
+
+    let mut identity = format!("You are {name} ({role}).");
+    if !description.is_empty() {
+        identity.push_str(&format!("\nDescription: {description}"));
+    }
+    sections.push(identity);
+
+    let skill = bot.skill_md.trim();
+    if !skill.is_empty() {
+        sections.push(format!("## Instructions (SKILL.md)\n{skill}"));
+    }
+
+    let memory = bot.memory_md.trim();
+    if !memory.is_empty() {
+        sections.push(format!("## Persistent Memory (MEMORY.md)\n{memory}"));
+    }
+
+    sections.join("\n\n")
+}
+
+/// Assembles provider messages within the bot's context window, merging any compaction summary
+/// into the single leading `System` message and keeping total tokens inside budget.
+pub fn prepare_context_messages(bot: &BotDetails, history: &[ChatMessage]) -> PreparedContext {
+    let context_limit = bot
+        .config
+        .as_ref()
+        .map(|c| c.model.context_window)
+        .unwrap_or(8192)
+        .max(1024);
+
+    let base_system_prompt = build_system_prompt(bot);
+    let system_tokens = estimate_tokens(&base_system_prompt) + MESSAGE_OVERHEAD_TOKENS;
+
+    // Keep ~20% headroom for the assistant's streamed completion.
+    let response_reserve = (context_limit * RESPONSE_RESERVE_RATIO_NUM / RESPONSE_RESERVE_RATIO_DEN)
+        .clamp(256, 2048);
+    let available_for_history = context_limit
+        .saturating_sub(system_tokens)
+        .saturating_sub(response_reserve);
+
+    let msg_costs: Vec<usize> = history
+        .iter()
+        .map(|m| m.token_estimate.max(estimate_tokens(&m.content)) + MESSAGE_OVERHEAD_TOKENS)
+        .collect();
+
+    let mut kept_rev: Vec<usize> = Vec::new();
+    let mut kept_tokens: usize = 0;
+
+    // Walk backwards from most recent message, always keeping at least the newest message.
+    for (idx, &cost) in msg_costs.iter().enumerate().rev() {
+        if !kept_rev.is_empty() && kept_tokens + cost > available_for_history {
+            break;
+        }
+        kept_rev.push(idx);
+        kept_tokens += cost;
+    }
+
+    kept_rev.reverse();
+
+    // If compaction is needed, account for the compaction summary tokens inside the history budget.
+    let mut summary_text: Option<String> = None;
+    let mut summary_tokens: usize = 0;
+
+    while history.len().saturating_sub(kept_rev.len()) > 0 {
+        let compacted_count = history.len() - kept_rev.len();
+        let candidate = build_compaction_summary(&history[..compacted_count]);
+        let candidate_tokens = estimate_tokens(&candidate) + MESSAGE_OVERHEAD_TOKENS;
+
+        if kept_tokens + candidate_tokens <= available_for_history || kept_rev.len() <= 1 {
+            summary_text = Some(candidate);
+            summary_tokens = candidate_tokens;
+            break;
+        }
+
+        // Drop the oldest kept turn to make room for the summary within budget.
+        let dropped_idx = kept_rev.remove(0);
+        kept_tokens = kept_tokens.saturating_sub(msg_costs[dropped_idx]);
+    }
+
+    let compacted_count = history.len().saturating_sub(kept_rev.len());
+    let final_system_prompt = match summary_text {
+        Some(summary) => format!("{base_system_prompt}\n\n{summary}"),
+        None => base_system_prompt,
+    };
+
+    let mut provider_messages = Vec::with_capacity(kept_rev.len() + 1);
+    provider_messages.push(ProviderMessage {
+        role: ChatRole::System,
+        content: final_system_prompt,
+    });
+
+    for idx in kept_rev {
+        let msg = &history[idx];
+        provider_messages.push(ProviderMessage {
+            role: msg.role,
+            content: msg.content.clone(),
+        });
+    }
+
+    let history_tokens = kept_tokens + summary_tokens;
+    let estimated_tokens = system_tokens + history_tokens;
+
+    PreparedContext {
+        messages: provider_messages,
+        budget: ContextBudget {
+            message_count: history.len(),
+            system_tokens,
+            history_tokens,
+            estimated_tokens,
+            context_limit,
+            compacted_count,
+        },
+    }
+}
+
+pub fn compute_context_budget(bot: &BotDetails, history: &[ChatMessage]) -> ContextBudget {
+    prepare_context_messages(bot, history).budget
+}
+
+fn build_compaction_summary(older: &[ChatMessage]) -> String {
+    let mut lines = vec![format!(
+        "## Compacted Earlier Context ({} earlier messages summarized to fit context window)",
+        older.len()
+    )];
+
+    let start = older.len().saturating_sub(6);
+    for msg in &older[start..] {
+        let label = match msg.role {
+            ChatRole::User => "User",
+            ChatRole::Assistant => "Assistant",
+            ChatRole::System => "System",
+        };
+        let snippet: String = msg
+            .content
+            .replace(['\r', '\n'], " ")
+            .chars()
+            .take(120)
+            .collect();
+        let ellipsis = if msg.content.chars().count() > 120 {
+            "..."
+        } else {
+            ""
+        };
+        lines.push(format!("- {label}: {snippet}{ellipsis}"));
+    }
+
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        BotConfig, BotLoadStatus, ExecutionTarget, ModelSettings, ScheduleConfig, ToolPermissions,
+    };
+
+    fn sample_bot(context_window: usize) -> BotDetails {
+        BotDetails {
+            id: "code".to_string(),
+            folder_path: "bots/code".to_string(),
+            status: BotLoadStatus::Ok,
+            config: Some(BotConfig {
+                schema_version: 1,
+                id: "code".to_string(),
+                name: "Code".to_string(),
+                avatar_id: "code".to_string(),
+                description: "Pragmatic Rust engineer".to_string(),
+                role: "Software Engineer".to_string(),
+                execution_target: ExecutionTarget::Local,
+                model: ModelSettings {
+                    context_window,
+                    ..ModelSettings::default()
+                },
+                permissions: ToolPermissions::default(),
+                schedule: ScheduleConfig::default(),
+                created_at: "2026-12-17T00:00:00Z".to_string(),
+                updated_at: "2026-12-17T00:00:00Z".to_string(),
+            }),
+            raw_config: String::new(),
+            skill_md: "Always write modular code.".to_string(),
+            memory_md: "Prefers Rust + Tauri v2.".to_string(),
+            has_skill_md: true,
+            has_memory_md: true,
+        }
+    }
+
+    #[test]
+    fn system_prompt_injects_identity_skill_and_memory() {
+        let bot = sample_bot(8192);
+        let prompt = build_system_prompt(&bot);
+
+        assert!(prompt.contains("You are Code (Software Engineer)."));
+        assert!(prompt.contains("Description: Pragmatic Rust engineer"));
+        assert!(prompt.contains("## Instructions (SKILL.md)\nAlways write modular code."));
+        assert!(prompt.contains("## Persistent Memory (MEMORY.md)\nPrefers Rust + Tauri v2."));
+    }
+
+    #[test]
+    fn system_prompt_handles_missing_config_and_empty_markdown() {
+        let bot = BotDetails {
+            id: "bare".to_string(),
+            folder_path: "bots/bare".to_string(),
+            status: BotLoadStatus::Ok,
+            config: None,
+            raw_config: String::new(),
+            skill_md: "   ".to_string(),
+            memory_md: String::new(),
+            has_skill_md: false,
+            has_memory_md: false,
+        };
+        let prompt = build_system_prompt(&bot);
+        assert_eq!(prompt, "You are bare (Assistant).");
+    }
+
+    #[test]
+    fn context_window_compacts_into_single_system_message_within_budget() {
+        let bot = sample_bot(1024);
+        let long_text = "x".repeat(600); // ~150 tokens each
+        let history: Vec<ChatMessage> = (0..8)
+            .map(|i| {
+                let role = if i % 2 == 0 {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                };
+                ChatMessage::new(role, format!("Turn {i}: {long_text}"), None, None)
+            })
+            .collect();
+
+        let prepared = prepare_context_messages(&bot, &history);
+        assert!(prepared.budget.compacted_count > 0);
+        // Only one leading System message (compatible with strict Jinja templates).
+        let system_count = prepared
+            .messages
+            .iter()
+            .filter(|m| m.role == ChatRole::System)
+            .count();
+        assert_eq!(system_count, 1);
+        assert!(prepared.messages[0]
+            .content
+            .contains("Compacted Earlier Context"));
+        assert!(prepared.budget.estimated_tokens <= prepared.budget.context_limit);
+        assert!(prepared
+            .messages
+            .last()
+            .expect("last")
+            .content
+            .contains("Turn 7:"));
+    }
+}

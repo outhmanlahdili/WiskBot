@@ -7,6 +7,7 @@ export interface ModelSettings {
   model_id: string;
   base_url: string | null;
   temperature: number;
+  context_window: number;
 }
 
 export interface ToolPermissions {
@@ -107,3 +108,72 @@ export interface ErrorPayload {
 }
 
 export type InspectorTab = "details" | "skill" | "memory" | "config";
+
+export type ChatRole = "system" | "user" | "assistant";
+
+export interface ChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  created_at: string;
+  model?: string | null;
+  provider?: string | null;
+  token_estimate: number;
+}
+
+export interface ContextBudget {
+  message_count: number;
+  system_tokens: number;
+  history_tokens: number;
+  estimated_tokens: number;
+  context_limit: number;
+  compacted_count: number;
+}
+
+export interface ProviderHealth {
+  provider: string;
+  base_url: string;
+  available: boolean;
+  auth_error: boolean;
+  status_message: string;
+  models: string[];
+  requires_api_key: boolean;
+  has_api_key: boolean;
+  key_source: string;
+}
+
+export interface ProviderSettingsSummary {
+  provider: string;
+  base_url: string;
+  requires_api_key: boolean;
+  has_api_key: boolean;
+  key_source: string;
+}
+
+export interface SendMessageAck {
+  stream_id: string;
+  user_message: ChatMessage;
+  context_budget: ContextBudget;
+}
+
+export interface ChatStreamChunkEvent {
+  stream_id: string;
+  bot_id: string;
+  delta: string;
+}
+
+export interface ChatStreamDoneEvent {
+  stream_id: string;
+  bot_id: string;
+  message: ChatMessage | null;
+  cancelled: boolean;
+  context_budget: ContextBudget;
+}
+
+export interface ChatStreamErrorEvent {
+  stream_id: string;
+  bot_id: string;
+  error: ErrorPayload;
+  partial_message: ChatMessage | null;
+  context_budget?: ContextBudget | null;
+}

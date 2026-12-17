@@ -18,6 +18,12 @@ pub enum CoreError {
     #[error("Invalid JSON in {file}: {message}")]
     InvalidJson { file: String, message: String },
 
+    #[error("Provider error ({provider}): {message}")]
+    Provider { provider: String, message: String },
+
+    #[error("Generation cancelled by user")]
+    Cancelled,
+
     #[error("File I/O error at '{path}': {source}")]
     Io {
         path: String,
@@ -49,6 +55,11 @@ impl From<CoreError> for ErrorPayload {
                 "INVALID_JSON".to_string(),
                 Some(format!("{file}: {message}")),
             ),
+            CoreError::Provider { provider, message } => (
+                "PROVIDER_ERROR".to_string(),
+                Some(format!("{provider}: {message}")),
+            ),
+            CoreError::Cancelled => ("CANCELLED".to_string(), None),
             CoreError::Io { path, source } => (
                 "IO_ERROR".to_string(),
                 Some(format!("{path}: {source}")),

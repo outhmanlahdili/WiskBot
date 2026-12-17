@@ -1,5 +1,8 @@
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+
+use reqwest::Url;
 
 use crate::error::CoreError;
 use crate::models::{BotConfig, CURRENT_SCHEMA_VERSION};
@@ -163,7 +166,11 @@ pub fn reject_symlink_or_reparse(path: &Path) -> Result<(), CoreError> {
 }
 
 /// Confirms an existing bot directory is not a symlink/reparse point and resolves strictly inside `bots_dir`.
-pub fn ensure_contained_bot_dir(bots_dir: &Path, bot_dir: &Path, bot_id: &str) -> Result<(), CoreError> {
+pub fn ensure_contained_bot_dir(
+    bots_dir: &Path,
+    bot_dir: &Path,
+    bot_id: &str,
+) -> Result<(), CoreError> {
     reject_symlink_or_reparse(bot_dir)?;
 
     let meta = match fs::symlink_metadata(bot_dir) {
@@ -202,6 +209,64 @@ pub fn ensure_contained_bot_dir(bots_dir: &Path, bot_dir: &Path, bot_id: &str) -
     Ok(())
 }
 
+/// Validates a model identifier, preventing URL path/query injection on Gemini and malformed IDs elsewhere.
+pub fn validate_model_id(provider: &str, model_id: &str) -> Result<(), CoreError> {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Validation("Model ID cannot be empty".to_string()));
+    }
+    if trimmed.len() > 160 {
+        return Err(CoreError::Validation(
+            "Model ID must be at most 160 characters".to_string(),
+        ));
+    }
+    if trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('%')
+        || trimmed.contains('@')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(CoreError::Validation(
+            "Model ID contains disallowed characters or whitespace".to_string(),
+        ));
+    }
+
+    if provider == "google_ai_studio" {
+        let stripped = trimmed.strip_prefix("models/").unwrap_or(trimmed);
+        let Some(first) = stripped.chars().next() else {
+            return Err(CoreError::Validation("Gemini model ID cannot be empty".to_string()));
+        };
+        if !first.is_ascii_alphanumeric()
+            || stripped.len() > 128
+            || !stripped
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err(CoreError::Validation(
+                "Gemini model ID may only contain ASCII letters, digits, '.', '_', and '-'".to_string(),
+            ));
+        }
+    } else {
+        if trimmed.starts_with('/') || trimmed.ends_with('/') || trimmed.contains("//") {
+            return Err(CoreError::Validation(
+                "Model ID cannot start/end with '/' or contain '//'".to_string(),
+            ));
+        }
+        if !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+        {
+            return Err(CoreError::Validation(
+                "Model ID contains unsupported characters".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 /// Validates semantic, safety, and size constraints on a `BotConfig`.
 pub fn validate_bot_config(cfg: &BotConfig) -> Result<(), CoreError> {
     validate_bot_id(&cfg.id)?;
@@ -229,11 +294,17 @@ pub fn validate_bot_config(cfg: &BotConfig) -> Result<(), CoreError> {
     }
 
     validate_single_line_field("Model provider", &cfg.model.provider, 1, 120)?;
-    validate_single_line_field("Model ID", &cfg.model.model_id, 1, 160)?;
+    validate_model_id(&cfg.model.provider, &cfg.model.model_id)?;
 
     if !cfg.model.temperature.is_finite() || !(0.0..=2.0).contains(&cfg.model.temperature) {
         return Err(CoreError::Validation(
             "Model temperature must be between 0.0 and 2.0".to_string(),
+        ));
+    }
+
+    if cfg.model.context_window < 1024 || cfg.model.context_window > 2_000_000 {
+        return Err(CoreError::Validation(
+            "Model context_window must be between 1024 and 2000000 tokens".to_string(),
         ));
     }
 
@@ -284,45 +355,85 @@ fn validate_single_line_field(
     Ok(())
 }
 
-fn validate_base_url(raw: &str) -> Result<(), CoreError> {
-    let url = raw.trim();
-    if url.is_empty() {
+/// Validates a model provider `base_url` with `Url::parse` to prevent SSRF, userinfo leaks, and malformed paths.
+pub fn validate_base_url(raw: &str) -> Result<(), CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return Ok(());
     }
-    if url.len() > 512 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.len() > 512
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(CoreError::Validation(
             "Model base_url is invalid or too long".to_string(),
         ));
     }
 
-    let after_scheme = if let Some(rest) = url.strip_prefix("https://") {
-        rest
-    } else if let Some(rest) = url.strip_prefix("http://") {
-        let host_port = rest.split('/').next().unwrap_or("");
-        let is_loopback = host_port.eq_ignore_ascii_case("localhost")
-            || host_port.starts_with("localhost:")
-            || host_port == "127.0.0.1"
-            || host_port.starts_with("127.0.0.1:")
-            || host_port == "[::1]"
-            || host_port.starts_with("[::1]:");
-        if !is_loopback {
-            return Err(CoreError::Validation(
-                "Plain http:// base_url is only allowed for localhost/127.0.0.1/[::1]; use https:// for remote endpoints".to_string(),
-            ));
-        }
-        rest
-    } else {
-        return Err(CoreError::Validation(
-            "Model base_url must start with https:// (or http:// for localhost)".to_string(),
-        ));
-    };
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        CoreError::Validation("Model base_url must be a valid http(s) URL".to_string())
+    })?;
 
-    let authority = after_scheme.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(CoreError::Validation(
-            "Model base_url must include a valid host and cannot embed credentials".to_string(),
+            "Model base_url cannot embed username/password credentials".to_string(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(CoreError::Validation(
+            "Model base_url cannot contain query parameters or fragments".to_string(),
         ));
     }
 
+    let Some(host) = parsed.host_str() else {
+        return Err(CoreError::Validation(
+            "Model base_url must include a valid host".to_string(),
+        ));
+    };
+
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    let is_loopback = host_unbracketed.eq_ignore_ascii_case("localhost")
+        || host_unbracketed
+            .parse::<IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+
+    match parsed.scheme() {
+        "https" => {
+            if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+                if is_blocked_remote_ip(ip) {
+                    return Err(CoreError::Validation(
+                        "Model base_url cannot target link-local, metadata, or unspecified IP addresses".to_string(),
+                    ));
+                }
+            }
+        }
+        "http" => {
+            if !is_loopback {
+                return Err(CoreError::Validation(
+                    "Plain http:// base_url is only allowed for localhost/127.0.0.1/[::1]; use https:// for remote endpoints".to_string(),
+                ));
+            }
+        }
+        _ => {
+            return Err(CoreError::Validation(
+                "Model base_url must start with https:// (or http:// for localhost)".to_string(),
+            ));
+        }
+    }
+
     Ok(())
+}
+
+fn is_blocked_remote_ip(ip: IpAddr) -> bool {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local() || v4.is_broadcast(),
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        }
+    }
 }

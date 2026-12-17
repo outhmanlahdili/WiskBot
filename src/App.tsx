@@ -1,27 +1,44 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, Check, X } from "lucide-react";
 import {
+  checkProviderHealth,
+  clearChatHistory,
   createBot,
   deleteBot,
   formatBackendError,
   getBot,
+  getContextBudget,
+  getProviderSettings,
   getWorkspaceInfo,
   isTauriRuntime,
   listBots,
+  loadChatHistory,
   saveMemory,
+  saveProviderSettings,
   saveRawConfig,
   saveSkill,
+  sendChatMessage,
+  stopGeneration,
   updateBotConfig,
 } from "./api/bots";
 import { CenterWorkspace } from "./components/CenterWorkspace";
 import { NewBotModal } from "./components/NewBotModal";
+import { ProviderSettingsModal } from "./components/ProviderSettingsModal";
 import { RightInspector } from "./components/RightInspector";
 import { Sidebar } from "./components/Sidebar";
 import type {
   BotDetails,
   BotSummary,
+  ChatMessage,
+  ChatStreamChunkEvent,
+  ChatStreamDoneEvent,
+  ChatStreamErrorEvent,
+  ContextBudget,
   CreateBotRequest,
   InspectorTab,
+  ProviderHealth,
+  ProviderSettingsSummary,
   UpdateBotConfigRequest,
   WorkspaceInfo,
 } from "./types/bot";
@@ -29,6 +46,11 @@ import type {
 interface ToastState {
   kind: "success" | "error";
   message: string;
+}
+
+interface StreamBuffer {
+  streamId: string;
+  text: string;
 }
 
 type PendingNavigation =
@@ -45,7 +67,22 @@ export function App() {
   const [bots, setBots] = useState<BotSummary[]>([]);
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
   const [activeBot, setActiveBot] = useState<BotDetails | null>(null);
+  const [messagesByBot, setMessagesByBot] = useState<Record<string, ChatMessage[]>>({});
+  const [streamingByBot, setStreamingByBot] = useState<Record<string, StreamBuffer>>({});
+  const [budgetByBot, setBudgetByBot] = useState<Record<string, ContextBudget>>({});
+  const [streamAnnouncement, setStreamAnnouncement] = useState("");
+
+  const [providerSettings, setProviderSettings] = useState<ProviderSettingsSummary[]>([]);
+  const [healthByProvider, setHealthByProvider] = useState<
+    Record<string, ProviderHealth | undefined>
+  >({});
+  const [checkingHealthByProvider, setCheckingHealthByProvider] = useState<
+    Record<string, boolean>
+  >({});
+  const [providerModalOpen, setProviderModalOpen] = useState(false);
+
   const [reloadVersion, setReloadVersion] = useState(0);
+  const [configSyncVersion, setConfigSyncVersion] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
   const [inspectorDirty, setInspectorDirty] = useState(false);
   const [rawConfigError, setRawConfigError] = useState<string | null>(null);
@@ -60,7 +97,11 @@ export function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const selectReqRef = useRef(0);
+  const healthReqByProviderRef = useRef<Record<string, number>>({});
+  const historyEpochByBotRef = useRef<Record<string, number>>({});
+  const finishedStreamsRef = useRef<Set<string>>(new Set());
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingModalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -74,15 +115,85 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Focus trap for pendingNav unsaved-changes confirmation modal.
+  useEffect(() => {
+    if (!pendingNav) return;
+    const firstBtn = pendingModalRef.current?.querySelector<HTMLElement>("button");
+    firstBtn?.focus();
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setPendingNav(null);
+      } else if (e.key === "Tab" && pendingModalRef.current) {
+        const focusables = pendingModalRef.current.querySelectorAll<HTMLElement>("button:not([disabled])");
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingNav]);
+
   const showToast = useCallback((kind: "success" | "error", message: string) => {
     setToast({ kind, message });
   }, []);
+
+  const refreshProviderHealth = useCallback(
+    async (provider: string, baseUrl?: string | null) => {
+      if (!isTauriRuntime()) return;
+      const reqSeq = (healthReqByProviderRef.current[provider] ?? 0) + 1;
+      healthReqByProviderRef.current[provider] = reqSeq;
+      setCheckingHealthByProvider((prev) => ({ ...prev, [provider]: true }));
+      try {
+        const health = await checkProviderHealth(provider, baseUrl);
+        if (healthReqByProviderRef.current[provider] === reqSeq) {
+          setHealthByProvider((prev) => ({ ...prev, [provider]: health }));
+        }
+      } catch (err) {
+        if (healthReqByProviderRef.current[provider] === reqSeq) {
+          showToast("error", formatBackendError(err));
+        }
+      } finally {
+        if (healthReqByProviderRef.current[provider] === reqSeq) {
+          setCheckingHealthByProvider((prev) => ({ ...prev, [provider]: false }));
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const loadBotChatState = useCallback(
+    async (botId: string) => {
+      if (!isTauriRuntime()) return;
+      const startEpoch = historyEpochByBotRef.current[botId] ?? 0;
+      try {
+        const [history, budget] = await Promise.all([
+          loadChatHistory(botId),
+          getContextBudget(botId),
+        ]);
+        // Do not overwrite fresher messages appended while this load was in flight.
+        if ((historyEpochByBotRef.current[botId] ?? 0) !== startEpoch) return;
+        setMessagesByBot((prev) => ({ ...prev, [botId]: history }));
+        setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+      }
+    },
+    [showToast],
+  );
 
   const refreshWorkspace = useCallback(
     async (preferredBotId?: string | null) => {
       if (!isTauriRuntime()) {
         setRuntimeWarning(
-          "Tauri desktop runtime was not detected. Run `npm run tauri dev` to read and edit local bot folders on disk.",
+          "Tauri desktop runtime was not detected. Run `npm run tauri dev` to chat and edit local bot folders on disk.",
         );
         setLoading(false);
         return;
@@ -93,11 +204,16 @@ export function App() {
       setRawConfigError(null);
       setLoading(true);
       try {
-        const [info, botList] = await Promise.all([getWorkspaceInfo(), listBots()]);
+        const [info, botList, providers] = await Promise.all([
+          getWorkspaceInfo(),
+          listBots(),
+          getProviderSettings(),
+        ]);
         if (reqId !== selectReqRef.current) return;
 
         setWorkspaceInfo(info);
         setBots(botList);
+        setProviderSettings(providers);
 
         const targetId =
           preferredBotId && botList.some((b) => b.id === preferredBotId)
@@ -113,6 +229,13 @@ export function App() {
           if (details.status.kind === "invalid_config") {
             setInspectorTab("config");
           }
+          await loadBotChatState(targetId);
+          if (details.config) {
+            void refreshProviderHealth(
+              details.config.model.provider,
+              details.config.model.base_url,
+            );
+          }
         } else {
           setActiveBot(null);
         }
@@ -126,12 +249,111 @@ export function App() {
         }
       }
     },
-    [showToast],
+    [loadBotChatState, refreshProviderHealth, showToast],
   );
 
   useEffect(() => {
     void refreshWorkspace();
   }, [refreshWorkspace]);
+
+  // Listen for streamed chat tokens & completion events from Tauri backend (StrictMode leak-safe).
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    async function subscribe() {
+      const u1 = await listen<ChatStreamChunkEvent>("chat-stream-chunk", (event) => {
+        if (!active) return;
+        const { bot_id, stream_id, delta } = event.payload;
+        if (finishedStreamsRef.current.has(stream_id)) return;
+        setStreamingByBot((prev) => {
+          const current = prev[bot_id];
+          if (current && current.streamId !== stream_id) return prev;
+          return {
+            ...prev,
+            [bot_id]: {
+              streamId: stream_id,
+              text: (current?.text ?? "") + delta,
+            },
+          };
+        });
+      });
+      if (!active) {
+        u1();
+        return;
+      }
+      unlisteners.push(u1);
+
+      const u2 = await listen<ChatStreamDoneEvent>("chat-stream-done", (event) => {
+        if (!active) return;
+        const { bot_id, stream_id, message, cancelled, context_budget } = event.payload;
+        finishedStreamsRef.current.add(stream_id);
+        setStreamingByBot((prev) => {
+          if (prev[bot_id] && prev[bot_id].streamId !== stream_id) return prev;
+          const next = { ...prev };
+          delete next[bot_id];
+          return next;
+        });
+        if (message) {
+          historyEpochByBotRef.current[bot_id] =
+            (historyEpochByBotRef.current[bot_id] ?? 0) + 1;
+          setMessagesByBot((prev) => ({
+            ...prev,
+            [bot_id]: [...(prev[bot_id] ?? []), message],
+          }));
+        }
+        setBudgetByBot((prev) => ({ ...prev, [bot_id]: context_budget }));
+        setStreamAnnouncement(cancelled ? "Generation stopped." : "Response complete.");
+        if (cancelled) {
+          showToast("success", "Generation stopped");
+        }
+      });
+      if (!active) {
+        u2();
+        return;
+      }
+      unlisteners.push(u2);
+
+      const u3 = await listen<ChatStreamErrorEvent>("chat-stream-error", (event) => {
+        if (!active) return;
+        const { bot_id, stream_id, error, partial_message, context_budget } = event.payload;
+        finishedStreamsRef.current.add(stream_id);
+        setStreamingByBot((prev) => {
+          if (prev[bot_id] && prev[bot_id].streamId !== stream_id) return prev;
+          const next = { ...prev };
+          delete next[bot_id];
+          return next;
+        });
+        if (partial_message) {
+          historyEpochByBotRef.current[bot_id] =
+            (historyEpochByBotRef.current[bot_id] ?? 0) + 1;
+          setMessagesByBot((prev) => ({
+            ...prev,
+            [bot_id]: [...(prev[bot_id] ?? []), partial_message],
+          }));
+        }
+        if (context_budget) {
+          setBudgetByBot((prev) => ({ ...prev, [bot_id]: context_budget }));
+        }
+        setStreamAnnouncement("Response failed.");
+        showToast("error", formatBackendError(error));
+      });
+      if (!active) {
+        u3();
+        return;
+      }
+      unlisteners.push(u3);
+    }
+
+    void subscribe();
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [showToast]);
 
   const executeSelectBot = useCallback(
     async (botId: string) => {
@@ -149,6 +371,13 @@ export function App() {
         if (details.status.kind === "invalid_config") {
           setInspectorTab("config");
         }
+        await loadBotChatState(botId);
+        if (details.config) {
+          void refreshProviderHealth(
+            details.config.model.provider,
+            details.config.model.base_url,
+          );
+        }
       } catch (err) {
         if (reqId === selectReqRef.current) {
           setSelectedBotId(previousId);
@@ -156,7 +385,7 @@ export function App() {
         }
       }
     },
-    [selectedBotId, showToast],
+    [loadBotChatState, refreshProviderHealth, selectedBotId, showToast],
   );
 
   const handleRequestSelectBot = useCallback(
@@ -222,8 +451,16 @@ export function App() {
       try {
         const updated = await updateBotConfig(botId, update);
         setActiveBot(updated);
-        const botList = await listBots();
+        setConfigSyncVersion((v) => v + 1);
+        const [botList, budget] = await Promise.all([listBots(), getContextBudget(botId)]);
         setBots(botList);
+        setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
+        if (updated.config) {
+          void refreshProviderHealth(
+            updated.config.model.provider,
+            updated.config.model.base_url,
+          );
+        }
         showToast("success", "Saved config.json");
         return true;
       } catch (err) {
@@ -233,7 +470,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [showToast],
+    [refreshProviderHealth, showToast],
   );
 
   const handleSaveRawConfig = useCallback(
@@ -243,8 +480,16 @@ export function App() {
       try {
         const updated = await saveRawConfig(botId, rawJson);
         setActiveBot(updated);
-        const botList = await listBots();
+        setConfigSyncVersion((v) => v + 1);
+        const [botList, budget] = await Promise.all([listBots(), getContextBudget(botId)]);
         setBots(botList);
+        setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
+        if (updated.config) {
+          void refreshProviderHealth(
+            updated.config.model.provider,
+            updated.config.model.base_url,
+          );
+        }
         showToast("success", "Validated and saved config.json");
         return true;
       } catch (err) {
@@ -256,7 +501,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [showToast],
+    [refreshProviderHealth, showToast],
   );
 
   const handleSaveSkill = useCallback(
@@ -265,6 +510,8 @@ export function App() {
       try {
         const updated = await saveSkill(botId, content);
         setActiveBot(updated);
+        const budget = await getContextBudget(botId);
+        setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
         showToast("success", "Saved SKILL.md");
         return true;
       } catch (err) {
@@ -283,6 +530,8 @@ export function App() {
       try {
         const updated = await saveMemory(botId, content);
         setActiveBot(updated);
+        const budget = await getContextBudget(botId);
+        setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
         showToast("success", "Saved MEMORY.md");
         return true;
       } catch (err) {
@@ -301,6 +550,23 @@ export function App() {
       try {
         await deleteBot(botId);
         setInspectorDirty(false);
+        historyEpochByBotRef.current[botId] =
+          (historyEpochByBotRef.current[botId] ?? 0) + 1;
+        setMessagesByBot((prev) => {
+          const next = { ...prev };
+          delete next[botId];
+          return next;
+        });
+        setStreamingByBot((prev) => {
+          const next = { ...prev };
+          delete next[botId];
+          return next;
+        });
+        setBudgetByBot((prev) => {
+          const next = { ...prev };
+          delete next[botId];
+          return next;
+        });
         await refreshWorkspace(null);
         setInspectorTab("details");
         showToast("success", `Deleted bots/${botId}/`);
@@ -313,11 +579,135 @@ export function App() {
     [refreshWorkspace, showToast],
   );
 
+  const handleSendMessage = useCallback(
+    async (content: string): Promise<boolean> => {
+      if (!activeBot || !isTauriRuntime()) return false;
+      const botId = activeBot.id;
+      try {
+        const ack = await sendChatMessage(botId, content);
+        historyEpochByBotRef.current[botId] =
+          (historyEpochByBotRef.current[botId] ?? 0) + 1;
+        setMessagesByBot((prev) => ({
+          ...prev,
+          [botId]: [...(prev[botId] ?? []), ack.user_message],
+        }));
+        setBudgetByBot((prev) => ({ ...prev, [botId]: ack.context_budget }));
+        setStreamAnnouncement("Generating response.");
+
+        // Guard against the event-before-ACK race: never initialize a buffer for an already-finished
+        // stream, and never overwrite chunks that arrived before `ack` resolved.
+        if (!finishedStreamsRef.current.has(ack.stream_id)) {
+          setStreamingByBot((prev) => {
+            const existing = prev[botId];
+            if (existing && existing.streamId === ack.stream_id) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [botId]: { streamId: ack.stream_id, text: "" },
+            };
+          });
+        }
+        return true;
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+        return false;
+      }
+    },
+    [activeBot, showToast],
+  );
+
+  const handleStopGeneration = useCallback(async () => {
+    if (!activeBot || !isTauriRuntime()) return;
+    const botId = activeBot.id;
+    try {
+      const stopped = await stopGeneration(botId);
+      if (!stopped) {
+        // Stream already exited on backend; clear any lingering frontend indicator.
+        setStreamingByBot((prev) => {
+          const next = { ...prev };
+          delete next[botId];
+          return next;
+        });
+      }
+    } catch (err) {
+      showToast("error", formatBackendError(err));
+    }
+  }, [activeBot, showToast]);
+
+  const handleClearHistory = useCallback(async () => {
+    if (!activeBot || !isTauriRuntime()) return;
+    const botId = activeBot.id;
+    try {
+      await clearChatHistory(botId);
+      historyEpochByBotRef.current[botId] =
+        (historyEpochByBotRef.current[botId] ?? 0) + 1;
+      setStreamingByBot((prev) => {
+        const next = { ...prev };
+        delete next[botId];
+        return next;
+      });
+      setMessagesByBot((prev) => ({ ...prev, [botId]: [] }));
+      const budget = await getContextBudget(botId);
+      setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
+      showToast("success", "Cleared chat history");
+    } catch (err) {
+      showToast("error", formatBackendError(err));
+    }
+  }, [activeBot, showToast]);
+
+  const handleSwitchModel = useCallback(
+    async (provider: string, modelId: string) => {
+      if (!activeBot?.config || !isTauriRuntime()) return;
+      const cfg = activeBot.config;
+      const switchingProvider = provider !== cfg.model.provider;
+      const nextBaseUrl = switchingProvider ? null : cfg.model.base_url;
+
+      await handleSaveConfig(activeBot.id, {
+        name: cfg.name,
+        avatar_id: cfg.avatar_id,
+        description: cfg.description,
+        role: cfg.role,
+        execution_target: cfg.execution_target,
+        model: {
+          ...cfg.model,
+          provider,
+          model_id: modelId,
+          base_url: nextBaseUrl,
+        },
+        permissions: cfg.permissions,
+        schedule: cfg.schedule,
+      });
+    },
+    [activeBot, handleSaveConfig],
+  );
+
+  const handleSaveProvider = useCallback(
+    async (provider: string, baseUrl: string | null, apiKey: string | null) => {
+      if (!isTauriRuntime()) return;
+      setBusy(true);
+      try {
+        const updated = await saveProviderSettings(provider, baseUrl, apiKey);
+        setProviderSettings((prev) =>
+          prev.map((item) => (item.provider === provider ? updated : item)),
+        );
+        await refreshProviderHealth(provider, updated.base_url);
+        showToast("success", `Updated ${provider} settings`);
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refreshProviderHealth, showToast],
+  );
+
+  // Global keyboard shortcuts (disabled whenever any modal is open).
+  const anyModalOpen = modalOpen || providerModalOpen || pendingNav !== null;
   useEffect(() => {
+    if (anyModalOpen) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && pendingNav) {
-        setPendingNav(null);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
         setModalError(null);
         setModalOpen(true);
@@ -329,13 +719,24 @@ export function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pendingNav]);
+  }, [anyModalOpen]);
+
+  const activeMessages = activeBot ? messagesByBot[activeBot.id] ?? [] : [];
+  const activeStreamingText = activeBot
+    ? streamingByBot[activeBot.id]?.text ?? null
+    : null;
+  const activeBudget = activeBot ? budgetByBot[activeBot.id] ?? null : null;
+  const activeProviderName = activeBot?.config?.model.provider ?? "ollama";
+  const activeProviderHealth = healthByProvider[activeProviderName] ?? null;
+  const activeCheckingHealth = Boolean(checkingHealthByProvider[activeProviderName]);
+  const streamingBotIds = Object.keys(streamingByBot);
 
   return (
     <div className="workspace-shell">
       <Sidebar
         bots={bots}
         selectedBotId={selectedBotId}
+        streamingBotIds={streamingBotIds}
         searchQuery={searchQuery}
         searchInputRef={searchInputRef}
         theme={theme}
@@ -351,19 +752,35 @@ export function App() {
 
       <CenterWorkspace
         bot={activeBot}
+        messages={activeMessages}
+        streamingText={activeStreamingText}
+        contextBudget={activeBudget}
+        providerHealth={activeProviderHealth}
+        checkingHealth={activeCheckingHealth}
+        busy={busy}
         loading={loading}
         runtimeWarning={runtimeWarning}
+        streamAnnouncement={streamAnnouncement}
         onRefresh={handleRequestRefresh}
         onOpenNewBot={() => {
           setModalError(null);
           setModalOpen(true);
         }}
+        onOpenProviderSettings={() => setProviderModalOpen(true)}
         onOpenInspectorTab={(tab) => setInspectorTab(tab)}
+        onSendMessage={handleSendMessage}
+        onStopGeneration={handleStopGeneration}
+        onClearHistory={handleClearHistory}
+        onSwitchModel={handleSwitchModel}
+        onRefreshProviderHealth={() =>
+          refreshProviderHealth(activeProviderName, activeBot?.config?.model.base_url)
+        }
       />
 
       <RightInspector
         bot={activeBot}
         reloadVersion={reloadVersion}
+        configSyncVersion={configSyncVersion}
         activeTab={inspectorTab}
         busy={busy}
         rawConfigError={rawConfigError}
@@ -384,6 +801,16 @@ export function App() {
         onCreate={handleCreateBot}
       />
 
+      <ProviderSettingsModal
+        open={providerModalOpen}
+        providers={providerSettings}
+        healthByProvider={healthByProvider}
+        busy={busy}
+        onClose={() => setProviderModalOpen(false)}
+        onSaveProvider={handleSaveProvider}
+        onTestProvider={refreshProviderHealth}
+      />
+
       {pendingNav && (
         <div
           className="modal-backdrop"
@@ -392,6 +819,7 @@ export function App() {
           }}
         >
           <div
+            ref={pendingModalRef}
             className="modal modal--compact"
             role="dialog"
             aria-modal="true"

@@ -33,6 +33,7 @@ function normalizeEol(value: string): string {
 interface RightInspectorProps {
   bot: BotDetails | null;
   reloadVersion: number;
+  configSyncVersion: number;
   activeTab: InspectorTab;
   busy: boolean;
   rawConfigError: string | null;
@@ -48,6 +49,7 @@ interface RightInspectorProps {
 export function RightInspector({
   bot,
   reloadVersion,
+  configSyncVersion,
   activeTab,
   busy,
   rawConfigError,
@@ -67,13 +69,16 @@ export function RightInspector({
   const [provider, setProvider] = useState("ollama");
   const [modelId, setModelId] = useState("llama3.2");
   const [baseUrl, setBaseUrl] = useState("http://localhost:11434");
+  const [contextWindow, setContextWindow] = useState("8192");
 
   const [skillDraft, setSkillDraft] = useState("");
   const [memoryDraft, setMemoryDraft] = useState("");
   const [rawConfigDraft, setRawConfigDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const syncedKeyRef = useRef<string | null>(null);
+  const syncedFullKeyRef = useRef<string | null>(null);
+  const syncedConfigVersionRef = useRef<number>(configSyncVersion);
+  const avatarBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
     details: null,
     skill: null,
@@ -91,25 +96,37 @@ export function RightInspector({
     setProvider(cfg?.model.provider ?? "ollama");
     setModelId(cfg?.model.model_id ?? "llama3.2");
     setBaseUrl(cfg?.model.base_url ?? "");
+    setContextWindow(String(cfg?.model.context_window ?? 8192));
     setRawConfigDraft(normalizeEol(target.raw_config));
   };
 
-  // Reset all tab drafts ONLY when switching to a different bot or on explicit workspace reload.
+  // Reset all tab drafts ONLY when switching bots or on explicit workspace reload.
   useEffect(() => {
     setConfirmDelete(false);
     if (!bot) {
-      syncedKeyRef.current = null;
+      syncedFullKeyRef.current = null;
       return;
     }
 
     const nextKey = `${bot.id}::${reloadVersion}`;
-    if (syncedKeyRef.current !== nextKey) {
-      syncedKeyRef.current = nextKey;
+    if (syncedFullKeyRef.current !== nextKey) {
+      syncedFullKeyRef.current = nextKey;
+      syncedConfigVersionRef.current = configSyncVersion;
       syncDetailsFromBot(bot);
       setSkillDraft(normalizeEol(bot.skill_md));
       setMemoryDraft(normalizeEol(bot.memory_md));
     }
-  }, [bot, reloadVersion]);
+  }, [bot, reloadVersion, configSyncVersion]);
+
+  // Sync ONLY Details + rawConfigDraft whenever config.json is saved (via Details, Config tab, or Composer model picker)
+  // without ever touching unsaved SKILL.md or MEMORY.md drafts.
+  useEffect(() => {
+    if (!bot) return;
+    if (syncedConfigVersionRef.current !== configSyncVersion) {
+      syncedConfigVersionRef.current = configSyncVersion;
+      syncDetailsFromBot(bot);
+    }
+  }, [bot, configSyncVersion]);
 
   const detailsDirty = useMemo(() => {
     if (!bot?.config) return false;
@@ -122,9 +139,21 @@ export function RightInspector({
       executionTarget !== cfg.execution_target ||
       provider !== cfg.model.provider ||
       modelId !== cfg.model.model_id ||
-      baseUrl !== (cfg.model.base_url ?? "")
+      baseUrl !== (cfg.model.base_url ?? "") ||
+      contextWindow !== String(cfg.model.context_window ?? 8192)
     );
-  }, [bot, name, role, description, avatarId, executionTarget, provider, modelId, baseUrl]);
+  }, [
+    bot,
+    name,
+    role,
+    description,
+    avatarId,
+    executionTarget,
+    provider,
+    modelId,
+    baseUrl,
+    contextWindow,
+  ]);
 
   const skillDirty = bot ? normalizeEol(skillDraft) !== normalizeEol(bot.skill_md) : false;
   const memoryDirty = bot ? normalizeEol(memoryDraft) !== normalizeEol(bot.memory_md) : false;
@@ -146,7 +175,12 @@ export function RightInspector({
   async function saveDetailsNow() {
     if (!bot || !bot.config || busy || !detailsDirty || !name.trim()) return;
 
-    const ok = await onSaveConfig(bot.id, {
+    const parsedCtx = Number.parseInt(contextWindow, 10);
+    const clampedCtx = Number.isFinite(parsedCtx)
+      ? Math.min(2_000_000, Math.max(1024, parsedCtx))
+      : bot.config.model.context_window || 8192;
+
+    await onSaveConfig(bot.id, {
       name: name.trim(),
       avatar_id: avatarId,
       description: description.trim(),
@@ -157,52 +191,17 @@ export function RightInspector({
         provider: provider.trim() || "ollama",
         model_id: modelId.trim() || "llama3.2",
         base_url: baseUrl.trim() ? baseUrl.trim() : null,
+        context_window: clampedCtx,
       },
       permissions: bot.config.permissions,
       schedule: bot.config.schedule,
     });
-
-    if (ok) {
-      syncedKeyRef.current = `${bot.id}::sync-details-next`;
-    }
   }
-
-  // Keep rawConfigDraft synced when bot.raw_config updates ONLY if rawConfigDraft wasn't independently dirty.
-  const prevRawRef = useRef<string>("");
-  useEffect(() => {
-    if (!bot) return;
-    const normalizedDisk = normalizeEol(bot.raw_config);
-    if (prevRawRef.current !== normalizedDisk) {
-      const wasClean = normalizeEol(rawConfigDraft) === prevRawRef.current;
-      prevRawRef.current = normalizedDisk;
-      if (wasClean) {
-        setRawConfigDraft(normalizedDisk);
-      }
-    }
-  }, [bot, rawConfigDraft]);
 
   async function handleSaveDetails(e: React.FormEvent) {
     e.preventDefault();
     await saveDetailsNow();
   }
-
-  async function handleSaveRawConfigClick() {
-    if (!bot || busy || !rawConfigDirty) return;
-    const ok = await onSaveRawConfig(bot.id, rawConfigDraft);
-    if (ok) {
-      // Details form should reflect the newly validated raw JSON once parent updates `bot`.
-      syncedKeyRef.current = `${bot.id}::sync-details-next`;
-    }
-  }
-
-  // Sync only Details/rawConfig after a successful raw JSON save without wiping SKILL/MEMORY drafts.
-  useEffect(() => {
-    if (!bot) return;
-    if (syncedKeyRef.current === `${bot.id}::sync-details-next`) {
-      syncedKeyRef.current = `${bot.id}::${reloadVersion}`;
-      syncDetailsFromBot(bot);
-    }
-  }, [bot, reloadVersion]);
 
   function handleFormKeyDown(e: React.KeyboardEvent<HTMLFormElement>) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
@@ -247,6 +246,7 @@ export function RightInspector({
     if (nextIdx !== null) {
       e.preventDefault();
       setAvatarId(AVATAR_OPTIONS[nextIdx].id);
+      avatarBtnRefs.current[nextIdx]?.focus();
     }
   }
 
@@ -383,11 +383,19 @@ export function RightInspector({
                     return (
                       <button
                         key={opt.id}
+                        ref={(el) => {
+                          avatarBtnRefs.current[idx] = el;
+                        }}
                         type="button"
                         role="radio"
                         aria-checked={selected}
                         aria-label={opt.label}
-                        tabIndex={selected || (!AVATAR_OPTIONS.some((a) => a.id === avatarId) && idx === 0) ? 0 : -1}
+                        tabIndex={
+                          selected ||
+                          (!AVATAR_OPTIONS.some((a) => a.id === avatarId) && idx === 0)
+                            ? 0
+                            : -1
+                        }
                         title={opt.label}
                         className={`avatar-option ${selected ? "avatar-option--selected" : ""}`}
                         onClick={() => setAvatarId(opt.id)}
@@ -431,7 +439,7 @@ export function RightInspector({
               </div>
 
               <div className="divider" />
-              <h3 className="section-heading">Model Routing (Phase 2)</h3>
+              <h3 className="section-heading">Model Routing</h3>
 
               <div className="field-row">
                 <div className="field">
@@ -469,17 +477,35 @@ export function RightInspector({
                 </div>
               </div>
 
-              <div className="field">
-                <label className="field__label" htmlFor="bot-baseurl-input">
-                  Endpoint URL (optional)
-                </label>
-                <input
-                  id="bot-baseurl-input"
-                  className="input"
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder="http://localhost:11434"
-                />
+              <div className="field-row">
+                <div className="field">
+                  <label className="field__label" htmlFor="bot-baseurl-input">
+                    Endpoint URL (optional)
+                  </label>
+                  <input
+                    id="bot-baseurl-input"
+                    className="input"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="Provider default"
+                  />
+                </div>
+
+                <div className="field">
+                  <label className="field__label" htmlFor="bot-ctx-input">
+                    Context Window
+                  </label>
+                  <input
+                    id="bot-ctx-input"
+                    type="number"
+                    min={1024}
+                    max={2000000}
+                    step={1024}
+                    className="input"
+                    value={contextWindow}
+                    onChange={(e) => setContextWindow(e.target.value)}
+                  />
+                </div>
               </div>
 
               <div className="inspector__footer-bar">
@@ -578,7 +604,9 @@ export function RightInspector({
             onChange={(e) => setSkillDraft(e.target.value)}
             onKeyDown={(e) =>
               handleEditorKeyDown(e, () => {
-                if (skillDirty && !busy) void onSaveSkill(bot.id, skillDraft);
+                if ((skillDirty || !bot.has_skill_md) && !busy) {
+                  void onSaveSkill(bot.id, skillDraft);
+                }
               })
             }
             spellCheck={false}
@@ -634,7 +662,9 @@ export function RightInspector({
             onChange={(e) => setMemoryDraft(e.target.value)}
             onKeyDown={(e) =>
               handleEditorKeyDown(e, () => {
-                if (memoryDirty && !busy) void onSaveMemory(bot.id, memoryDraft);
+                if ((memoryDirty || !bot.has_memory_md) && !busy) {
+                  void onSaveMemory(bot.id, memoryDraft);
+                }
               })
             }
             spellCheck={false}
@@ -688,7 +718,7 @@ export function RightInspector({
             onChange={(e) => setRawConfigDraft(e.target.value)}
             onKeyDown={(e) =>
               handleEditorKeyDown(e, () => {
-                if (rawConfigDirty && !busy) void handleSaveRawConfigClick();
+                if (rawConfigDirty && !busy) void onSaveRawConfig(bot.id, rawConfigDraft);
               })
             }
             spellCheck={false}
@@ -718,7 +748,7 @@ export function RightInspector({
               type="button"
               className="btn btn--primary"
               disabled={!rawConfigDirty || busy}
-              onClick={() => void handleSaveRawConfigClick()}
+              onClick={() => void onSaveRawConfig(bot.id, rawConfigDraft)}
             >
               <Save size={13} aria-hidden="true" />
               <span>{busy ? "Validating..." : "Validate & Save JSON"}</span>

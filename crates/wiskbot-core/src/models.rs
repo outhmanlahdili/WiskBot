@@ -35,6 +35,10 @@ fn default_temperature() -> f32 {
     0.7
 }
 
+fn default_context_window() -> usize {
+    8192
+}
+
 fn default_true() -> bool {
     true
 }
@@ -66,6 +70,8 @@ pub struct ModelSettings {
     pub base_url: Option<String>,
     #[serde(default = "default_temperature")]
     pub temperature: f32,
+    #[serde(default = "default_context_window")]
+    pub context_window: usize,
 }
 
 impl Default for ModelSettings {
@@ -75,6 +81,7 @@ impl Default for ModelSettings {
             model_id: default_model_id(),
             base_url: default_base_url(),
             temperature: default_temperature(),
+            context_window: default_context_window(),
         }
     }
 }

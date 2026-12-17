@@ -6,6 +6,7 @@ import { BotAvatar } from "./BotAvatar";
 interface SidebarProps {
   bots: BotSummary[];
   selectedBotId: string | null;
+  streamingBotIds: string[];
   searchQuery: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
   theme: "light" | "dark";
@@ -19,6 +20,7 @@ interface SidebarProps {
 export function Sidebar({
   bots,
   selectedBotId,
+  streamingBotIds,
   searchQuery,
   searchInputRef,
   theme,
@@ -95,6 +97,7 @@ export function Sidebar({
         ) : (
           filteredBots.map((bot) => {
             const isSelected = bot.id === selectedBotId;
+            const isBotStreaming = streamingBotIds.includes(bot.id);
             const errorMessage =
               bot.status.kind === "invalid_config" ? bot.status.message : null;
 
@@ -109,7 +112,16 @@ export function Sidebar({
                 <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="md" decorative />
                 <div className="bot-item__body">
                   <div className="bot-item__top">
-                    <span className="bot-item__name">{bot.name}</span>
+                    <span className="bot-item__name">
+                      {bot.name}
+                      {isBotStreaming && (
+                        <span
+                          className="sidebar__stream-dot"
+                          title="Generating response"
+                          aria-label="Generating response"
+                        />
+                      )}
+                    </span>
                     {errorMessage ? (
                       <span className="badge badge--error" title={errorMessage}>
                         <AlertTriangle size={10} aria-hidden="true" />

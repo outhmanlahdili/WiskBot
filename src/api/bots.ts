@@ -2,8 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   BotDetails,
   BotSummary,
+  ChatMessage,
+  ContextBudget,
   CreateBotRequest,
   ErrorPayload,
+  ProviderHealth,
+  ProviderSettingsSummary,
+  SendMessageAck,
   UpdateBotConfigRequest,
   WorkspaceInfo,
 } from "../types/bot";
@@ -76,4 +81,53 @@ export async function saveMemory(
 
 export async function deleteBot(botId: string): Promise<void> {
   return invoke<void>("delete_bot", { botId });
+}
+
+export async function loadChatHistory(botId: string): Promise<ChatMessage[]> {
+  return invoke<ChatMessage[]>("load_chat_history", { botId });
+}
+
+export async function clearChatHistory(botId: string): Promise<void> {
+  return invoke<void>("clear_chat_history", { botId });
+}
+
+export async function getContextBudget(botId: string): Promise<ContextBudget> {
+  return invoke<ContextBudget>("get_context_budget", { botId });
+}
+
+export async function getProviderSettings(): Promise<ProviderSettingsSummary[]> {
+  return invoke<ProviderSettingsSummary[]>("get_provider_settings");
+}
+
+export async function saveProviderSettings(
+  provider: string,
+  baseUrl: string | null,
+  apiKey: string | null,
+): Promise<ProviderSettingsSummary> {
+  return invoke<ProviderSettingsSummary>("save_provider_settings", {
+    provider,
+    baseUrl,
+    apiKey,
+  });
+}
+
+export async function checkProviderHealth(
+  provider: string,
+  baseUrl?: string | null,
+): Promise<ProviderHealth> {
+  return invoke<ProviderHealth>("check_provider_health", {
+    provider,
+    baseUrl: baseUrl ?? null,
+  });
+}
+
+export async function sendChatMessage(
+  botId: string,
+  content: string,
+): Promise<SendMessageAck> {
+  return invoke<SendMessageAck>("send_chat_message", { botId, content });
+}
+
+export async function stopGeneration(botId: string): Promise<boolean> {
+  return invoke<boolean>("stop_generation", { botId });
 }
