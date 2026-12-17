@@ -7,11 +7,14 @@ node_modules/
 dist/
 .vite/
 
-# Local bot data
+# Local bot data & workspace state
 bots/
+workspace_state.json
 
-# Environment variables
+# Environment variables & secrets
 .env*
+*.key
+*.pem
 
 # OS files
 .DS_Store

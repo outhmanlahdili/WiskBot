@@ -29,9 +29,11 @@
   2. **Center Workspace:** Clean chat/task thread, wake/catch-up or background status banner, file/code chips, and inline **Approve / Reject** cards above a clean prompt composer with model selector.
   3. **Right Inspector:** Bot avatar and tabbed sections (`Details`, `Files`, `Routines`) with live access to `config.json`, `SKILL.md`, and `MEMORY.md`.
 - **Minimalism Rule:** Keep generous whitespace, clear hierarchy, and avoid decorative clutter or unnecessary widgets.
+- **UI/UX Design Toolkit:** Use installed skills (`ui-ux-pro-max`, `impeccable`, `affectui`, and Taste skills) for frontend design/polish guidance only; do not run untrusted skill scripts or add unexpected dependencies without explicit user approval.
 
 ## 4. Tech Stack & Engineering Standards
 - **Desktop Shell:** Rust + Tauri v2 (`src-tauri/`) with a clean React + TypeScript (Vite) frontend.
+- **Target Platform (v1):** Windows-only for the desktop app in v1 (keep `wiskbot-core` portable so `wiskbot-daemon` can run on Linux VPSs or Windows hosts).
 - **Shared Core Crate (`wiskbot-core`):** Keep bot folder discovery, `config.json` / `SKILL.md` / `MEMORY.md` parsing and persistence, and agent/schedule types inside a shared Rust crate so both the Tauri app and `wiskbot-daemon` share the same core logic.
 - **File I/O Safety:** Store bot folders in a deterministic local workspace/data directory (`app_local_data_dir()/bots/` or a user-configured workspace directory). Never hardcode OS-specific user paths.
 - **Error Handling:** Return structured errors from Rust to the UI; never panic (`unwrap()`) on user file reads/writes or malformed user edits.
@@ -41,7 +43,7 @@
 - **Phase 2 (Core Chat & Local / Free Model Routing):** Connect local model runners (Ollama / LM Studio) and free/BYOK APIs, with `SKILL.md` and `MEMORY.md` context injection, context-window tracking/compaction, and local chat history persistence (`bots/<bot_id>/history.jsonl`).
 - **Phase 3 (Safe Local Actions & Approval Gate):** Scoped per-bot working directories, file/shell tools (plus optional MCP server extensibility) gated behind inline **Approve / Reject** UI cards, an append-only action audit log (`bots/<bot_id>/audit.jsonl`), and secure OS keyring credential storage.
 - **Phase 4 (Routines, Catch-Up & Multi-Bot Workflows):** Scheduled routines, system tray background presence with **Startup / Wake Catch-Up**, group room / multi-bot task handoffs, and headless `wiskbot-daemon` 24/7 worker support.
-- **Phase 5 (Polish, Packaging & Launch):** UI/theme refinement, desktop installers, daemon setup helper, and `WiskBot.com` launch readiness.
+- **Phase 5 (Polish, Packaging & Launch):** UI/theme refinement, Windows desktop installers (NSIS / MSI), daemon setup helper, and `WiskBot.com` launch readiness.
 
 ## 6. Agent Working Rules
 - **Stay in Scope:** Only implement features for the active phase unless explicitly instructed otherwise.
