@@ -61,10 +61,11 @@ impl ChatMessage {
         let now = now_rfc3339();
         let seq = MSG_ID_SEQ.fetch_add(1, Ordering::Relaxed);
         let millis = chrono::Utc::now().timestamp_millis();
+        let pid = std::process::id();
         let token_estimate = crate::context::estimate_tokens(&content);
 
         Self {
-            id: format!("msg_{millis}_{seq}"),
+            id: format!("msg_{millis}_{pid}_{seq}"),
             role,
             content,
             created_at: now,
@@ -153,7 +154,7 @@ impl BotStore {
     }
 
     /// Appends a single User/Assistant message as one JSON line to `bots/<bot_id>/history.jsonl`
-    /// without touching `config.json`, `SKILL.md`, or `MEMORY.md`.
+    /// under cross-process file lock without touching `config.json`, `SKILL.md`, or `MEMORY.md`.
     pub fn append_message(&self, bot_id: &str, message: &ChatMessage) -> Result<(), CoreError> {
         let bot_dir = safe_bot_dir(self.bots_dir(), bot_id)?;
         ensure_contained_bot_dir(self.bots_dir(), &bot_dir, bot_id)?;
@@ -179,60 +180,62 @@ impl BotStore {
             message: e.to_string(),
         })?;
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&history_path)
-            .map_err(|source| CoreError::Io {
+        crate::storage::with_file_lock(&bot_dir.join(".history.lock"), || {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(&history_path)
+                .map_err(|source| CoreError::Io {
+                    path: history_path.to_string_lossy().to_string(),
+                    source,
+                })?;
+
+            let current_len = file
+                .metadata()
+                .map_err(|source| CoreError::Io {
+                    path: history_path.to_string_lossy().to_string(),
+                    source,
+                })?
+                .len();
+
+            let next_len = current_len.saturating_add(serialized.len() as u64 + 2);
+            if next_len > MAX_HISTORY_BYTES {
+                return Err(CoreError::Validation(format!(
+                    "{HISTORY_FILE} has reached the {} MiB limit — clear chat history to continue",
+                    MAX_HISTORY_BYTES / (1024 * 1024)
+                )));
+            }
+
+            // Guard against a missing trailing newline from an external manual edit or crash.
+            let needs_leading_newline = if current_len > 0 {
+                let mut last_byte = [0u8; 1];
+                file.seek(SeekFrom::End(-1))
+                    .and_then(|_| file.read_exact(&mut last_byte))
+                    .map(|()| last_byte[0] != b'\n')
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+
+            if needs_leading_newline {
+                writeln!(file).map_err(|source| CoreError::Io {
+                    path: history_path.to_string_lossy().to_string(),
+                    source,
+                })?;
+            }
+
+            writeln!(file, "{serialized}").map_err(|source| CoreError::Io {
+                path: history_path.to_string_lossy().to_string(),
+                source,
+            })?;
+            file.sync_all().map_err(|source| CoreError::Io {
                 path: history_path.to_string_lossy().to_string(),
                 source,
             })?;
 
-        let current_len = file
-            .metadata()
-            .map_err(|source| CoreError::Io {
-                path: history_path.to_string_lossy().to_string(),
-                source,
-            })?
-            .len();
-
-        let next_len = current_len.saturating_add(serialized.len() as u64 + 2);
-        if next_len > MAX_HISTORY_BYTES {
-            return Err(CoreError::Validation(format!(
-                "{HISTORY_FILE} has reached the {} MiB limit — clear chat history to continue",
-                MAX_HISTORY_BYTES / (1024 * 1024)
-            )));
-        }
-
-        // Guard against a missing trailing newline from an external manual edit or crash.
-        let needs_leading_newline = if current_len > 0 {
-            let mut last_byte = [0u8; 1];
-            file.seek(SeekFrom::End(-1))
-                .and_then(|_| file.read_exact(&mut last_byte))
-                .map(|()| last_byte[0] != b'\n')
-                .unwrap_or(false)
-        } else {
-            false
-        };
-
-        if needs_leading_newline {
-            writeln!(file).map_err(|source| CoreError::Io {
-                path: history_path.to_string_lossy().to_string(),
-                source,
-            })?;
-        }
-
-        writeln!(file, "{serialized}").map_err(|source| CoreError::Io {
-            path: history_path.to_string_lossy().to_string(),
-            source,
-        })?;
-        file.sync_all().map_err(|source| CoreError::Io {
-            path: history_path.to_string_lossy().to_string(),
-            source,
-        })?;
-
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Clears `bots/<bot_id>/history.jsonl` safely without modifying `config.json`, `SKILL.md`, or `MEMORY.md`.
@@ -243,14 +246,16 @@ impl BotStore {
         let history_path = bot_dir.join(HISTORY_FILE);
         reject_symlink_or_reparse(&history_path)?;
 
-        match fs::remove_file(&history_path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(CoreError::Io {
-                path: history_path.to_string_lossy().to_string(),
-                source,
-            }),
-        }
+        crate::storage::with_file_lock(&bot_dir.join(".history.lock"), || {
+            match fs::remove_file(&history_path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(source) => Err(CoreError::Io {
+                    path: history_path.to_string_lossy().to_string(),
+                    source,
+                }),
+            }
+        })
     }
 }
 

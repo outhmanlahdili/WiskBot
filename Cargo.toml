@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/wiskbot-core", "src-tauri"]
+members = ["crates/wiskbot-core", "crates/wiskbot-daemon", "src-tauri"]
 resolver = "2"
 
 [workspace.package]

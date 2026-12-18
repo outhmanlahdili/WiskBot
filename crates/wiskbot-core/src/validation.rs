@@ -327,6 +327,17 @@ pub fn validate_bot_config(cfg: &BotConfig) -> Result<(), CoreError> {
         )));
     }
 
+    let mut seen_routine_ids = std::collections::HashSet::new();
+    for routine in &cfg.schedule.routines {
+        crate::schedule::validate_routine(routine)?;
+        if !seen_routine_ids.insert(routine.id.trim().to_string()) {
+            return Err(CoreError::Validation(format!(
+                "Duplicate routine ID '{}'",
+                routine.id
+            )));
+        }
+    }
+
     Ok(())
 }
 

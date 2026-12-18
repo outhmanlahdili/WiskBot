@@ -1,22 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Clock,
   FolderOpen,
   Laptop,
+  Play,
+  Plus,
   RotateCcw,
   Save,
   Server,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { formatBackendError, isTauriRuntime, verifyDirectoryPath } from "../api/bots";
+import {
+  formatBackendError,
+  isTauriRuntime,
+  validateScheduleExpression,
+  verifyDirectoryPath,
+} from "../api/bots";
 import { AVATAR_OPTIONS } from "../assets/avatars";
 import type {
   BotDetails,
+  DaemonStatusResponse,
   DirectoryCheckResult,
   ExecutionTarget,
   InspectorTab,
   PermissionMode,
+  RoutineConfig,
+  ScheduleValidationResult,
   UpdateBotConfigRequest,
 } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
@@ -29,10 +40,47 @@ const PRESET_PROVIDERS = [
   { value: "openrouter", label: "OpenRouter" },
 ];
 
+const SCHEDULE_PRESETS = [
+  { label: "15m", expr: "@every 15m" },
+  { label: "1h", expr: "@every 1h" },
+  { label: "Daily 09:00", expr: "0 9 * * *" },
+  { label: "Weekdays 09:00", expr: "0 9 * * 1-5" },
+];
+
 const TAB_ORDER: InspectorTab[] = ["details", "skill", "memory", "config"];
 
 function normalizeEol(value: string): string {
   return value.replace(/\r\n/g, "\n");
+}
+
+function formatShortTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "Never";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function routinesEqual(a: RoutineConfig[], b: RoutineConfig[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.name !== y.name ||
+      x.prompt !== y.prompt ||
+      x.cron !== y.cron ||
+      x.enabled !== y.enabled
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 interface RightInspectorProps {
@@ -43,6 +91,8 @@ interface RightInspectorProps {
   activeTab: InspectorTab;
   busy: boolean;
   rawConfigError: string | null;
+  daemonStatus: DaemonStatusResponse | null;
+  runningRoutines: Record<string, boolean>;
   onTabChange: (tab: InspectorTab) => void;
   onDirtyChange: (dirty: boolean) => void;
   onSaveConfig: (botId: string, update: UpdateBotConfigRequest) => Promise<boolean>;
@@ -50,6 +100,7 @@ interface RightInspectorProps {
   onSaveSkill: (botId: string, content: string) => Promise<boolean>;
   onSaveMemory: (botId: string, content: string) => Promise<boolean>;
   onDeleteBot: (botId: string) => Promise<void>;
+  onTriggerRoutine: (botId: string, routineId: string) => Promise<void>;
 }
 
 export function RightInspector({
@@ -60,6 +111,8 @@ export function RightInspector({
   activeTab,
   busy,
   rawConfigError,
+  daemonStatus,
+  runningRoutines,
   onTabChange,
   onDirtyChange,
   onSaveConfig,
@@ -67,6 +120,7 @@ export function RightInspector({
   onSaveSkill,
   onSaveMemory,
   onDeleteBot,
+  onTriggerRoutine,
 }: RightInspectorProps) {
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
@@ -83,6 +137,16 @@ export function RightInspector({
   const [dirCheck, setDirCheck] = useState<DirectoryCheckResult | null>(null);
   const [checkingDir, setCheckingDir] = useState(false);
 
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [catchUpMissed, setCatchUpMissed] = useState(true);
+  const [routines, setRoutines] = useState<RoutineConfig[]>([]);
+  const [addingRoutine, setAddingRoutine] = useState(false);
+  const [newRoutineName, setNewRoutineName] = useState("");
+  const [newRoutineCron, setNewRoutineCron] = useState("@every 1h");
+  const [newRoutinePrompt, setNewRoutinePrompt] = useState("");
+  const [scheduleCheck, setScheduleCheck] = useState<ScheduleValidationResult | null>(null);
+  const [validatingSchedule, setValidatingSchedule] = useState(false);
+
   const [skillDraft, setSkillDraft] = useState("");
   const [memoryDraft, setMemoryDraft] = useState("");
   const [rawConfigDraft, setRawConfigDraft] = useState("");
@@ -92,6 +156,7 @@ export function RightInspector({
   const syncedConfigVersionRef = useRef<number>(configSyncVersion);
   const prevDiskMemoryRef = useRef<string>("");
   const verifyReqRef = useRef<number>(0);
+  const scheduleCheckSeqRef = useRef<number>(0);
   const avatarBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
     details: null,
@@ -114,6 +179,16 @@ export function RightInspector({
     setAllowedRoot(cfg?.permissions.allowed_root ?? "");
     setReadFiles(cfg?.permissions.read_files ?? true);
     setUpdateMemoryMode(cfg?.permissions.update_memory ?? "ask");
+    setScheduleEnabled(cfg?.schedule.enabled ?? false);
+    setCatchUpMissed(cfg?.schedule.catch_up_missed ?? true);
+    setRoutines(cfg?.schedule.routines ?? []);
+    scheduleCheckSeqRef.current += 1;
+    setAddingRoutine(false);
+    setNewRoutineName("");
+    setNewRoutineCron("@every 1h");
+    setNewRoutinePrompt("");
+    setScheduleCheck(null);
+    setValidatingSchedule(false);
     setDirCheck(null);
     setRawConfigDraft(normalizeEol(target.raw_config));
   };
@@ -160,6 +235,42 @@ export function RightInspector({
     }
   }, [bot, memorySyncVersion, memoryDraft]);
 
+  // Live-validate schedule expression inside the Add Schedule builder (clears stale result immediately).
+  useEffect(() => {
+    const seq = ++scheduleCheckSeqRef.current;
+    if (!addingRoutine || !isTauriRuntime()) {
+      setScheduleCheck(null);
+      setValidatingSchedule(false);
+      return;
+    }
+    const expr = newRoutineCron.trim();
+    if (!expr) {
+      setScheduleCheck(null);
+      setValidatingSchedule(false);
+      return;
+    }
+    setScheduleCheck(null);
+    setValidatingSchedule(true);
+    const timer = window.setTimeout(() => {
+      void validateScheduleExpression(expr)
+        .then((res) => {
+          if (scheduleCheckSeqRef.current === seq) {
+            setScheduleCheck(res);
+            setValidatingSchedule(false);
+          }
+        })
+        .catch(() => {
+          if (scheduleCheckSeqRef.current === seq) {
+            setValidatingSchedule(false);
+          }
+        });
+    }, 180);
+    return () => {
+      scheduleCheckSeqRef.current += 1;
+      window.clearTimeout(timer);
+    };
+  }, [addingRoutine, newRoutineCron]);
+
   const detailsDirty = useMemo(() => {
     if (!bot?.config) return false;
     const cfg = bot.config;
@@ -175,7 +286,10 @@ export function RightInspector({
       contextWindow !== String(cfg.model.context_window ?? 8192) ||
       allowedRoot !== (cfg.permissions.allowed_root ?? "") ||
       readFiles !== cfg.permissions.read_files ||
-      updateMemoryMode !== (cfg.permissions.update_memory ?? "ask")
+      updateMemoryMode !== (cfg.permissions.update_memory ?? "ask") ||
+      scheduleEnabled !== cfg.schedule.enabled ||
+      catchUpMissed !== cfg.schedule.catch_up_missed ||
+      !routinesEqual(routines, cfg.schedule.routines)
     );
   }, [
     bot,
@@ -191,15 +305,20 @@ export function RightInspector({
     allowedRoot,
     readFiles,
     updateMemoryMode,
+    scheduleEnabled,
+    catchUpMissed,
+    routines,
   ]);
 
+  const builderDirty =
+    addingRoutine && (newRoutineName.trim().length > 0 || newRoutinePrompt.trim().length > 0);
   const skillDirty = bot ? normalizeEol(skillDraft) !== normalizeEol(bot.skill_md) : false;
   const memoryDirty = bot ? normalizeEol(memoryDraft) !== normalizeEol(bot.memory_md) : false;
   const rawConfigDirty = bot
     ? normalizeEol(rawConfigDraft) !== normalizeEol(bot.raw_config)
     : false;
 
-  const anyDirty = detailsDirty || skillDirty || memoryDirty || rawConfigDirty;
+  const anyDirty = detailsDirty || builderDirty || skillDirty || memoryDirty || rawConfigDirty;
 
   useEffect(() => {
     onDirtyChange(anyDirty);
@@ -209,6 +328,48 @@ export function RightInspector({
     () => provider.trim().length > 0 && !PRESET_PROVIDERS.some((p) => p.value === provider),
     [provider],
   );
+
+  const daemonBotInfo = useMemo(
+    () => (bot && daemonStatus ? daemonStatus.active_bots.find((b) => b.id === bot.id) ?? null : null),
+    [bot, daemonStatus],
+  );
+
+  function handleAddRoutine() {
+    const cleanName = newRoutineName.trim();
+    const cleanCron = newRoutineCron.trim();
+    const cleanPrompt = newRoutinePrompt.trim();
+    if (!cleanName || !cleanCron || !cleanPrompt) return;
+    if (scheduleCheck && !scheduleCheck.valid) return;
+
+    const baseSlug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "routine";
+    let candidateId = baseSlug;
+    let suffix = 2;
+    while (routines.some((r) => r.id === candidateId)) {
+      candidateId = `${baseSlug}-${suffix++}`;
+    }
+
+    setRoutines((prev) => [
+      ...prev,
+      {
+        id: candidateId,
+        name: cleanName,
+        prompt: cleanPrompt,
+        cron: cleanCron,
+        enabled: true,
+        last_run_at: null,
+      },
+    ]);
+    setScheduleEnabled(true);
+    setAddingRoutine(false);
+    setNewRoutineName("");
+    setNewRoutineCron("@every 1h");
+    setNewRoutinePrompt("");
+    setScheduleCheck(null);
+  }
 
   async function saveDetailsNow() {
     if (!bot || !bot.config || busy || !detailsDirty || !name.trim()) return;
@@ -237,7 +398,12 @@ export function RightInspector({
         read_files: readFiles,
         update_memory: updateMemoryMode,
       },
-      schedule: bot.config.schedule,
+      schedule: {
+        ...bot.config.schedule,
+        enabled: scheduleEnabled,
+        catch_up_missed: catchUpMissed,
+        routines,
+      },
     });
   }
 
@@ -451,9 +617,19 @@ export function RightInspector({
                 </div>
               </div>
 
+              <div className="divider" />
+              <div className="section-heading-row">
+                <h3 className="section-heading">24/7 Mode &amp; Schedules</h3>
+                <span
+                  className={`badge ${daemonStatus?.online ? "badge--local" : "badge--warn"}`}
+                >
+                  {daemonStatus?.online ? "Daemon Online" : "Daemon Offline"}
+                </span>
+              </div>
+
               <div className="field">
                 <span className="field__label" id="inspector-target-label">
-                  Execution Target
+                  Execution Mode
                 </span>
                 <div className="segmented" role="group" aria-labelledby="inspector-target-label">
                   <button
@@ -479,6 +655,292 @@ export function RightInspector({
                     <span>24/7 Daemon</span>
                   </button>
                 </div>
+                <span className="field__hint">
+                  {executionTarget === "remote"
+                    ? "Managed by wiskbot-daemon. Gated writes/commands queue as Pending Approvals."
+                    : "Runs interactively inside the desktop app. Switch to 24/7 Daemon for background routines."}
+                </span>
+              </div>
+
+              {routines.length > 0 && executionTarget === "local" && (
+                <div className="local-schedule-notice" role="status">
+                  <span>
+                    Schedules only execute while this bot is set to <strong>24/7 Daemon</strong> mode.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => setExecutionTarget("remote")}
+                  >
+                    Switch to 24/7
+                  </button>
+                </div>
+              )}
+
+              <div className="schedule-toggles">
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={scheduleEnabled}
+                    onChange={(e) => setScheduleEnabled(e.target.checked)}
+                  />
+                  <span>Enable scheduled runs</span>
+                </label>
+                <label className={`checkbox-row ${!scheduleEnabled ? "checkbox-row--muted" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={catchUpMissed}
+                    disabled={!scheduleEnabled}
+                    onChange={(e) => setCatchUpMissed(e.target.checked)}
+                  />
+                  <span>Catch up missed runs on wake/start</span>
+                </label>
+              </div>
+
+              <div className="routine-list">
+                {routines.length === 0 ? (
+                  <p className="field__hint">
+                    No routines yet. Add an interval (<code>@every 1h</code>) or UTC cron schedule.
+                  </p>
+                ) : (
+                  routines.map((routine) => {
+                    const liveRoutine = daemonBotInfo?.routines.find((r) => r.id === routine.id);
+                    const diskRoutine = bot.config?.schedule.routines.find((r) => r.id === routine.id);
+                    const isSavedUnchanged = Boolean(
+                      diskRoutine &&
+                        diskRoutine.name === routine.name &&
+                        diskRoutine.cron === routine.cron &&
+                        diskRoutine.prompt === routine.prompt &&
+                        diskRoutine.enabled === routine.enabled,
+                    );
+                    const routineKey = `${bot.id}:${routine.id}`;
+                    const isRunning = Boolean(runningRoutines[routineKey]);
+                    const botHasActiveRun = Object.entries(runningRoutines).some(
+                      ([k, active]) => active && k.startsWith(`${bot.id}:`),
+                    );
+                    const metaText = `Last: ${formatShortTimestamp(
+                      liveRoutine?.last_run_at ?? routine.last_run_at,
+                    )}${
+                      liveRoutine?.next_run_at
+                        ? ` · Next: ${formatShortTimestamp(liveRoutine.next_run_at)}`
+                        : ""
+                    }`;
+
+                    return (
+                      <div key={routine.id} className="routine-item">
+                        <div className="routine-item__top">
+                          <label className="routine-item__title" title={routine.name}>
+                            <input
+                              type="checkbox"
+                              checked={routine.enabled}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setRoutines((prev) =>
+                                  prev.map((r) =>
+                                    r.id === routine.id ? { ...r, enabled: checked } : r,
+                                  ),
+                                );
+                              }}
+                            />
+                            <span className="routine-item__name">{routine.name}</span>
+                          </label>
+                          <div className="routine-item__badges">
+                            {!isSavedUnchanged && <span className="badge badge--warn">Unsaved</span>}
+                            <span className="badge badge--mono">{routine.cron}</span>
+                          </div>
+                        </div>
+
+                        <p className="routine-item__prompt">{routine.prompt}</p>
+
+                        <div className="routine-item__footer">
+                          <span className="routine-item__meta" title={metaText}>
+                            <Clock size={11} aria-hidden="true" className="routine-item__clock" />
+                            <span className="routine-item__meta-text">{metaText}</span>
+                          </span>
+
+                          <div className="routine-item__actions">
+                            {daemonStatus?.online && isSavedUnchanged && (
+                              <button
+                                type="button"
+                                className="btn btn--sm"
+                                disabled={busy || detailsDirty || botHasActiveRun}
+                                aria-busy={isRunning}
+                                title={
+                                  detailsDirty
+                                    ? "Save pending changes before triggering this routine"
+                                    : botHasActiveRun
+                                      ? "Another routine is currently running on this bot"
+                                      : "Trigger this routine immediately via wiskbot-daemon"
+                                }
+                                onClick={() => void onTriggerRoutine(bot.id, routine.id)}
+                              >
+                                <Play size={11} aria-hidden="true" />
+                                <span>{isRunning ? "Running..." : "Run"}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn--ghost-icon"
+                              aria-label={`Remove schedule ${routine.name}`}
+                              title="Remove schedule"
+                              onClick={() =>
+                                setRoutines((prev) => prev.filter((r) => r.id !== routine.id))
+                              }
+                            >
+                              <Trash2 size={12} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+
+                {!addingRoutine ? (
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => setAddingRoutine(true)}
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                    <span>Add Schedule</span>
+                  </button>
+                ) : (
+                  <div
+                    className="routine-builder"
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        scheduleCheckSeqRef.current += 1;
+                        setAddingRoutine(false);
+                        setScheduleCheck(null);
+                        setValidatingSchedule(false);
+                      }
+                    }}
+                  >
+                    <div className="field">
+                      <label className="field__label" htmlFor="new-routine-name">
+                        Routine Name
+                      </label>
+                      <input
+                        id="new-routine-name"
+                        className="input"
+                        value={newRoutineName}
+                        onChange={(e) => setNewRoutineName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddRoutine();
+                          }
+                        }}
+                        placeholder="e.g. Morning Workspace Digest"
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label className="field__label" htmlFor="new-routine-cron">
+                        Interval or Cron (UTC)
+                      </label>
+                      <div className="preset-chip-row" role="group" aria-label="Schedule presets">
+                        {SCHEDULE_PRESETS.map((preset) => {
+                          const active = newRoutineCron.trim() === preset.expr;
+                          return (
+                            <button
+                              key={preset.expr}
+                              type="button"
+                              aria-pressed={active}
+                              className={`preset-chip ${active ? "preset-chip--active" : ""}`}
+                              onClick={() => setNewRoutineCron(preset.expr)}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <input
+                        id="new-routine-cron"
+                        className="input input--mono"
+                        value={newRoutineCron}
+                        aria-invalid={Boolean(scheduleCheck && !scheduleCheck.valid)}
+                        aria-describedby="new-routine-cron-hint"
+                        onChange={(e) => setNewRoutineCron(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddRoutine();
+                          }
+                        }}
+                        placeholder="@every 30m or 0 9 * * *"
+                      />
+                      <span
+                        id="new-routine-cron-hint"
+                        role={scheduleCheck && !scheduleCheck.valid ? "alert" : "status"}
+                        aria-live="polite"
+                        className={`field__hint ${
+                          scheduleCheck
+                            ? scheduleCheck.valid
+                              ? "field__hint--ok"
+                              : "field__hint--error"
+                            : ""
+                        }`}
+                      >
+                        {validatingSchedule
+                          ? "Validating schedule..."
+                          : scheduleCheck
+                            ? scheduleCheck.valid
+                              ? `${scheduleCheck.description}${
+                                  scheduleCheck.next_run_at
+                                    ? ` · Next: ${formatShortTimestamp(scheduleCheck.next_run_at)}`
+                                    : ""
+                                }`
+                              : scheduleCheck.error
+                            : "Use @every 15m, @every 1h, @daily, or 5-field UTC cron."}
+                      </span>
+                    </div>
+
+                    <div className="field">
+                      <label className="field__label" htmlFor="new-routine-prompt">
+                        Prompt
+                      </label>
+                      <textarea
+                        id="new-routine-prompt"
+                        className="textarea"
+                        value={newRoutinePrompt}
+                        onChange={(e) => setNewRoutinePrompt(e.target.value)}
+                        placeholder="Summarize recent workspace changes and note action items."
+                      />
+                    </div>
+
+                    <div className="routine-builder__actions">
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        onClick={() => {
+                          scheduleCheckSeqRef.current += 1;
+                          setAddingRoutine(false);
+                          setScheduleCheck(null);
+                          setValidatingSchedule(false);
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--sm"
+                        disabled={
+                          validatingSchedule ||
+                          !newRoutineName.trim() ||
+                          !newRoutineCron.trim() ||
+                          !newRoutinePrompt.trim() ||
+                          Boolean(scheduleCheck && !scheduleCheck.valid)
+                        }
+                        onClick={handleAddRoutine}
+                      >
+                        Add to Draft
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="divider" />
@@ -668,7 +1130,11 @@ export function RightInspector({
                 </span>
               </div>
 
-              <div className="inspector__footer-bar">
+              <div
+                className={`inspector__footer-bar ${
+                  detailsDirty ? "inspector__footer-bar--sticky" : ""
+                }`}
+              >
                 <button
                   type="button"
                   className="btn"
@@ -885,13 +1351,16 @@ export function RightInspector({
           />
           {bot.config && (
             <div className="routines-box">
-              <strong>Routines (Phase 4 Preview)</strong>
+              <strong>24/7 Schedules</strong>
               <span>
                 Scheduled: {bot.config.schedule.enabled ? "Enabled" : "Disabled"} · Catch-up:{" "}
                 {bot.config.schedule.catch_up_missed ? "On" : "Off"} · Routines:{" "}
                 {bot.config.schedule.routines.length}
               </span>
-              <span>Last run: {bot.config.schedule.last_run_at ?? "Never"}</span>
+              <span>
+                Last run:{" "}
+                {formatShortTimestamp(daemonBotInfo?.last_run_at ?? bot.config.schedule.last_run_at)}
+              </span>
             </div>
           )}
           <div className="inspector__footer-bar">

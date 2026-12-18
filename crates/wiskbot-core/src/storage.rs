@@ -50,6 +50,10 @@ impl BotStore {
         }
     }
 
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     pub fn bots_dir(&self) -> &Path {
         &self.bots_dir
     }
@@ -329,6 +333,8 @@ impl BotStore {
     }
 
     /// Updates structured `config.json` fields while refusing to silently overwrite invalid/missing configs.
+    /// Preserves fresher disk `schedule.last_run_at` / per-routine `last_run_at` timestamps so UI saves
+    /// never regress daemon run state or cause duplicate catch-up runs.
     pub fn update_bot_config(
         &self,
         bot_id: &str,
@@ -337,59 +343,78 @@ impl BotStore {
         let bot_dir = safe_bot_dir(&self.bots_dir, bot_id)?;
         ensure_contained_bot_dir(&self.bots_dir, &bot_dir, bot_id)?;
 
-        let existing = self.get_bot(bot_id)?;
-        let Some(existing_cfg) = existing.config else {
-            return Err(CoreError::InvalidJson {
-                file: CONFIG_FILE.to_string(),
-                message: "Cannot update structured fields while config.json is missing or invalid; repair it via raw config save first".to_string(),
-            });
-        };
+        with_file_lock(&bot_dir.join(".wiskbot.lock"), || {
+            let existing = self.get_bot(bot_id)?;
+            let Some(existing_cfg) = existing.config else {
+                return Err(CoreError::InvalidJson {
+                    file: CONFIG_FILE.to_string(),
+                    message: "Cannot update structured fields while config.json is missing or invalid; repair it via raw config save first".to_string(),
+                });
+            };
 
-        if existing_cfg.schema_version > CURRENT_SCHEMA_VERSION {
-            return Err(CoreError::Validation(format!(
-                "config.json uses newer schema_version {} and will not be downgraded",
-                existing_cfg.schema_version
-            )));
-        }
-
-        let name = update.name.trim().to_string();
-        let avatar_id = if update.avatar_id.trim().is_empty() {
-            "wisk".to_string()
-        } else {
-            update.avatar_id.trim().to_string()
-        };
-        let role = if update.role.trim().is_empty() {
-            "Assistant".to_string()
-        } else {
-            update.role.trim().to_string()
-        };
-
-        let config = BotConfig {
-            schema_version: existing_cfg.schema_version.max(CURRENT_SCHEMA_VERSION),
-            id: bot_id.to_string(),
-            name,
-            avatar_id,
-            description: update.description.trim().to_string(),
-            role,
-            execution_target: update.execution_target,
-            model: update.model,
-            permissions: update.permissions,
-            schedule: update.schedule,
-            created_at: existing_cfg.created_at,
-            updated_at: now_rfc3339(),
-        };
-
-        validate_bot_config(&config)?;
-
-        let serialized = serde_json::to_string_pretty(&config).map_err(|e| {
-            CoreError::InvalidJson {
-                file: CONFIG_FILE.to_string(),
-                message: e.to_string(),
+            if existing_cfg.schema_version > CURRENT_SCHEMA_VERSION {
+                return Err(CoreError::Validation(format!(
+                    "config.json uses newer schema_version {} and will not be downgraded",
+                    existing_cfg.schema_version
+                )));
             }
-        })?;
 
-        write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{serialized}\n"))?;
-        self.get_bot(bot_id)
+            let name = update.name.trim().to_string();
+            let avatar_id = if update.avatar_id.trim().is_empty() {
+                "wisk".to_string()
+            } else {
+                update.avatar_id.trim().to_string()
+            };
+            let role = if update.role.trim().is_empty() {
+                "Assistant".to_string()
+            } else {
+                update.role.trim().to_string()
+            };
+
+            let mut merged_schedule = update.schedule;
+            merged_schedule.last_run_at = pick_newer_timestamp(
+                merged_schedule.last_run_at,
+                existing_cfg.schedule.last_run_at,
+            );
+            for routine in &mut merged_schedule.routines {
+                if let Some(prev) = existing_cfg
+                    .schedule
+                    .routines
+                    .iter()
+                    .find(|r| r.id == routine.id)
+                {
+                    routine.last_run_at =
+                        pick_newer_timestamp(routine.last_run_at.clone(), prev.last_run_at.clone());
+                }
+            }
+
+            let config = BotConfig {
+                schema_version: existing_cfg.schema_version.max(CURRENT_SCHEMA_VERSION),
+                id: bot_id.to_string(),
+                name,
+                avatar_id,
+                description: update.description.trim().to_string(),
+                role,
+                execution_target: update.execution_target,
+                model: update.model,
+                permissions: update.permissions,
+                schedule: merged_schedule,
+                created_at: existing_cfg.created_at,
+                updated_at: now_rfc3339(),
+            };
+
+            validate_bot_config(&config)?;
+
+            let serialized = serde_json::to_string_pretty(&config).map_err(|e| {
+                CoreError::InvalidJson {
+                    file: CONFIG_FILE.to_string(),
+                    message: e.to_string(),
+                }
+            })?;
+
+            write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{serialized}\n"))?;
+            self.get_bot(bot_id)
+        })
     }
 
     /// Validates and saves raw `config.json` content (used for raw JSON editing and corrupt file recovery).
@@ -425,8 +450,10 @@ impl BotStore {
             message: e.to_string(),
         })?;
 
-        write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{pretty}\n"))?;
-        self.get_bot(bot_id)
+        with_file_lock(&bot_dir.join(".wiskbot.lock"), || {
+            write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{pretty}\n"))?;
+            self.get_bot(bot_id)
+        })
     }
 
     /// Saves `SKILL.md` for an existing bot folder without modifying `config.json`.
@@ -449,6 +476,55 @@ impl BotStore {
         self.get_bot(bot_id)
     }
 
+    /// Updates `schedule.last_run_at` (and the matching routine's `last_run_at`) atomically
+    /// under cross-process lock without touching `SKILL.md` or `MEMORY.md`.
+    pub fn mark_routine_run(
+        &self,
+        bot_id: &str,
+        routine_id: Option<&str>,
+        run_at: &str,
+    ) -> Result<BotDetails, CoreError> {
+        let bot_dir = safe_bot_dir(&self.bots_dir, bot_id)?;
+        ensure_contained_bot_dir(&self.bots_dir, &bot_dir, bot_id)?;
+
+        with_file_lock(&bot_dir.join(".wiskbot.lock"), || {
+            let existing = self.get_bot(bot_id)?;
+            let Some(mut cfg) = existing.config else {
+                return Err(CoreError::InvalidJson {
+                    file: CONFIG_FILE.to_string(),
+                    message: "Cannot update routine run timestamp while config.json is invalid"
+                        .to_string(),
+                });
+            };
+
+            if cfg.schema_version > CURRENT_SCHEMA_VERSION {
+                return Err(CoreError::Validation(format!(
+                    "config.json uses newer schema_version {} and will not be downgraded",
+                    cfg.schema_version
+                )));
+            }
+
+            cfg.schedule.last_run_at = Some(run_at.to_string());
+            if let Some(rid) = routine_id {
+                for routine in &mut cfg.schedule.routines {
+                    if routine.id == rid {
+                        routine.last_run_at = Some(run_at.to_string());
+                    }
+                }
+            }
+            cfg.updated_at = now_rfc3339();
+
+            let serialized =
+                serde_json::to_string_pretty(&cfg).map_err(|e| CoreError::InvalidJson {
+                    file: CONFIG_FILE.to_string(),
+                    message: e.to_string(),
+                })?;
+
+            write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{serialized}\n"))?;
+            self.get_bot(bot_id)
+        })
+    }
+
     /// Deletes a bot folder cleanly after strict ID, symlink/junction, and canonical parent checks.
     pub fn delete_bot(&self, bot_id: &str) -> Result<(), CoreError> {
         let bot_dir = safe_bot_dir(&self.bots_dir, bot_id)?;
@@ -457,7 +533,9 @@ impl BotStore {
         fs::remove_dir_all(&bot_dir).map_err(|source| CoreError::Io {
             path: bot_dir.to_string_lossy().to_string(),
             source,
-        })
+        })?;
+        let _ = self.remove_queued_approvals_for_bot(bot_id);
+        Ok(())
     }
 
     fn load_bot_summary(&self, bot_id: &str, bot_dir: &Path) -> BotSummary {
@@ -560,7 +638,10 @@ fn ensure_dir(path: &Path) -> Result<(), CoreError> {
 }
 
 /// Reads a UTF-8 file safely with symlink/junction rejection and an upper byte cap.
-fn read_optional_string_bounded(path: &Path, max_bytes: usize) -> Result<Option<String>, CoreError> {
+pub(crate) fn read_optional_string_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<String>, CoreError> {
     reject_symlink_or_reparse(path)?;
 
     let file = match File::open(path) {
@@ -638,8 +719,76 @@ fn write_new_file_only(path: &Path, content: &str) -> Result<bool, CoreError> {
     }
 }
 
+/// Returns the newer of two optional RFC3339 timestamps (or whichever is present).
+fn pick_newer_timestamp(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(sa), Some(sb)) => {
+            let pa = chrono::DateTime::parse_from_rfc3339(sa.trim()).ok();
+            let pb = chrono::DateTime::parse_from_rfc3339(sb.trim()).ok();
+            match (pa, pb) {
+                (Some(da), Some(db)) => {
+                    if db > da {
+                        Some(sb)
+                    } else {
+                        Some(sa)
+                    }
+                }
+                (None, Some(_)) => Some(sb),
+                _ => Some(sa),
+            }
+        }
+        (Some(sa), None) => Some(sa),
+        (None, Some(sb)) => Some(sb),
+        (None, None) => None,
+    }
+}
+
+/// Acquires a cross-process OS advisory exclusive lock (`flock`/`LockFileEx`) on `lock_path`
+/// for the duration of `op`, protecting multi-process read-modify-write cycles between
+/// `wiskbot-desktop` and `wiskbot-daemon`.
+pub(crate) fn with_file_lock<T, F>(lock_path: &Path, op: F) -> Result<T, CoreError>
+where
+    F: FnOnce() -> Result<T, CoreError>,
+{
+    reject_symlink_or_reparse(lock_path)?;
+    if let Some(parent) = lock_path.parent() {
+        ensure_dir(parent)?;
+    }
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|source| CoreError::Io {
+            path: lock_path.to_string_lossy().to_string(),
+            source,
+        })?;
+    lock_file.lock().map_err(|source| CoreError::Io {
+        path: lock_path.to_string_lossy().to_string(),
+        source,
+    })?;
+    let res = op();
+    let _ = lock_file.unlock();
+    res
+}
+
 /// Atomically writes UTF-8 text via a unique temp file + bounded Windows rename retries.
-fn write_string_safely(path: &Path, content: &str) -> Result<(), CoreError> {
+pub(crate) fn write_string_safely(path: &Path, content: &str) -> Result<(), CoreError> {
+    write_string_safely_inner(path, content, false)
+}
+
+/// Atomically writes secret UTF-8 text, creating the temporary file with `0o600` on Unix
+/// BEFORE writing any secret bytes (zero TOCTOU permission window).
+pub(crate) fn write_secret_string_safely(path: &Path, content: &str) -> Result<(), CoreError> {
+    write_string_safely_inner(path, content, true)
+}
+
+fn write_string_safely_inner(
+    path: &Path,
+    content: &str,
+    secret_mode: bool,
+) -> Result<(), CoreError> {
     reject_symlink_or_reparse(path)?;
 
     let parent = path.parent().ok_or_else(|| {
@@ -659,10 +808,14 @@ fn write_string_safely(path: &Path, content: &str) -> Result<(), CoreError> {
     let tmp_path = parent.join(format!(".{file_name}.{pid}.{seq}.wiskbot.tmp"));
 
     let write_tmp_result = (|| -> Result<(), std::io::Error> {
-        let mut tmp_file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if secret_mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut tmp_file = opts.open(&tmp_path)?;
         tmp_file.write_all(content.as_bytes())?;
         tmp_file.sync_all()?;
         Ok(())
@@ -680,7 +833,11 @@ fn write_string_safely(path: &Path, content: &str) -> Result<(), CoreError> {
     let mut last_err: Option<std::io::Error> = None;
     for attempt in 0..5u64 {
         match fs::rename(&tmp_path, path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                #[cfg(not(unix))]
+                let _ = secret_mode;
+                return Ok(());
+            }
             Err(err) => {
                 last_err = Some(err);
                 if attempt < 4 {

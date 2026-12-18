@@ -1,0 +1,23 @@
+[package]
+name = "wiskbot-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless 24/7 local-first scheduler and localhost control API daemon for WiskBot"
+
+[dependencies]
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wiskbot-core = { path = "../wiskbot-core" }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

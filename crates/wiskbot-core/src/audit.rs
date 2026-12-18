@@ -42,8 +42,9 @@ impl AuditEntry {
     ) -> Self {
         let seq = AUDIT_SEQ.fetch_add(1, Ordering::Relaxed);
         let millis = chrono::Utc::now().timestamp_millis();
+        let pid = std::process::id();
         Self {
-            id: format!("aud_{millis}_{seq}"),
+            id: format!("aud_{millis}_{pid}_{seq}"),
             timestamp: now_rfc3339(),
             bot_id,
             tool,
@@ -65,7 +66,8 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
 }
 
 impl BotStore {
-    /// Appends an action record to `bots/<bot_id>/audit.jsonl` (append-only, rotating at 16 MiB).
+    /// Appends an action record to `bots/<bot_id>/audit.jsonl` (append-only, rotating at 16 MiB)
+    /// under a cross-process file lock.
     pub fn append_audit_entry(&self, bot_id: &str, entry: &AuditEntry) -> Result<(), CoreError> {
         let bot_dir = safe_bot_dir(self.bots_dir(), bot_id)?;
         ensure_contained_bot_dir(self.bots_dir(), &bot_dir, bot_id)?;
@@ -78,60 +80,65 @@ impl BotStore {
             message: e.to_string(),
         })?;
 
-        if let Ok(meta) = fs::symlink_metadata(&audit_path) {
-            if meta.len().saturating_add(serialized.len() as u64 + 2) > MAX_AUDIT_BYTES {
-                let rotated_path = bot_dir.join(AUDIT_ROTATED_FILE);
-                reject_symlink_or_reparse(&rotated_path)?;
-                let _ = fs::remove_file(&rotated_path);
-                let _ = fs::rename(&audit_path, &rotated_path);
+        crate::storage::with_file_lock(&bot_dir.join(".audit.lock"), || {
+            if let Ok(meta) = fs::symlink_metadata(&audit_path) {
+                if meta.len().saturating_add(serialized.len() as u64 + 2) > MAX_AUDIT_BYTES {
+                    let rotated_path = bot_dir.join(AUDIT_ROTATED_FILE);
+                    reject_symlink_or_reparse(&rotated_path)?;
+                    // On Unix, rename atomically replaces rotated_path; on Windows, retry after removing old rotated file only if rename fails.
+                    if fs::rename(&audit_path, &rotated_path).is_err() {
+                        let _ = fs::remove_file(&rotated_path);
+                        let _ = fs::rename(&audit_path, &rotated_path);
+                    }
+                }
             }
-        }
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&audit_path)
-            .map_err(|source| CoreError::Io {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(&audit_path)
+                .map_err(|source| CoreError::Io {
+                    path: audit_path.to_string_lossy().to_string(),
+                    source,
+                })?;
+
+            let current_len = file
+                .metadata()
+                .map_err(|source| CoreError::Io {
+                    path: audit_path.to_string_lossy().to_string(),
+                    source,
+                })?
+                .len();
+
+            let needs_leading_newline = if current_len > 0 {
+                let mut last = [0u8; 1];
+                file.seek(SeekFrom::End(-1))
+                    .and_then(|_| file.read_exact(&mut last))
+                    .map(|()| last[0] != b'\n')
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+
+            if needs_leading_newline {
+                writeln!(file).map_err(|source| CoreError::Io {
+                    path: audit_path.to_string_lossy().to_string(),
+                    source,
+                })?;
+            }
+
+            writeln!(file, "{serialized}").map_err(|source| CoreError::Io {
+                path: audit_path.to_string_lossy().to_string(),
+                source,
+            })?;
+            file.sync_all().map_err(|source| CoreError::Io {
                 path: audit_path.to_string_lossy().to_string(),
                 source,
             })?;
 
-        let current_len = file
-            .metadata()
-            .map_err(|source| CoreError::Io {
-                path: audit_path.to_string_lossy().to_string(),
-                source,
-            })?
-            .len();
-
-        let needs_leading_newline = if current_len > 0 {
-            let mut last = [0u8; 1];
-            file.seek(SeekFrom::End(-1))
-                .and_then(|_| file.read_exact(&mut last))
-                .map(|()| last[0] != b'\n')
-                .unwrap_or(false)
-        } else {
-            false
-        };
-
-        if needs_leading_newline {
-            writeln!(file).map_err(|source| CoreError::Io {
-                path: audit_path.to_string_lossy().to_string(),
-                source,
-            })?;
-        }
-
-        writeln!(file, "{serialized}").map_err(|source| CoreError::Io {
-            path: audit_path.to_string_lossy().to_string(),
-            source,
-        })?;
-        file.sync_all().map_err(|source| CoreError::Io {
-            path: audit_path.to_string_lossy().to_string(),
-            source,
-        })?;
-
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Reads the most recent entries from `bots/<bot_id>/audit.jsonl`.

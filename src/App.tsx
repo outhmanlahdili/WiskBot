@@ -10,18 +10,24 @@ import {
   formatBackendError,
   getBot,
   getContextBudget,
+  getDaemonStatus,
   getProviderSettings,
   getWorkspaceInfo,
   isTauriRuntime,
   listBots,
+  listQueuedApprovals,
   loadChatHistory,
+  resolveQueuedApproval,
   resolveToolApproval,
   saveMemory,
   saveProviderSettings,
   saveRawConfig,
   saveSkill,
   sendChatMessage,
+  startDaemon,
+  stopDaemon,
   stopGeneration,
+  triggerBotRoutine,
   updateBotConfig,
 } from "./api/bots";
 import { CenterWorkspace } from "./components/CenterWorkspace";
@@ -41,9 +47,11 @@ import type {
   ChatToolEvent,
   ContextBudget,
   CreateBotRequest,
+  DaemonStatusResponse,
   InspectorTab,
   ProviderHealth,
   ProviderSettingsSummary,
+  QueuedApproval,
   ToolApprovalClearedEvent,
   ToolApprovalRequest,
   ToolCallRecord,
@@ -80,6 +88,11 @@ export function App() {
   const [streamingByBot, setStreamingByBot] = useState<Record<string, StreamBuffer>>({});
   const [approvalByBot, setApprovalByBot] = useState<Record<string, ToolApprovalRequest>>({});
   const [submittingApprovalId, setSubmittingApprovalId] = useState<string | null>(null);
+  const [queuedApprovals, setQueuedApprovals] = useState<QueuedApproval[]>([]);
+  const [resolvingQueuedIds, setResolvingQueuedIds] = useState<Record<string, boolean>>({});
+  const [daemonStatus, setDaemonStatus] = useState<DaemonStatusResponse | null>(null);
+  const [daemonBusy, setDaemonBusy] = useState(false);
+  const [runningRoutines, setRunningRoutines] = useState<Record<string, boolean>>({});
   const [budgetByBot, setBudgetByBot] = useState<Record<string, ContextBudget>>({});
   const [streamAnnouncement, setStreamAnnouncement] = useState("");
 
@@ -110,6 +123,9 @@ export function App() {
 
   const selectReqRef = useRef(0);
   const selectedBotIdRef = useRef<string | null>(null);
+  const streamingByBotRef = useRef<Record<string, StreamBuffer>>({});
+  const daemonPollSeqRef = useRef(0);
+  const prevQueuedCountRef = useRef(0);
   const healthReqByProviderRef = useRef<Record<string, number>>({});
   const historyEpochByBotRef = useRef<Record<string, number>>({});
   const finishedStreamsRef = useRef<Set<string>>(new Set());
@@ -119,6 +135,10 @@ export function App() {
   useEffect(() => {
     selectedBotIdRef.current = selectedBotId;
   }, [selectedBotId]);
+
+  useEffect(() => {
+    streamingByBotRef.current = streamingByBot;
+  }, [streamingByBot]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -269,9 +289,61 @@ export function App() {
     [loadBotChatState, refreshProviderHealth, showToast],
   );
 
+  const lastDaemonRunByBotRef = useRef<Record<string, string | null>>({});
+
+  const refreshDaemonState = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    const pollSeq = ++daemonPollSeqRef.current;
+    try {
+      const [status, pending] = await Promise.all([
+        getDaemonStatus(),
+        listQueuedApprovals(null),
+      ]);
+      // Drop stale poll results if a newer poll or start/stop action ran in the meantime.
+      if (daemonPollSeqRef.current !== pollSeq) return;
+
+      setDaemonStatus(status);
+      setQueuedApprovals(pending);
+
+      if (pending.length > prevQueuedCountRef.current) {
+        setStreamAnnouncement(
+          `${pending.length} queued 24/7 daemon approval${pending.length === 1 ? "" : "s"} awaiting review.`,
+        );
+      }
+      prevQueuedCountRef.current = pending.length;
+
+      // If the active 24/7 bot completed a background routine since last poll, refresh its chat thread
+      // (only when no live desktop stream is active on that bot).
+      const currentId = selectedBotIdRef.current;
+      for (const botInfo of status.active_bots) {
+        const prevRun = lastDaemonRunByBotRef.current[botInfo.id];
+        if (
+          botInfo.last_run_at &&
+          botInfo.last_run_at !== prevRun &&
+          botInfo.id === currentId &&
+          !streamingByBotRef.current[botInfo.id]
+        ) {
+          void loadBotChatState(botInfo.id);
+        }
+        lastDaemonRunByBotRef.current[botInfo.id] = botInfo.last_run_at;
+      }
+    } catch {
+      // Non-fatal: daemon may simply be offline.
+    }
+  }, [loadBotChatState]);
+
   useEffect(() => {
     void refreshWorkspace();
   }, [refreshWorkspace]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void refreshDaemonState();
+    const timer = window.setInterval(() => {
+      void refreshDaemonState();
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [refreshDaemonState]);
 
   // Listen for streamed chat tokens & completion events from Tauri backend (StrictMode leak-safe).
   useEffect(() => {
@@ -573,11 +645,13 @@ export function App() {
         setBots(botList);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
         if (updated.config) {
+          lastDaemonRunByBotRef.current[botId] = updated.config.schedule.last_run_at;
           void refreshProviderHealth(
             updated.config.model.provider,
             updated.config.model.base_url,
           );
         }
+        void refreshDaemonState();
         showToast("success", "Saved config.json");
         return true;
       } catch (err) {
@@ -587,7 +661,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [refreshProviderHealth, showToast],
+    [refreshDaemonState, refreshProviderHealth, showToast],
   );
 
   const handleSaveRawConfig = useCallback(
@@ -602,11 +676,13 @@ export function App() {
         setBots(botList);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
         if (updated.config) {
+          lastDaemonRunByBotRef.current[botId] = updated.config.schedule.last_run_at;
           void refreshProviderHealth(
             updated.config.model.provider,
             updated.config.model.base_url,
           );
         }
+        void refreshDaemonState();
         showToast("success", "Validated and saved config.json");
         return true;
       } catch (err) {
@@ -618,7 +694,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [refreshProviderHealth, showToast],
+    [refreshDaemonState, refreshProviderHealth, showToast],
   );
 
   const handleSaveSkill = useCallback(
@@ -690,6 +766,7 @@ export function App() {
           return next;
         });
         await refreshWorkspace(null);
+        void refreshDaemonState();
         setInspectorTab("details");
         showToast("success", `Deleted bots/${botId}/`);
       } catch (err) {
@@ -698,7 +775,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [refreshWorkspace, showToast],
+    [refreshDaemonState, refreshWorkspace, showToast],
   );
 
   const handleSendMessage = useCallback(
@@ -884,6 +961,109 @@ export function App() {
     },
     [showToast],
   );
+  const handleToggleDaemon = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      showToast("error", "Starting wiskbot-daemon requires the Tauri desktop app.");
+      return;
+    }
+    setDaemonBusy(true);
+    // Invalidate any in-flight 10s poll so it cannot overwrite the transition result.
+    daemonPollSeqRef.current += 1;
+    try {
+      if (daemonStatus?.online) {
+        const next = await stopDaemon();
+        setDaemonStatus(next);
+        if (next.online) {
+          showToast("error", "An externally managed wiskbot-daemon instance is still running.");
+        } else {
+          showToast("success", "Stopped local wiskbot-daemon");
+        }
+      } else {
+        const next = await startDaemon();
+        setDaemonStatus(next);
+        showToast("success", `Started wiskbot-daemon on 127.0.0.1:${next.port}`);
+      }
+      await refreshDaemonState();
+    } catch (err) {
+      showToast("error", formatBackendError(err));
+    } finally {
+      setDaemonBusy(false);
+    }
+  }, [daemonStatus?.online, refreshDaemonState, showToast]);
+
+  const handleTriggerRoutine = useCallback(
+    async (botId: string, routineId: string) => {
+      if (!isTauriRuntime()) return;
+      const key = `${botId}:${routineId}`;
+      setRunningRoutines((prev) => ({ ...prev, [key]: true }));
+      try {
+        const result = await triggerBotRoutine(botId, routineId);
+        await Promise.all([loadBotChatState(botId), refreshDaemonState()]);
+        if (selectedBotIdRef.current === botId) {
+          const fresh = await getBot(botId);
+          // Re-check after await so switching bots mid-request never overwrites activeBot.
+          if (selectedBotIdRef.current === botId) {
+            setActiveBot(fresh);
+            setConfigSyncVersion((v) => v + 1);
+          }
+        }
+        if (result.queued_approvals.length > 0 || result.status === "awaiting_approval") {
+          showToast(
+            "success",
+            `Routine paused — ${result.queued_approvals.length} action(s) queued for approval`,
+          );
+        } else {
+          showToast("success", "Routine executed via wiskbot-daemon");
+        }
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+      } finally {
+        setRunningRoutines((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    },
+    [loadBotChatState, refreshDaemonState, showToast],
+  );
+
+  const handleResolveQueuedApproval = useCallback(
+    async (requestId: string, botId: string, decision: ApprovalDecision) => {
+      if (!isTauriRuntime()) return;
+      setResolvingQueuedIds((prev) => ({ ...prev, [requestId]: true }));
+      daemonPollSeqRef.current += 1;
+      try {
+        const res = await resolveQueuedApproval(requestId, botId, decision);
+        await Promise.all([loadBotChatState(botId), refreshDaemonState()]);
+        if (selectedBotIdRef.current === botId) {
+          const fresh = await getBot(botId);
+          // Re-check after await so switching bots mid-request never overwrites activeBot.
+          if (selectedBotIdRef.current === botId) {
+            setActiveBot(fresh);
+            setMemorySyncVersion((v) => v + 1);
+          }
+        }
+        if (decision === "deny") {
+          showToast("success", `Denied queued ${res.approval.tool} action`);
+        } else if (res.executed) {
+          showToast("success", `Executed queued ${res.approval.tool} action`);
+        } else {
+          showToast("error", res.output || `Queued ${res.approval.tool} failed`);
+        }
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+      } finally {
+        setResolvingQueuedIds((prev) => {
+          const next = { ...prev };
+          delete next[requestId];
+          return next;
+        });
+      }
+    },
+    [loadBotChatState, refreshDaemonState, showToast],
+  );
+
   const anyModalOpen = modalOpen || providerModalOpen || pendingNav !== null;
   useEffect(() => {
     if (anyModalOpen) return;
@@ -911,12 +1091,20 @@ export function App() {
     rawPendingApproval && activeStream && rawPendingApproval.stream_id === activeStream.streamId
       ? rawPendingApproval
       : null;
+  const activeQueuedApprovals = activeBot
+    ? queuedApprovals.filter((q) => q.bot_id === activeBot.id)
+    : [];
   const activeBudget = activeBot ? budgetByBot[activeBot.id] ?? null : null;
   const activeProviderName = activeBot?.config?.model.provider ?? "ollama";
   const activeProviderHealth = healthByProvider[activeProviderName] ?? null;
   const activeCheckingHealth = Boolean(checkingHealthByProvider[activeProviderName]);
   const streamingBotIds = Object.keys(streamingByBot);
-  const pendingApprovalBotIds = Object.keys(approvalByBot);
+  const pendingApprovalBotIds = Array.from(
+    new Set([
+      ...Object.keys(approvalByBot),
+      ...queuedApprovals.map((q) => q.bot_id),
+    ]),
+  );
 
   return (
     <div className="workspace-shell">
@@ -929,6 +1117,8 @@ export function App() {
         searchInputRef={searchInputRef}
         theme={theme}
         workspaceInfo={workspaceInfo}
+        daemonStatus={daemonStatus}
+        daemonBusy={daemonBusy}
         onSearchChange={setSearchQuery}
         onSelectBot={handleRequestSelectBot}
         onOpenNewBot={() => {
@@ -936,6 +1126,7 @@ export function App() {
           setModalOpen(true);
         }}
         onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+        onToggleDaemon={() => void handleToggleDaemon()}
       />
 
       <CenterWorkspace
@@ -945,6 +1136,8 @@ export function App() {
         streamingTools={activeStreamingTools}
         pendingApproval={activePendingApproval}
         submittingApprovalId={submittingApprovalId}
+        queuedApprovals={activeQueuedApprovals}
+        resolvingQueuedIds={resolvingQueuedIds}
         contextBudget={activeBudget}
         providerHealth={activeProviderHealth}
         checkingHealth={activeCheckingHealth}
@@ -967,6 +1160,7 @@ export function App() {
           refreshProviderHealth(activeProviderName, activeBot?.config?.model.base_url)
         }
         onResolveApproval={handleResolveApproval}
+        onResolveQueuedApproval={handleResolveQueuedApproval}
       />
 
       <RightInspector
@@ -977,6 +1171,8 @@ export function App() {
         activeTab={inspectorTab}
         busy={busy}
         rawConfigError={rawConfigError}
+        daemonStatus={daemonStatus}
+        runningRoutines={runningRoutines}
         onTabChange={setInspectorTab}
         onDirtyChange={setInspectorDirty}
         onSaveConfig={handleSaveConfig}
@@ -984,6 +1180,7 @@ export function App() {
         onSaveSkill={handleSaveSkill}
         onSaveMemory={handleSaveMemory}
         onDeleteBot={handleDeleteBot}
+        onTriggerRoutine={handleTriggerRoutine}
       />
 
       <NewBotModal

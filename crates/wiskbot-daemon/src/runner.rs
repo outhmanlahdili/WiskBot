@@ -1,0 +1,591 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio_util::sync::CancellationToken;
+use tracing::warn;
+use wiskbot_core::{
+    evaluate_tool_policy, execute_command_tool, execute_sync_tool, now_rfc3339,
+    parse_tool_call_from_response, prepare_context_messages, provider_requires_api_key,
+    resolve_and_validate_provider_url, stream_chat, validate_bot_id, validate_model_id,
+    validate_request_id, ApprovalDecision, ApprovalOutcome, AuditEntry, BotStore, ChatMessage,
+    ChatRole, CoreError, PolicyVerdict, ProviderMessage, ProviderRequestConfig, QueuedApproval,
+    QueuedApprovalStatus, ResolveQueuedApprovalResponse, RoutineConfig, ToolCallRecord,
+    ToolRiskLevel, TriggerRunResponse,
+};
+
+use crate::auth::resolve_provider_secret_headless;
+use crate::with_store;
+
+const MAX_HEADLESS_TOOL_TURNS: usize = 6;
+const MAX_HISTORY_OUTPUT_CHARS: usize = 16_384;
+
+static DAEMON_TOOL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_tool_record_id() -> String {
+    let seq = DAEMON_TOOL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    format!("dtool_{pid}_{seq}")
+}
+
+fn truncate_output(text: &str) -> String {
+    let total = text.chars().count();
+    if total <= MAX_HISTORY_OUTPUT_CHARS {
+        return text.to_string();
+    }
+    let prefix: String = text.chars().take(MAX_HISTORY_OUTPUT_CHARS).collect();
+    format!("{prefix}\n\n[Truncated at {MAX_HISTORY_OUTPUT_CHARS} chars]")
+}
+
+async fn log_audit_async(
+    store: &Arc<Mutex<BotStore>>,
+    bot_id: &str,
+    record: &ToolCallRecord,
+    status_label: &str,
+) {
+    let entry = AuditEntry::new(
+        bot_id.to_string(),
+        record.tool.clone(),
+        record.arguments_preview.clone(),
+        record.risk_level,
+        record.decision,
+        status_label.to_string(),
+        record.output.clone(),
+    );
+    let bot_owned = bot_id.to_string();
+    if let Err(err) = with_store(Arc::clone(store), move |s| {
+        s.append_audit_entry(&bot_owned, &entry)
+    })
+    .await
+    {
+        warn!(bot_id = %bot_id, error = %err, "Failed to write audit.jsonl entry");
+    }
+}
+
+/// Runs a scheduled or manually triggered job for a bot headlessly.
+/// Safe read-only tools allowed by policy execute automatically; any action requiring user approval
+/// (such as `write_file`, `run_command`, sensitive reads, or memory replacement) is NEVER executed
+/// headlessly—it is queued into `<data_dir>/pending_approvals.json` for desktop review.
+pub async fn execute_headless_run(
+    store: Arc<Mutex<BotStore>>,
+    data_dir: PathBuf,
+    bot_id: String,
+    routine: Option<RoutineConfig>,
+    prompt_override: Option<String>,
+    cancel: CancellationToken,
+) -> Result<TriggerRunResponse, CoreError> {
+    validate_bot_id(&bot_id)?;
+
+    let bot_id_load = bot_id.clone();
+    let (bot, history) = with_store(Arc::clone(&store), move |s| {
+        let bot = s.get_bot(&bot_id_load)?;
+        let history = s.load_messages(&bot_id_load)?;
+        Ok((bot, history))
+    })
+    .await?;
+
+    let cfg = bot.config.clone().ok_or_else(|| {
+        CoreError::Validation(format!(
+            "Bot '{bot_id}' has an invalid config.json and cannot run headlessly"
+        ))
+    })?;
+
+    validate_model_id(&cfg.model.provider, &cfg.model.model_id)?;
+    let validated_base_url =
+        resolve_and_validate_provider_url(&cfg.model.provider, cfg.model.base_url.as_deref())?;
+
+    let provider_for_secret = cfg.model.provider.clone();
+    let (api_key, _) = tokio::task::spawn_blocking(move || {
+        resolve_provider_secret_headless(&provider_for_secret)
+    })
+    .await
+    .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))?;
+
+    if provider_requires_api_key(&cfg.model.provider) && api_key.is_none() {
+        return Err(CoreError::Provider {
+            provider: cfg.model.provider.clone(),
+            message: format!(
+                "Missing API key for '{}' (configure in OS keyring or environment variable)",
+                cfg.model.provider
+            ),
+        });
+    }
+
+    let routine_id = routine.as_ref().map(|r| r.id.clone());
+    let routine_name = routine.as_ref().map(|r| r.name.clone());
+
+    let user_prompt = if let Some(custom) = prompt_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        custom
+    } else if let Some(ref r) = routine {
+        format!("[Scheduled Routine: {}]\n{}", r.name, r.prompt)
+    } else {
+        "[Manual 24/7 Run]\nReview your active context in SKILL.md and MEMORY.md and report any updates or recommended next steps.".to_string()
+    };
+
+    // Prepare context in memory first so a failing/offline provider never spams `history.jsonl`.
+    let user_msg = ChatMessage::new(ChatRole::User, user_prompt, None, None);
+    let mut history_with_prompt = history;
+    history_with_prompt.push(user_msg.clone());
+    let prepared = prepare_context_messages(&bot, &history_with_prompt);
+
+    let req_cfg = ProviderRequestConfig {
+        provider: cfg.model.provider.clone(),
+        model_id: cfg.model.model_id.clone(),
+        base_url: Some(validated_base_url),
+        api_key,
+        temperature: cfg.model.temperature,
+    };
+
+    let mut conversation_messages: Vec<ProviderMessage> = prepared.messages;
+    let mut collected_tools: Vec<ToolCallRecord> = Vec::new();
+    let mut queued_approvals: Vec<QueuedApproval> = Vec::new();
+    let mut final_text = String::new();
+    let mut status_label = "completed".to_string();
+    let mut user_msg_persisted = false;
+
+    for turn in 0..MAX_HEADLESS_TOOL_TURNS {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+
+        let turn_output =
+            stream_chat(&req_cfg, &conversation_messages, cancel.clone(), |_| {}).await?;
+
+        // Persist the routine trigger message once the provider has actually responded.
+        if !user_msg_persisted {
+            let bot_for_append = bot_id.clone();
+            let msg_clone = user_msg.clone();
+            with_store(Arc::clone(&store), move |s| {
+                s.append_message(&bot_for_append, &msg_clone)
+            })
+            .await?;
+            user_msg_persisted = true;
+        }
+
+        match parse_tool_call_from_response(&turn_output) {
+            Ok(None) => {
+                final_text = turn_output;
+                break;
+            }
+            Err(validation_err) => {
+                let record = ToolCallRecord {
+                    id: next_tool_record_id(),
+                    tool: "invalid_tool_call".to_string(),
+                    arguments_preview: "Invalid or blocked tool syntax".to_string(),
+                    risk_level: ToolRiskLevel::Low,
+                    decision: ApprovalOutcome::Blocked,
+                    ok: false,
+                    output: validation_err.to_string(),
+                };
+                log_audit_async(&store, &bot_id, &record, "blocked").await;
+                collected_tools.push(record);
+
+                conversation_messages.push(ProviderMessage {
+                    role: ChatRole::Assistant,
+                    content: turn_output,
+                });
+                conversation_messages.push(ProviderMessage {
+                    role: ChatRole::User,
+                    content: format!(
+                        "[Tool Error] {validation_err}. Please fix the tool call or answer directly."
+                    ),
+                });
+
+                if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
+                    final_text = format!(
+                        "Reached the headless per-run tool limit ({MAX_HEADLESS_TOOL_TURNS}) due to invalid tool syntax."
+                    );
+                }
+            }
+            Ok(Some(parsed)) => {
+                let tool_name = parsed.call.name().to_string();
+                let args_preview = parsed.call.arguments_preview();
+                let risk_level = parsed.call.risk_level();
+
+                let bot_perm_id = bot_id.clone();
+                let fresh_perms = with_store(Arc::clone(&store), move |s| {
+                    s.get_bot(&bot_perm_id)?
+                        .config
+                        .map(|c| c.permissions)
+                        .ok_or_else(|| {
+                            CoreError::Validation("Bot config.json is invalid".to_string())
+                        })
+                })
+                .await?;
+
+                match evaluate_tool_policy(&parsed.call, &fresh_perms, false) {
+                    PolicyVerdict::AutoAllow => {
+                        let allowed_root = fresh_perms
+                            .allowed_root
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from);
+
+                        let call_clone = parsed.call.clone();
+                        let bot_exec = bot_id.clone();
+                        let data_dir_exec = data_dir.clone();
+                        let cancel_exec = cancel.clone();
+
+                        let exec_res = with_store(Arc::clone(&store), move |s| {
+                            execute_sync_tool(
+                                &call_clone,
+                                allowed_root.as_deref(),
+                                Some(data_dir_exec.as_path()),
+                                &bot_exec,
+                                s,
+                                &cancel_exec,
+                            )
+                        })
+                        .await;
+
+                        let (ok, raw_output) = match exec_res {
+                            Ok(out) => (true, out),
+                            Err(CoreError::Cancelled) => return Err(CoreError::Cancelled),
+                            Err(err) => (false, err.to_string()),
+                        };
+
+                        let record = ToolCallRecord {
+                            id: next_tool_record_id(),
+                            tool: tool_name.clone(),
+                            arguments_preview: args_preview,
+                            risk_level,
+                            decision: ApprovalOutcome::AutoAllowed,
+                            ok,
+                            output: truncate_output(&raw_output),
+                        };
+                        log_audit_async(
+                            &store,
+                            &bot_id,
+                            &record,
+                            if ok { "success" } else { "error" },
+                        )
+                        .await;
+                        collected_tools.push(record);
+
+                        conversation_messages.push(ProviderMessage {
+                            role: ChatRole::Assistant,
+                            content: turn_output,
+                        });
+                        conversation_messages.push(ProviderMessage {
+                            role: ChatRole::User,
+                            content: format!(
+                                "[Tool Result: {tool_name} ({})]\n{raw_output}",
+                                if ok { "success" } else { "error" }
+                            ),
+                        });
+
+                        if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
+                            final_text = format!(
+                                "Reached the headless per-run tool limit ({MAX_HEADLESS_TOOL_TURNS})."
+                            );
+                        }
+                    }
+                    PolicyVerdict::Deny { reason } => {
+                        let record = ToolCallRecord {
+                            id: next_tool_record_id(),
+                            tool: tool_name.clone(),
+                            arguments_preview: args_preview,
+                            risk_level,
+                            decision: ApprovalOutcome::Blocked,
+                            ok: false,
+                            output: reason.clone(),
+                        };
+                        log_audit_async(&store, &bot_id, &record, "blocked").await;
+                        collected_tools.push(record);
+
+                        conversation_messages.push(ProviderMessage {
+                            role: ChatRole::Assistant,
+                            content: turn_output,
+                        });
+                        conversation_messages.push(ProviderMessage {
+                            role: ChatRole::User,
+                            content: format!("[Tool Blocked: {tool_name}] {reason}"),
+                        });
+
+                        if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
+                            final_text = format!(
+                                "Reached the headless per-run tool limit ({MAX_HEADLESS_TOOL_TURNS}) after blocked tool requests."
+                            );
+                        }
+                    }
+                    PolicyVerdict::RequireApproval { .. } => {
+                        // Safety first: NEVER execute gated actions headlessly.
+                        let queued = QueuedApproval::new(
+                            bot_id.clone(),
+                            routine_id.clone(),
+                            routine_name.clone(),
+                            parsed.call.clone(),
+                        );
+                        let saved_queued =
+                            with_store(Arc::clone(&store), move |s| s.enqueue_approval(queued))
+                                .await?;
+
+                        let record = ToolCallRecord {
+                            id: next_tool_record_id(),
+                            tool: tool_name.clone(),
+                            arguments_preview: args_preview,
+                            risk_level,
+                            decision: ApprovalOutcome::Queued,
+                            ok: true,
+                            output: format!(
+                                "Queued for desktop approval (request_id: {}). Action was not executed headlessly.",
+                                saved_queued.request_id
+                            ),
+                        };
+                        log_audit_async(&store, &bot_id, &record, "queued_for_approval").await;
+                        collected_tools.push(record);
+                        queued_approvals.push(saved_queued);
+
+                        status_label = "awaiting_approval".to_string();
+                        final_text = if parsed.preamble.is_empty() {
+                            format!(
+                                "Paused headless run: `{tool_name}` requires your explicit approval in WiskBot Desktop."
+                            )
+                        } else {
+                            format!(
+                                "{}\n\n_Paused headless run: `{tool_name}` is queued for your approval._",
+                                parsed.preamble
+                            )
+                        };
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let ran_at = now_rfc3339();
+    let bot_id_finish = bot_id.clone();
+    let routine_id_finish = routine_id.clone();
+    let ran_at_finish = ran_at.clone();
+    let provider_finish = req_cfg.provider;
+    let model_finish = req_cfg.model_id;
+    let tools_finish = collected_tools.clone();
+
+    let assistant_message = with_store(Arc::clone(&store), move |s| {
+        let saved_msg = if !final_text.trim().is_empty() || !tools_finish.is_empty() {
+            let msg = ChatMessage::with_tools(
+                ChatRole::Assistant,
+                final_text,
+                Some(provider_finish),
+                Some(model_finish),
+                tools_finish,
+            );
+            s.append_message(&bot_id_finish, &msg)?;
+            Some(msg)
+        } else {
+            None
+        };
+
+        if let Err(err) = s.mark_routine_run(
+            &bot_id_finish,
+            routine_id_finish.as_deref(),
+            &ran_at_finish,
+        ) {
+            warn!(bot_id = %bot_id_finish, error = %err, "Failed to update routine last_run_at");
+        }
+        Ok(saved_msg)
+    })
+    .await?;
+
+    Ok(TriggerRunResponse {
+        bot_id,
+        routine_id,
+        ran_at,
+        assistant_message,
+        queued_approvals,
+        tool_calls: collected_tools,
+        status: status_label,
+    })
+}
+
+/// Atomically claims and resolves a queued headless approval.
+/// Uses `claim_pending_approval` (`Pending -> Approved`) BEFORE execution to prevent TOCTOU
+/// double-execution and enforces `bot_id` ownership to prevent cross-bot confusion.
+pub async fn resolve_and_execute_queued_approval(
+    store: Arc<Mutex<BotStore>>,
+    data_dir: &Path,
+    request_id: &str,
+    expected_bot_id: &str,
+    decision: ApprovalDecision,
+    cancel: CancellationToken,
+) -> Result<ResolveQueuedApprovalResponse, CoreError> {
+    validate_request_id(request_id)?;
+    validate_bot_id(expected_bot_id)?;
+
+    let req_id_claim = request_id.to_string();
+    let bot_id_claim = expected_bot_id.to_string();
+    let claimed = with_store(Arc::clone(&store), move |s| {
+        s.claim_pending_approval(&req_id_claim, &bot_id_claim)
+    })
+    .await?;
+
+    let bot_id = claimed.bot_id.clone();
+    // Always derive tool metadata directly from the validated `tool_call` (never trust raw disk strings).
+    let tool_name = claimed.tool_call.name().to_string();
+    let args_preview = claimed.tool_call.arguments_preview();
+    let risk_level = claimed.tool_call.risk_level();
+
+    if decision == ApprovalDecision::Deny {
+        let output = "User denied this queued headless action.".to_string();
+        let record = ToolCallRecord {
+            id: next_tool_record_id(),
+            tool: tool_name.clone(),
+            arguments_preview: args_preview,
+            risk_level,
+            decision: ApprovalOutcome::Denied,
+            ok: false,
+            output: output.clone(),
+        };
+        log_audit_async(&store, &bot_id, &record, "denied").await;
+
+        let req_id_upd = request_id.to_string();
+        let out_clone = output.clone();
+        let bot_upd = bot_id.clone();
+        let updated = with_store(Arc::clone(&store), move |s| {
+            let msg = ChatMessage::with_tools(
+                ChatRole::Assistant,
+                format!("Denied queued 24/7 action `{tool_name}`."),
+                None,
+                None,
+                vec![record],
+            );
+            if let Err(err) = s.append_message(&bot_upd, &msg) {
+                warn!(bot_id = %bot_upd, error = %err, "Failed to append denied queued action to history");
+            }
+            s.update_queued_approval(
+                &req_id_upd,
+                QueuedApprovalStatus::Denied,
+                Some(out_clone),
+            )
+        })
+        .await?;
+
+        return Ok(ResolveQueuedApprovalResponse {
+            approval: updated,
+            executed: false,
+            output,
+        });
+    }
+
+    // Re-check fresh permissions from disk before executing an approved queued action.
+    let bot_perm_id = bot_id.clone();
+    let fresh_perms = with_store(Arc::clone(&store), move |s| {
+        s.get_bot(&bot_perm_id)?
+            .config
+            .map(|c| c.permissions)
+            .ok_or_else(|| CoreError::Validation("Bot config.json is invalid".to_string()))
+    })
+    .await?;
+
+    if let PolicyVerdict::Deny { reason } =
+        evaluate_tool_policy(&claimed.tool_call, &fresh_perms, false)
+    {
+        let record = ToolCallRecord {
+            id: next_tool_record_id(),
+            tool: tool_name,
+            arguments_preview: args_preview,
+            risk_level,
+            decision: ApprovalOutcome::Blocked,
+            ok: false,
+            output: reason.clone(),
+        };
+        log_audit_async(&store, &bot_id, &record, "blocked").await;
+
+        let req_id_upd = request_id.to_string();
+        let reason_clone = reason.clone();
+        let updated = with_store(Arc::clone(&store), move |s| {
+            s.update_queued_approval(
+                &req_id_upd,
+                QueuedApprovalStatus::Failed,
+                Some(reason_clone),
+            )
+        })
+        .await?;
+
+        return Ok(ResolveQueuedApprovalResponse {
+            approval: updated,
+            executed: false,
+            output: reason,
+        });
+    }
+
+    let allowed_root = fresh_perms
+        .allowed_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let exec_res = match &claimed.tool_call {
+        wiskbot_core::ToolCall::RunCommand { command } => {
+            execute_command_tool(command, allowed_root.as_deref(), Some(data_dir), cancel).await
+        }
+        _ => {
+            let call_clone = claimed.tool_call.clone();
+            let bot_exec = bot_id.clone();
+            let data_dir_exec = data_dir.to_path_buf();
+            let cancel_exec = cancel.clone();
+            with_store(Arc::clone(&store), move |s| {
+                execute_sync_tool(
+                    &call_clone,
+                    allowed_root.as_deref(),
+                    Some(data_dir_exec.as_path()),
+                    &bot_exec,
+                    s,
+                    &cancel_exec,
+                )
+            })
+            .await
+        }
+    };
+
+    let (ok, output_text) = match exec_res {
+        Ok(out) => (true, out),
+        Err(err) => (false, err.to_string()),
+    };
+
+    let record = ToolCallRecord {
+        id: next_tool_record_id(),
+        tool: tool_name.clone(),
+        arguments_preview: args_preview,
+        risk_level,
+        decision: ApprovalOutcome::ApprovedOnce,
+        ok,
+        output: truncate_output(&output_text),
+    };
+    log_audit_async(&store, &bot_id, &record, if ok { "success" } else { "error" }).await;
+
+    let next_status = if ok {
+        QueuedApprovalStatus::Executed
+    } else {
+        QueuedApprovalStatus::Failed
+    };
+    let req_id_upd = request_id.to_string();
+    let bot_upd = bot_id.clone();
+    let out_for_store = truncate_output(&output_text);
+    let summary = if ok {
+        format!("Executed approved 24/7 action `{tool_name}`.")
+    } else {
+        format!("Approved 24/7 action `{tool_name}` failed: {output_text}")
+    };
+
+    let updated = with_store(Arc::clone(&store), move |s| {
+        let msg = ChatMessage::with_tools(ChatRole::Assistant, summary, None, None, vec![record]);
+        if let Err(err) = s.append_message(&bot_upd, &msg) {
+            warn!(bot_id = %bot_upd, error = %err, "Failed to append executed queued action to history");
+        }
+        s.update_queued_approval(&req_id_upd, next_status, Some(out_for_store))
+    })
+    .await?;
+
+    Ok(ResolveQueuedApprovalResponse {
+        approval: updated,
+        executed: ok,
+        output: output_text,
+    })
+}

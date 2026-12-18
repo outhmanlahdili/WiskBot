@@ -37,6 +37,9 @@ function decisionBadge(record: ToolCallRecord): { label: string; className: stri
   if (record.decision === "blocked") {
     return { label: "Blocked", className: "badge--warn" };
   }
+  if (record.decision === "queued") {
+    return { label: "Queued", className: "badge--warn" };
+  }
   if (!record.ok) {
     return { label: "Error", className: "badge--error" };
   }
@@ -60,7 +63,10 @@ export function ToolCallBlock({ record }: ToolCallBlockProps) {
   const badge = decisionBadge(record);
   const snippet = singleLineSnippet(record.arguments_preview);
   const shouldAutoExpand =
-    !record.ok || record.decision === "denied" || record.decision === "blocked";
+    !record.ok ||
+    record.decision === "denied" ||
+    record.decision === "blocked" ||
+    record.decision === "queued";
 
   return (
     <details className="tool-block" open={shouldAutoExpand}>

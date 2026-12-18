@@ -122,7 +122,8 @@ export type ApprovalOutcome =
   | "approved_once"
   | "allowed_session"
   | "denied"
-  | "blocked";
+  | "blocked"
+  | "queued";
 
 export interface ToolCallRecord {
   id: string;
@@ -244,4 +245,79 @@ export interface AuditEntry {
   decision: ApprovalOutcome;
   status: string;
   output_preview: string;
+}
+
+export type QueuedApprovalStatus =
+  | "pending"
+  | "approved"
+  | "denied"
+  | "executed"
+  | "failed";
+
+export interface QueuedApproval {
+  request_id: string;
+  bot_id: string;
+  routine_id?: string | null;
+  routine_name?: string | null;
+  tool: string;
+  arguments_preview: string;
+  risk_level: ToolRiskLevel;
+  status: QueuedApprovalStatus;
+  created_at: string;
+  resolved_at?: string | null;
+  execution_output?: string | null;
+}
+
+export interface DaemonRoutineStatus {
+  id: string;
+  name: string;
+  cron: string;
+  description: string;
+  enabled: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+}
+
+export interface DaemonBotStatus {
+  id: string;
+  name: string;
+  execution_target: ExecutionTarget;
+  schedule_enabled: boolean;
+  catch_up_missed: boolean;
+  last_run_at: string | null;
+  routines: DaemonRoutineStatus[];
+  pending_approvals: number;
+}
+
+export interface DaemonStatusResponse {
+  online: boolean;
+  uptime_secs: number;
+  port: number;
+  data_dir: string;
+  active_bots: DaemonBotStatus[];
+  total_pending_approvals: number;
+  last_tick_at: string | null;
+}
+
+export interface TriggerRunResponse {
+  bot_id: string;
+  routine_id: string | null;
+  ran_at: string;
+  assistant_message: ChatMessage | null;
+  queued_approvals: QueuedApproval[];
+  tool_calls: ToolCallRecord[];
+  status: string;
+}
+
+export interface ResolveQueuedApprovalResponse {
+  approval: QueuedApproval;
+  executed: boolean;
+  output: string;
+}
+
+export interface ScheduleValidationResult {
+  valid: boolean;
+  description: string;
+  next_run_at: string | null;
+  error: string | null;
 }

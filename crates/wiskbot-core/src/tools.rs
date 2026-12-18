@@ -56,6 +56,7 @@ pub enum ApprovalOutcome {
     AllowedSession,
     Denied,
     Blocked,
+    Queued,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,12 +126,18 @@ pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 }
 
 /// Checks whether a relative path targets a sensitive credential/dotfile (`.env`, `*.pem`, `*.key`, SSH keys).
+/// Strips trailing dots/whitespace so Windows NTFS filename normalization cannot bypass the check.
 pub fn is_sensitive_filename(path_str: &str) -> bool {
     let normalized = path_str.replace('\\', "/");
     let Some(file_name) = normalized
         .split('/')
         .rfind(|seg| !seg.trim().is_empty())
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| {
+            s.trim()
+                .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+                .to_ascii_lowercase()
+        })
+        .filter(|s| !s.is_empty())
     else {
         return false;
     };
@@ -455,30 +462,34 @@ pub fn verify_workspace_root_with_data_dir(
             "Allowed workspace folder path cannot be empty".to_string(),
         ));
     }
-    let root = PathBuf::from(trimmed);
-    reject_symlink_or_reparse(&root)?;
+    verify_workspace_root_path(Path::new(trimmed), data_dir)
+}
 
-    // Check every existing ancestor component of `root` for symlinks/junctions.
-    let mut walk = PathBuf::new();
-    for comp in root.components() {
-        walk.push(comp);
-        if matches!(comp, Component::Normal(_)) {
-            reject_symlink_or_reparse(&walk)?;
-        }
+/// Validates a workspace root `Path` directly (lossless for non-UTF-8 Unix paths).
+pub fn verify_workspace_root_path(
+    root: &Path,
+    data_dir: Option<&Path>,
+) -> Result<PathBuf, CoreError> {
+    if root.as_os_str().is_empty() {
+        return Err(CoreError::Validation(
+            "Allowed workspace folder path cannot be empty".to_string(),
+        ));
     }
+    reject_symlink_or_reparse(root)?;
 
-    let meta = fs::symlink_metadata(&root).map_err(|source| CoreError::Io {
-        path: trimmed.to_string(),
+    let meta = fs::symlink_metadata(root).map_err(|source| CoreError::Io {
+        path: root.to_string_lossy().to_string(),
         source,
     })?;
     if !meta.file_type().is_dir() {
         return Err(CoreError::Validation(format!(
-            "Allowed workspace path '{trimmed}' is not a directory"
+            "Allowed workspace path '{}' is not a directory",
+            root.to_string_lossy()
         )));
     }
 
-    let canonical = fs::canonicalize(&root).map_err(|source| CoreError::Io {
-        path: trimmed.to_string(),
+    let canonical = fs::canonicalize(root).map_err(|source| CoreError::Io {
+        path: root.to_string_lossy().to_string(),
         source,
     })?;
 
@@ -504,14 +515,14 @@ pub fn verify_workspace_root_with_data_dir(
 }
 
 /// Resolves a relative path strictly inside `allowed_root`, blocking `..`, absolute escapes,
-/// `.git` writes, Windows reserved device names, symlinks (including dangling ones), and NTFS junctions.
+/// `.git` writes, Windows reserved device names, trailing dot/space segments, symlinks, and NTFS junctions.
 pub fn resolve_scoped_path(
     allowed_root: &Path,
     requested: &str,
     must_exist: bool,
     for_write: bool,
 ) -> Result<PathBuf, CoreError> {
-    let canonical_root = verify_workspace_root(&allowed_root.to_string_lossy())?;
+    let canonical_root = verify_workspace_root_path(allowed_root, None)?;
     let trimmed = requested.trim();
     if trimmed.is_empty() || trimmed == "." {
         if for_write {
@@ -543,6 +554,11 @@ pub fn resolve_scoped_path(
                     )));
                 }
                 let seg = part.to_string_lossy();
+                if seg.ends_with('.') || seg.ends_with(' ') {
+                    return Err(CoreError::Validation(format!(
+                        "Path segment '{seg}' cannot end with '.' or space"
+                    )));
+                }
                 let stem = seg.split('.').next().unwrap_or("").to_ascii_lowercase();
                 if WINDOWS_RESERVED_STEMS.contains(&stem.as_str()) {
                     return Err(CoreError::Validation(format!(
@@ -647,8 +663,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root =
-                verify_workspace_root_with_data_dir(&root.to_string_lossy(), data_dir)?;
+            let verified_root = verify_workspace_root_path(root, data_dir)?;
             let target = resolve_scoped_path(&verified_root, path, true, false)?;
             let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
                 path: path.clone(),
@@ -683,8 +698,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root =
-                verify_workspace_root_with_data_dir(&root.to_string_lossy(), data_dir)?;
+            let verified_root = verify_workspace_root_path(root, data_dir)?;
             let target = resolve_scoped_path(&verified_root, path, true, false)?;
             let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
                 path: target.to_string_lossy().to_string(),
@@ -737,8 +751,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root =
-                verify_workspace_root_with_data_dir(&root.to_string_lossy(), data_dir)?;
+            let verified_root = verify_workspace_root_path(root, data_dir)?;
             let target = resolve_scoped_path(&verified_root, path, false, true)?;
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|source| CoreError::Io {
@@ -840,7 +853,7 @@ pub async fn execute_command_tool(
     let root = allowed_root.ok_or_else(|| {
         CoreError::Validation("No Allowed Workspace Folder configured".to_string())
     })?;
-    let canonical_root = verify_workspace_root_with_data_dir(&root.to_string_lossy(), data_dir)?;
+    let canonical_root = verify_workspace_root_path(root, data_dir)?;
     let cwd = strip_verbatim_prefix(&canonical_root);
 
     run_scoped_command(&cwd, command, cancel).await
@@ -879,6 +892,10 @@ async fn run_scoped_command(
     } else {
         let mut c = Command::new("sh");
         c.args(["-c", command_str]);
+        #[cfg(unix)]
+        {
+            c.process_group(0);
+        }
         c
     };
 
@@ -1019,9 +1036,11 @@ async fn kill_process_tree(pid: Option<u32>) {
 
     #[cfg(not(windows))]
     {
+        // Signal the entire process group created via `process_group(0)` so grandchild processes exit too.
+        let pgid_arg = format!("-{pid}");
         let mut kill_cmd = Command::new("kill");
         kill_cmd
-            .args(["-KILL", &pid.to_string()])
+            .args(["-KILL", &pgid_arg])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1052,6 +1071,9 @@ mod tests {
             "con",
             "sub/nul.txt",
             "COM1.log",
+            "foo.txt.",
+            "sub./bar.txt",
+            "sub /bar.txt",
         ] {
             assert!(
                 resolve_scoped_path(root, bad, false, false).is_err(),
@@ -1059,11 +1081,18 @@ mod tests {
             );
         }
 
+        assert!(is_sensitive_filename("server.key."));
+        assert!(is_sensitive_filename(".npmrc."));
+        assert!(is_sensitive_filename(".env "));
+        assert!(!is_sensitive_filename("README.md"));
+
         assert!(resolve_scoped_path(root, ".git/config", false, true).is_err());
 
-        // Drive root and WiskBot data_dir overlaps are rejected.
+        // Drive/filesystem roots and WiskBot data_dir overlaps are rejected.
         let data_dir = tempdir().expect("data_dir");
         assert!(verify_workspace_root_with_data_dir("C:\\", None).is_err());
+        #[cfg(unix)]
+        assert!(verify_workspace_root_with_data_dir("/", None).is_err());
         assert!(verify_workspace_root_with_data_dir(
             &data_dir.path().to_string_lossy(),
             Some(data_dir.path())

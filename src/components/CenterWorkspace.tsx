@@ -20,6 +20,7 @@ import type {
   ContextBudget,
   InspectorTab,
   ProviderHealth,
+  QueuedApproval,
   ToolApprovalRequest,
   ToolCallRecord,
 } from "../types/bot";
@@ -83,6 +84,8 @@ interface CenterWorkspaceProps {
   streamingTools: ToolCallRecord[];
   pendingApproval: ToolApprovalRequest | null;
   submittingApprovalId: string | null;
+  queuedApprovals: QueuedApproval[];
+  resolvingQueuedIds: Record<string, boolean>;
   contextBudget: ContextBudget | null;
   providerHealth: ProviderHealth | null;
   checkingHealth: boolean;
@@ -104,6 +107,11 @@ interface CenterWorkspaceProps {
     botId: string,
     decision: ApprovalDecision,
   ) => Promise<void>;
+  onResolveQueuedApproval: (
+    requestId: string,
+    botId: string,
+    decision: ApprovalDecision,
+  ) => Promise<void>;
 }
 
 export function CenterWorkspace({
@@ -113,6 +121,8 @@ export function CenterWorkspace({
   streamingTools,
   pendingApproval,
   submittingApprovalId,
+  queuedApprovals,
+  resolvingQueuedIds,
   contextBudget,
   providerHealth,
   checkingHealth,
@@ -130,6 +140,7 @@ export function CenterWorkspace({
   onSwitchModel,
   onRefreshProviderHealth,
   onResolveApproval,
+  onResolveQueuedApproval,
 }: CenterWorkspaceProps) {
   const [draftByBot, setDraftByBot] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
@@ -170,7 +181,14 @@ export function CenterWorkspace({
     const el = threadRef.current;
     if (!el || !stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [bot?.id, messages.length, streamingText, streamingTools.length, pendingApproval?.request_id]);
+  }, [
+    bot?.id,
+    messages.length,
+    streamingText,
+    streamingTools.length,
+    pendingApproval?.request_id,
+    queuedApprovals.length,
+  ]);
 
   // Auto-resize composer textarea gently up to 160px.
   useEffect(() => {
@@ -480,6 +498,40 @@ export function CenterWorkspace({
           </div>
         )}
 
+        {isEmptyThread && queuedApprovals.length > 0 && (
+          <section
+            className="queued-approvals-stack queued-approvals-stack--top"
+            role="region"
+            aria-label="Queued 24/7 daemon approvals"
+          >
+            {queuedApprovals.map((item) => {
+              const queuedTime = formatMessageTime(item.created_at);
+              const sourceParts = [
+                "Queued by 24/7 Daemon",
+                item.routine_name || null,
+                queuedTime || null,
+              ].filter(Boolean);
+              return (
+                <ApprovalCard
+                  key={item.request_id}
+                  request={{
+                    request_id: item.request_id,
+                    stream_id: "daemon",
+                    bot_id: item.bot_id,
+                    tool: item.tool,
+                    arguments_preview: item.arguments_preview,
+                    risk_level: item.risk_level,
+                    allow_session_option: false,
+                  }}
+                  sourceLabel={sourceParts.join(" · ")}
+                  submitting={Boolean(resolvingQueuedIds[item.request_id])}
+                  onDecide={onResolveQueuedApproval}
+                />
+              );
+            })}
+          </section>
+        )}
+
         {isEmptyThread ? (
           <section className="stage-center" aria-label="Bot workspace overview">
             <BotAvatar avatarId={avatarId} name={displayName} size="xl" decorative />
@@ -645,6 +697,40 @@ export function CenterWorkspace({
               </article>
             )}
           </div>
+        )}
+
+        {!isEmptyThread && queuedApprovals.length > 0 && (
+          <section
+            className="queued-approvals-stack"
+            role="region"
+            aria-label="Queued 24/7 daemon approvals"
+          >
+            {queuedApprovals.map((item) => {
+              const queuedTime = formatMessageTime(item.created_at);
+              const sourceParts = [
+                "Queued by 24/7 Daemon",
+                item.routine_name || null,
+                queuedTime || null,
+              ].filter(Boolean);
+              return (
+                <ApprovalCard
+                  key={item.request_id}
+                  request={{
+                    request_id: item.request_id,
+                    stream_id: "daemon",
+                    bot_id: item.bot_id,
+                    tool: item.tool,
+                    arguments_preview: item.arguments_preview,
+                    risk_level: item.risk_level,
+                    allow_session_option: false,
+                  }}
+                  sourceLabel={sourceParts.join(" · ")}
+                  submitting={Boolean(resolvingQueuedIds[item.request_id])}
+                  onDecide={onResolveQueuedApproval}
+                />
+              );
+            })}
+          </section>
         )}
       </div>
 

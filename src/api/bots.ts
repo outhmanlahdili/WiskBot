@@ -7,11 +7,16 @@ import type {
   ChatMessage,
   ContextBudget,
   CreateBotRequest,
+  DaemonStatusResponse,
   DirectoryCheckResult,
   ErrorPayload,
   ProviderHealth,
   ProviderSettingsSummary,
+  QueuedApproval,
+  ResolveQueuedApprovalResponse,
+  ScheduleValidationResult,
   SendMessageAck,
+  TriggerRunResponse,
   UpdateBotConfigRequest,
   WorkspaceInfo,
 } from "../types/bot";
@@ -155,4 +160,50 @@ export async function verifyDirectoryPath(path: string): Promise<DirectoryCheckR
 
 export async function loadAuditLog(botId: string): Promise<AuditEntry[]> {
   return invoke<AuditEntry[]>("load_audit_log", { botId });
+}
+
+export async function getDaemonStatus(): Promise<DaemonStatusResponse> {
+  return invoke<DaemonStatusResponse>("get_daemon_status");
+}
+
+export async function startDaemon(): Promise<DaemonStatusResponse> {
+  return invoke<DaemonStatusResponse>("start_daemon");
+}
+
+export async function stopDaemon(): Promise<DaemonStatusResponse> {
+  return invoke<DaemonStatusResponse>("stop_daemon");
+}
+
+export async function triggerBotRoutine(
+  botId: string,
+  routineId?: string | null,
+  prompt?: string | null,
+): Promise<TriggerRunResponse> {
+  return invoke<TriggerRunResponse>("trigger_bot_routine", {
+    botId,
+    routineId: routineId ?? null,
+    prompt: prompt ?? null,
+  });
+}
+
+export async function listQueuedApprovals(botId?: string | null): Promise<QueuedApproval[]> {
+  return invoke<QueuedApproval[]>("list_queued_approvals", { botId: botId ?? null });
+}
+
+export async function resolveQueuedApproval(
+  requestId: string,
+  botId: string,
+  decision: ApprovalDecision,
+): Promise<ResolveQueuedApprovalResponse> {
+  return invoke<ResolveQueuedApprovalResponse>("resolve_queued_approval", {
+    requestId,
+    botId,
+    decision,
+  });
+}
+
+export async function validateScheduleExpression(
+  expr: string,
+): Promise<ScheduleValidationResult> {
+  return invoke<ScheduleValidationResult>("validate_schedule_expression", { expr });
 }

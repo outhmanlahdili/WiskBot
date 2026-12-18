@@ -1,8 +1,10 @@
 mod commands;
+mod daemon_client;
 mod secrets;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::process::Child;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +37,10 @@ pub struct AppState {
     pub pending_approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
     /// Bots for which the user granted "Allow reads for this session".
     pub session_allowed_reads: Arc<Mutex<HashSet<String>>>,
+    /// Optional locally-spawned `wiskbot-daemon` child process handle.
+    pub daemon_child: Arc<Mutex<Option<Child>>>,
+    /// Serializes `start_daemon` / `stop_daemon` transitions.
+    pub daemon_lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -58,6 +64,8 @@ pub fn run() {
                 active_streams: Arc::new(Mutex::new(HashMap::new())),
                 pending_approvals: Arc::new(Mutex::new(HashMap::new())),
                 session_allowed_reads: Arc::new(Mutex::new(HashSet::new())),
+                daemon_child: Arc::new(Mutex::new(None)),
+                daemon_lifecycle_lock: Arc::new(tokio::sync::Mutex::new(())),
             });
             Ok(())
         })
@@ -83,6 +91,13 @@ pub fn run() {
             commands::resolve_tool_approval,
             commands::load_audit_log,
             commands::verify_directory_path,
+            commands::get_daemon_status,
+            commands::start_daemon,
+            commands::stop_daemon,
+            commands::trigger_bot_routine,
+            commands::list_queued_approvals,
+            commands::resolve_queued_approval,
+            commands::validate_schedule_expression,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WiskBot desktop application");
