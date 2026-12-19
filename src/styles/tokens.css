@@ -1,8 +1,8 @@
 :root {
   color-scheme: light;
 
-  --font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+  --font-display: "Figtree Variable", "Figtree", sans-serif;
+  --font-sans: "Inter Variable", "Inter", sans-serif;
 
   /* WiskBot Brand Tokens — Light (Default) */
   --brand-forest: #063d00;
