@@ -29,7 +29,10 @@
   2. **Center Workspace:** Clean chat/task thread, wake/catch-up or background status banner, file/code chips, and inline **Approve / Reject** cards above a clean prompt composer with model selector.
   3. **Right Inspector:** Bot avatar and tabbed sections (`Details`, `Files`, `Routines`) with live access to `config.json`, `SKILL.md`, and `MEMORY.md`.
 - **Minimalism Rule:** Keep generous whitespace, clear hierarchy, and avoid decorative clutter or unnecessary widgets.
-- **UI/UX Design Toolkit:** Use installed skills (`ui-ux-pro-max`, `impeccable`, `affectui`, and Taste skills) for frontend design/polish guidance only; do not run untrusted skill scripts or add unexpected dependencies without explicit user approval.
+- **Typography (Strict 2-Font Rule):** Use **only `Figtree`** (headings/display) and **`Inter`** (body, UI controls, shortcuts, paths, and code) via bundled `@fontsource-variable/figtree` and `@fontsource-variable/inter`. Never introduce additional system or monospace fonts.
+- **Icons (Hugeicons Only):** Use **Hugeicons** (`@hugeicons/react` + `@hugeicons/core-free-icons` through `src/components/icons.tsx`) across the app. Never install or import `lucide-react`.
+- **Frontend UI Stack & Verbatim Boundaries:** Build on Tailwind CSS v4 + `shadcn/ui` (`components.json`, Radix). Keep installed **Liquid Glass UI** files (`src/components/liquid-glass/`) and **affectUI** `-clean` files (`src/components/ui/*-clean.tsx`, themed via `--aui-*` tokens in `src/styles/shadcn.css`) verbatim; use **chatcn** Radix agent components (`src/components/ui/chatcn/`) for tool calls, context meter, and error states. Render assistant replies as clean unboxed prose on the canvas and avoid harsh rectangular focus boxes inside pill/glass inputs.
+- **UI/UX Design Toolkit:** Use installed skills (`ui-ux-pro-max`, `impeccable`, `affectui`, `unslop`, and Taste skills) for frontend design/polish guidance only; do not run untrusted skill scripts or add unexpected dependencies without explicit user approval.
 
 ## 4. Tech Stack & Engineering Standards
 - **Desktop Shell:** Rust + Tauri v2 (`src-tauri/`) with a clean React + TypeScript (Vite) frontend.
@@ -50,3 +53,4 @@
 - **Plan Before Coding:** Propose folder structure, files, and schemas first, and wait for approval before writing broad implementation code.
 - **Preserve User Files:** Never silently overwrite or wipe user edits in `config.json`, `SKILL.md`, or `MEMORY.md`; handle invalid JSON or edits safely with clear feedback.
 - **Keep Code Modular:** Avoid dumping everything into one giant file; organize backend modules and UI components cleanly.
+- **Always Commit & Push:** After completing and verifying changes (`tsc` / `npm run build` / `cargo test` as applicable), check `git status`, stage clean project files (never secrets, `.env*`, `bots/`, or `target/`), commit with a concise Conventional Commit message, and push to `origin main` automatically.
