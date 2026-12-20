@@ -39,24 +39,24 @@ export function IconRail({
   return (
     <nav className="icon-rail" aria-label="Workspace navigation">
       <div className="icon-rail__top">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              className="icon-rail__brand"
-              onClick={onToggleSidebar}
-              aria-label={sidebarOpen ? "Hide bot sidebar" : "Show bot sidebar"}
-              aria-pressed={sidebarOpen}
-            >
-              <BotAvatar avatarId="wisk" name="WiskBot" size="sm" decorative />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="right">
-            {sidebarOpen ? "WiskBot — hide sidebar" : "WiskBot — show sidebar"}
-          </TooltipContent>
-        </Tooltip>
-
-        <Separator className="my-1 w-5" />
+        <div className="icon-rail__brand-slot">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className="icon-rail__brand"
+                onClick={onToggleSidebar}
+                aria-label={sidebarOpen ? "Hide bot sidebar" : "Show bot sidebar"}
+                aria-pressed={sidebarOpen}
+              >
+                <BotAvatar avatarId="wisk" name="WiskBot" size="sm" decorative />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              {sidebarOpen ? "WiskBot — hide sidebar" : "WiskBot — show sidebar"}
+            </TooltipContent>
+          </Tooltip>
+        </div>
 
         <div className="icon-rail__group">
           <Tooltip>
@@ -109,10 +109,12 @@ export function IconRail({
                 aria-label="24/7 Daemon settings"
               >
                 <Server size={18} strokeWidth={1.5} aria-hidden="true" />
-                <span
-                  className={`rail-btn__dot ${daemonOnline ? "rail-btn__dot--online" : ""}`}
-                  aria-hidden="true"
-                />
+                {daemonOnline && (
+                  <span
+                    className="rail-btn__dot rail-btn__dot--online"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">

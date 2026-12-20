@@ -9,9 +9,11 @@ import {
   Power,
   Search,
   Server,
+  X,
 } from "@/components/icons";
 import type { BotSummary, DaemonStatusResponse } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
+import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -143,22 +145,34 @@ export function Sidebar({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
           />
-          {!searchQuery && <Kbd keys={["mod", "K"]} size="sm" />}
+          {searchQuery ? (
+            <button
+              type="button"
+              className="sidebar__search-clear"
+              onClick={() => {
+                onSearchChange("");
+                searchInputRef.current?.focus();
+              }}
+              aria-label="Clear search"
+            >
+              <X size={13} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          ) : (
+            <Kbd keys={["mod", "K"]} size="sm" />
+          )}
         </div>
 
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger asChild>
               <DropdownMenuTrigger asChild>
-                <Button
+                <button
                   type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="rounded-lg text-muted-foreground hover:text-foreground"
+                  className="sidebar__add-trigger"
                   aria-label="Create or quick actions"
                 >
                   <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
-                </Button>
+                </button>
               </DropdownMenuTrigger>
             </TooltipTrigger>
             <TooltipContent>Create or jump</TooltipContent>
@@ -189,6 +203,7 @@ export function Sidebar({
           kind="tabs"
           variant="underline"
           size="sm"
+          fullWidth
           value={filter}
           onChange={setFilter}
           options={[
@@ -203,126 +218,130 @@ export function Sidebar({
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-      <nav className="sidebar__nav overflow-visible" aria-label="Bot list">
-        <div className="sidebar__list">
-          {visibleBots.length === 0 ? (
-            <div className="sidebar__empty sidebar__empty--quiet">
-              {bots.length === 0
-                ? "No bots yet — click + to create one"
-                : filter === "remote"
-                  ? "No bots in 24/7 Daemon mode"
-                  : "No bots match your search"}
-            </div>
-          ) : (
-            visibleBots.map((bot) => {
-              const isSelected = bot.id === selectedBotId;
-              const isBotStreaming = streamingBotIds.includes(bot.id);
-              const needsApproval = pendingApprovalBotIds.includes(bot.id);
-              const errorMessage =
-                bot.status.kind === "invalid_config" ? bot.status.message : null;
-              const previewText = renderBotPreview(bot, isBotStreaming, needsApproval);
+        <nav className="sidebar__nav" aria-label="Bot list">
+          <div className="sidebar__list">
+            {visibleBots.length === 0 ? (
+              <div className="sidebar__empty sidebar__empty--quiet">
+                {bots.length === 0
+                  ? "No bots yet — click + to create one"
+                  : filter === "remote"
+                    ? "No bots in 24/7 Daemon mode"
+                    : "No bots match your search"}
+              </div>
+            ) : (
+              visibleBots.map((bot) => {
+                const isSelected = bot.id === selectedBotId;
+                const isBotStreaming = streamingBotIds.includes(bot.id);
+                const needsApproval = pendingApprovalBotIds.includes(bot.id);
+                const errorMessage =
+                  bot.status.kind === "invalid_config" ? bot.status.message : null;
+                const previewText = renderBotPreview(bot, isBotStreaming, needsApproval);
 
-              return (
-                <button
-                  key={bot.id}
-                  type="button"
-                  className={`bot-row ${isSelected ? "bot-row--active" : ""}`}
-                  onClick={() => onSelectBot(bot.id)}
-                  onKeyDown={(e) => handleListKeyDown(e, bot.id)}
-                  aria-current={isSelected ? "page" : undefined}
-                >
-                  <span className="bot-row__avatar-wrap">
-                    <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="md" decorative />
-                    {errorMessage ? (
-                      <span
-                        className="bot-row__corner-dot bot-row__corner-dot--error"
-                        aria-label="Config error"
-                      />
-                    ) : needsApproval ? (
-                      <span
-                        className="bot-row__corner-dot bot-row__corner-dot--approval"
-                        aria-label="Waiting for approval"
-                      />
-                    ) : isBotStreaming ? (
-                      <span
-                        className="bot-row__corner-dot bot-row__corner-dot--streaming"
-                        aria-label="Generating response"
-                      />
-                    ) : null}
-                  </span>
-
-                  <div className="bot-row__body">
-                    <div className="bot-row__top">
-                      <span className="bot-row__name">{bot.name}</span>
+                return (
+                  <button
+                    key={bot.id}
+                    type="button"
+                    className={`bot-row ${isSelected ? "bot-row--active" : ""}`}
+                    onClick={() => onSelectBot(bot.id)}
+                    onKeyDown={(e) => handleListKeyDown(e, bot.id)}
+                    aria-current={isSelected ? "page" : undefined}
+                  >
+                    <span className="bot-row__avatar-wrap">
+                      <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="md" decorative />
                       {errorMessage ? (
-                        <AlertTriangle
-                          size={14}
-                          strokeWidth={1.5}
-                          className="bot-item__mode-icon bot-item__mode-icon--error"
-                          aria-label={errorMessage}
+                        <span
+                          className="bot-row__corner-dot bot-row__corner-dot--error"
+                          aria-label="Config error"
                         />
-                      ) : bot.execution_target === "remote" ? (
-                        <Server
-                          size={14}
-                          strokeWidth={1.5}
-                          className="bot-item__mode-icon bot-item__mode-icon--remote"
-                          aria-label="24/7 Daemon"
+                      ) : needsApproval ? (
+                        <span
+                          className="bot-row__corner-dot bot-row__corner-dot--approval"
+                          aria-label="Waiting for approval"
                         />
-                      ) : (
-                        <Laptop
-                          size={14}
-                          strokeWidth={1.5}
-                          className="bot-item__mode-icon"
-                          aria-label="Local"
+                      ) : isBotStreaming ? (
+                        <span
+                          className="bot-row__corner-dot bot-row__corner-dot--streaming"
+                          aria-label="Generating response"
                         />
-                      )}
-                    </div>
-                    <span
-                      className={`bot-row__preview ${
-                        needsApproval
-                          ? "bot-item__preview--warn"
-                          : errorMessage
-                            ? "bot-item__preview--error"
-                            : ""
-                      }`}
-                    >
-                      {previewText}
+                      ) : null}
                     </span>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-      </nav>
+
+                    <div className="bot-row__body">
+                      <div className="bot-row__top">
+                        <span className="bot-row__name">{bot.name}</span>
+                        {errorMessage ? (
+                          <AlertTriangle
+                            size={14}
+                            strokeWidth={1.5}
+                            className="bot-row__mode bot-row__mode--error"
+                            aria-label={errorMessage}
+                          />
+                        ) : bot.execution_target === "remote" ? (
+                          <Server
+                            size={14}
+                            strokeWidth={1.5}
+                            className="bot-row__mode bot-row__mode--remote"
+                            aria-label="24/7 Daemon"
+                          />
+                        ) : (
+                          <Laptop
+                            size={14}
+                            strokeWidth={1.5}
+                            className="bot-row__mode"
+                            aria-label="Local"
+                          />
+                        )}
+                      </div>
+                      <span
+                        className={`bot-row__preview ${
+                          needsApproval
+                            ? "bot-item__preview--warn"
+                            : errorMessage
+                              ? "bot-item__preview--error"
+                              : ""
+                        }`}
+                      >
+                        {previewText}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </nav>
       </ScrollArea>
 
       <Separator />
 
       <div className="sidebar__daemon-bar">
         <div className="sidebar__daemon-status">
-          <span
-            className={`status-dot ${daemonOnline ? "" : "status-dot--muted"}`}
-            aria-hidden="true"
-          />
-          <span className="sidebar__daemon-label">
-            {daemonOnline ? "Daemon Online" : "Daemon Offline"}
-          </span>
+          <Badge
+            tone={daemonOnline ? "success" : "neutral"}
+            live={daemonOnline}
+            dot={!daemonOnline}
+            size="sm"
+            title={daemonTooltip}
+          >
+            {daemonOnline ? "Daemon online" : "Daemon offline"}
+          </Badge>
           {(daemonStatus?.total_pending_approvals ?? 0) > 0 && (
-            <span
-              className="sidebar__queue-count"
+            <Badge
+              tone="warning"
+              size="sm"
+              count={daemonStatus?.total_pending_approvals ?? 0}
+              aria-label={`${daemonStatus?.total_pending_approvals} queued headless approvals`}
               title={`${daemonStatus?.total_pending_approvals} queued headless approval(s)`}
-            >
-              {daemonStatus?.total_pending_approvals}
-            </span>
+            />
           )}
         </div>
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="xs"
+              className="h-7 gap-1.5 rounded-[7px] px-2.5 text-xs"
               disabled={daemonBusy}
               aria-busy={daemonBusy}
               onClick={onToggleDaemon}
@@ -332,7 +351,7 @@ export function Sidebar({
                   : `Start local 24/7 daemon (${daemonTooltip})`
               }
             >
-              <Power size={14} strokeWidth={1.5} aria-hidden="true" />
+              <Power size={13} strokeWidth={1.5} aria-hidden="true" />
               <span>
                 {daemonBusy
                   ? daemonOnline
