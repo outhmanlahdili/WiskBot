@@ -624,7 +624,15 @@ export function CenterWorkspace({
           <div className="topbar-model-wrap">
             <GlassPopover
               open={modelPopoverOpen}
-              onOpenChange={(next) => {
+              onOpenChange={(next, details) => {
+                if (
+                  !next &&
+                  (details.reason === "outside-press" || details.reason === "focus-out") &&
+                  document.querySelector('[data-glass-popup][data-open] [role="listbox"]')
+                ) {
+                  details.cancel();
+                  return;
+                }
                 setModelPopoverOpen(next);
                 if (!next) setEditingCustomModel(false);
               }}
@@ -633,7 +641,7 @@ export function CenterWorkspace({
             >
               <GlassPopoverTrigger
                 disabled={hasConfigError}
-                className="wisk-model-trigger"
+                className="!h-9 !px-3.5 !text-[13px]"
                 title={`${activeProvider} · ${activeModel} (${healthLabel})`}
               >
                 <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
@@ -641,162 +649,123 @@ export function CenterWorkspace({
                 <span className="topbar-model-btn__provider">
                   {PROVIDER_OPTIONS.find((p) => p.value === activeProvider)?.label ?? activeProvider}
                 </span>
-                <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+                <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
               </GlassPopoverTrigger>
 
               <GlassPopoverContent
                 over="edge"
                 side="bottom"
                 align="end"
-                sideOffset={8}
-                className="wisk-model-popover"
+                sideOffset={10}
+                className="w-[360px]"
                 aria-label="Model & provider selector"
               >
-                <div className="wisk-model-popover__head">
+                <div className="model-popover__header">
                   <button
                     type="button"
-                    className="wisk-model-status"
+                    className="health-pill"
                     onClick={() => void onRefreshProviderHealth()}
                     title={providerHealth?.status_message || "Check provider status"}
                   >
                     <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
                     <span>{healthLabel}</span>
-                    <RefreshCw
-                      size={11}
-                      strokeWidth={1.5}
-                      className={checkingHealth ? "animate-spin opacity-80" : "opacity-50"}
-                      aria-hidden="true"
-                    />
                   </button>
-
                   <button
                     type="button"
-                    className="wisk-model-link"
+                    className="quiet-link"
                     onClick={() => {
                       setModelPopoverOpen(false);
                       onOpenProviderSettings();
                     }}
                   >
-                    <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <SlidersHorizontal size={14} strokeWidth={1.5} aria-hidden="true" />
                     <span>Providers &amp; Keys</span>
                   </button>
                 </div>
 
-                <div className="wisk-model-section">
-                  <span className="wisk-model-section__label">Provider</span>
-                  <div className="wisk-provider-chips" role="radiogroup" aria-label="Choose provider">
-                    {[
-                      ...PROVIDER_OPTIONS,
-                      ...(!PROVIDER_OPTIONS.some((p) => p.value === activeProvider)
-                        ? [{ value: activeProvider, label: activeProvider }]
-                        : []),
-                    ].map((opt) => {
-                      const active = opt.value === activeProvider;
-                      const shortLabel =
-                        opt.value === "google_ai_studio" ? "Google AI" : opt.label;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          disabled={hasConfigError || isStreaming || busy}
-                          className={`wisk-provider-chip ${
-                            active ? "wisk-provider-chip--active" : ""
-                          }`}
-                          onClick={() => {
-                            if (active) return;
-                            setEditingCustomModel(false);
-                            void onSwitchModel(opt.value, defaultModelForProvider(opt.value));
-                          }}
-                        >
-                          {shortLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="wisk-model-section">
-                  <div className="wisk-model-section__head">
-                    <span className="wisk-model-section__label">Model</span>
-                    <button
-                      type="button"
-                      className="wisk-model-link"
+                <div className="model-popover__fields">
+                  <div className="field">
+                    <GlassSelect
+                      label="Provider"
+                      placeholder="Choose a provider"
+                      className="w-full"
+                      tempo="quick"
                       disabled={hasConfigError || isStreaming || busy}
-                      onClick={() => {
-                        if (editingCustomModel) {
-                          setEditingCustomModel(false);
-                        } else {
-                          cancelCustomModelRef.current = false;
-                          setCustomModelInput(activeModel);
-                          setEditingCustomModel(true);
-                        }
+                      value={activeProvider}
+                      onValueChange={(nextProvider) => {
+                        if (!nextProvider) return;
+                        void onSwitchModel(nextProvider, defaultModelForProvider(nextProvider));
                       }}
-                    >
-                      {editingCustomModel ? "Back to list" : "Custom ID"}
-                    </button>
+                      options={[
+                        ...PROVIDER_OPTIONS.map((opt) => ({
+                          value: opt.value,
+                          label: opt.label,
+                        })),
+                        ...(!PROVIDER_OPTIONS.some((p) => p.value === activeProvider)
+                          ? [{ value: activeProvider, label: activeProvider }]
+                          : []),
+                      ]}
+                    />
                   </div>
 
-                  {!editingCustomModel ? (
-                    <div className="wisk-model-list" role="listbox" aria-label="Choose model">
-                      {modelChoices.map((modelId) => {
-                        const selected = modelId === activeModel;
-                        return (
-                          <button
-                            key={modelId}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            disabled={hasConfigError || isStreaming || busy}
-                            title={modelId}
-                            className={`wisk-model-row ${
-                              selected ? "wisk-model-row--active" : ""
-                            }`}
-                            onClick={() => {
-                              void onSwitchModel(activeProvider, modelId);
-                              setModelPopoverOpen(false);
-                            }}
-                          >
-                            <span className="wisk-model-row__name">{modelId}</span>
-                            {selected && (
-                              <Check
-                                size={14}
-                                strokeWidth={1.75}
-                                className="wisk-model-row__check"
-                                aria-hidden="true"
-                              />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <form
-                      className="wisk-model-custom"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        commitCustomModel(activeProvider, activeModel);
-                      }}
-                    >
-                      <Input
-                        id="popover-model"
-                        aria-label="Custom model ID"
-                        value={customModelInput}
-                        onChange={(e) => setCustomModelInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") {
-                            cancelCustomModelRef.current = true;
-                            setEditingCustomModel(false);
+                  <div className="field">
+                    {!editingCustomModel ? (
+                      <GlassSelect
+                        label="Model"
+                        placeholder="Choose a model"
+                        className="w-full"
+                        tempo="quick"
+                        disabled={hasConfigError || isStreaming || busy}
+                        value={activeModel}
+                        onValueChange={(value) => {
+                          if (!value) return;
+                          if (value === "__custom__") {
+                            cancelCustomModelRef.current = false;
+                            setCustomModelInput(activeModel);
+                            setEditingCustomModel(true);
+                          } else {
+                            void onSwitchModel(activeProvider, value);
+                            setModelPopoverOpen(false);
                           }
                         }}
-                        onBlur={() => commitCustomModel(activeProvider, activeModel)}
-                        placeholder="e.g. llama3.2 or openai/gpt-4o-mini"
-                        autoFocus
+                        options={[
+                          ...modelChoices.map((m) => ({
+                            value: m,
+                            label: <span className="truncate">{m}</span>,
+                          })),
+                          { value: "__custom__", label: "Custom model ID…" },
+                        ]}
                       />
-                      <span className="wisk-model-custom__hint">Press Enter to apply</span>
-                    </form>
-                  )}
+                    ) : (
+                      <>
+                        <label className="field__label" htmlFor="popover-model">
+                          Model
+                        </label>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            commitCustomModel(activeProvider, activeModel);
+                          }}
+                        >
+                          <Input
+                            id="popover-model"
+                            aria-label="Custom model ID"
+                            value={customModelInput}
+                            onChange={(e) => setCustomModelInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                cancelCustomModelRef.current = true;
+                                setEditingCustomModel(false);
+                              }
+                            }}
+                            onBlur={() => commitCustomModel(activeProvider, activeModel)}
+                            placeholder="model-id (Enter)"
+                            autoFocus
+                          />
+                        </form>
+                      </>
+                    )}
+                  </div>
                 </div>
               </GlassPopoverContent>
             </GlassPopover>
