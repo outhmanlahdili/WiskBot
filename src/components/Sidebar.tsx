@@ -12,7 +12,7 @@ import {
   X,
 } from "@/components/icons";
 import type { BotSummary, DaemonStatusResponse } from "../types/bot";
-import { BotAvatar } from "./BotAvatar";
+import { BotAvatar, type BotMood } from "./BotAvatar";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
 import {
@@ -236,6 +236,13 @@ export function Sidebar({
                 const errorMessage =
                   bot.status.kind === "invalid_config" ? bot.status.message : null;
                 const previewText = renderBotPreview(bot, isBotStreaming, needsApproval);
+                const botMood: BotMood = errorMessage
+                  ? "error"
+                  : needsApproval
+                    ? "approval"
+                    : isBotStreaming
+                      ? "thinking"
+                      : "idle";
 
                 return (
                   <button
@@ -247,23 +254,13 @@ export function Sidebar({
                     aria-current={isSelected ? "page" : undefined}
                   >
                     <span className="bot-row__avatar-wrap">
-                      <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="md" decorative />
-                      {errorMessage ? (
-                        <span
-                          className="bot-row__corner-dot bot-row__corner-dot--error"
-                          aria-label="Config error"
-                        />
-                      ) : needsApproval ? (
-                        <span
-                          className="bot-row__corner-dot bot-row__corner-dot--approval"
-                          aria-label="Waiting for approval"
-                        />
-                      ) : isBotStreaming ? (
-                        <span
-                          className="bot-row__corner-dot bot-row__corner-dot--streaming"
-                          aria-label="Generating response"
-                        />
-                      ) : null}
+                      <BotAvatar
+                        avatarId={bot.avatar_id}
+                        name={bot.name}
+                        size="md"
+                        mood={botMood}
+                        decorative
+                      />
                     </span>
 
                     <div className="bot-row__body">

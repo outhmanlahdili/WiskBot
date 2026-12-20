@@ -64,7 +64,13 @@ export function CommandPalette({
               value={`bot ${bot.name} ${bot.id} ${bot.role}`}
               onSelect={() => run(() => onSelectBot(bot.id))}
             >
-              <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="sm" decorative />
+              <BotAvatar
+                avatarId={bot.avatar_id}
+                name={bot.name}
+                size="sm"
+                animated={false}
+                decorative
+              />
               <span>{bot.name}</span>
               <span className="text-muted-foreground truncate text-xs">{bot.role}</span>
               {bot.id === selectedBotId && (

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Laptop, Server } from "@/components/icons";
-import { AVATAR_OPTIONS } from "../assets/avatars";
 import type { CreateBotRequest, ExecutionTarget } from "../types/bot";
-import { BotAvatar } from "./BotAvatar";
+import { BotAvatar, type BotMood } from "./BotAvatar";
+import { AvatarPicker } from "./bot-avatar/AvatarPicker";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -69,11 +69,12 @@ export function NewBotModal({
   const [role, setRole] = useState("");
   const [description, setDescription] = useState("");
   const [avatarId, setAvatarId] = useState("wisk");
+  const [previewMood, setPreviewMood] = useState<BotMood>("idle");
   const [executionTarget, setExecutionTarget] = useState<ExecutionTarget>("local");
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const nameRef = useRef<HTMLInputElement>(null);
-  const avatarBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const winkTimerRef = useRef<number | null>(null);
 
   // Radix Dialog handles focus trap, Escape and focus restore; we only reset the form.
   useEffect(() => {
@@ -83,28 +84,32 @@ export function NewBotModal({
     setRole("");
     setDescription("");
     setAvatarId("wisk");
+    setPreviewMood("idle");
     setExecutionTarget("local");
     setShowAdvanced(false);
   }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (winkTimerRef.current !== null) window.clearTimeout(winkTimerRef.current);
+    };
+  }, []);
+
+  function triggerPreviewWink() {
+    setPreviewMood("done");
+    if (winkTimerRef.current !== null) window.clearTimeout(winkTimerRef.current);
+    winkTimerRef.current = window.setTimeout(() => setPreviewMood("idle"), 950);
+  }
+
+  function handleAvatarChange(nextId: string) {
+    setAvatarId(nextId);
+    triggerPreviewWink();
+  }
 
   const trimmedCustomId = customId.trim();
   const explicitIdError = trimmedCustomId ? validateExplicitId(trimmedCustomId) : null;
   const derivedSlug = sanitizeFromName(name);
   const previewId = trimmedCustomId || derivedSlug || "my-bot";
-
-  function handleAvatarKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, index: number) {
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      nextIdx = (index + 1) % AVATAR_OPTIONS.length;
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-      nextIdx = (index - 1 + AVATAR_OPTIONS.length) % AVATAR_OPTIONS.length;
-    }
-    if (nextIdx !== null) {
-      e.preventDefault();
-      setAvatarId(AVATAR_OPTIONS[nextIdx].id);
-      avatarBtnRefs.current[nextIdx]?.focus();
-    }
-  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -151,12 +156,21 @@ export function NewBotModal({
             )}
 
             <div className="creator-preview">
-              <BotAvatar
-                avatarId={avatarId}
-                name={name.trim() || "New bot"}
-                size="xl"
-                decorative
-              />
+              <button
+                type="button"
+                className="creator-preview__avatar-btn"
+                onClick={triggerPreviewWink}
+                aria-label="Preview mascot reaction"
+                title="Click to test expression"
+              >
+                <BotAvatar
+                  avatarId={avatarId}
+                  name={name.trim() || "New bot"}
+                  size="xl"
+                  mood={previewMood}
+                  decorative
+                />
+              </button>
               <div className="creator-preview__meta">
                 <span className="creator-preview__name">{name.trim() || "New bot"}</span>
                 <span className="creator-preview__path">
@@ -192,31 +206,7 @@ export function NewBotModal({
             </div>
 
             <div className="field">
-              <span className="field__label">Mascot</span>
-              <div className="avatar-picker avatar-picker--centered" role="radiogroup" aria-label="Choose avatar">
-                {AVATAR_OPTIONS.map((opt, idx) => {
-                  const selected = avatarId === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      ref={(el) => {
-                        avatarBtnRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      aria-label={opt.label}
-                      tabIndex={selected ? 0 : -1}
-                      title={opt.label}
-                      className={`avatar-option ${selected ? "avatar-option--selected" : ""}`}
-                      onClick={() => setAvatarId(opt.id)}
-                      onKeyDown={(e) => handleAvatarKeyDown(e, idx)}
-                    >
-                      <BotAvatar avatarId={opt.id} name={opt.label} size="sm" decorative />
-                    </button>
-                  );
-                })}
-              </div>
+              <AvatarPicker value={avatarId} onChange={handleAvatarChange} />
             </div>
 
             <div className="creator-advanced">

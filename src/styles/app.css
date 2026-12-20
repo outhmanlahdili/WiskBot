@@ -145,60 +145,81 @@ summary:focus-visible {
   }
 }
 
-/* Avatars */
+/* Animated SVG Character Avatars */
 .bot-avatar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  background: var(--brand-forest-deep);
-  color: #ffffff;
-  font-weight: 500;
+  overflow: visible;
+  background: transparent;
+  border: none;
   user-select: none;
 }
 
-.bot-avatar img {
+.bot-avatar__svg {
   width: 100%;
   height: 100%;
-  object-fit: cover;
   display: block;
+  overflow: visible;
+}
+
+.bot-avatar__body {
+  fill: var(--bot-svg-fill);
+  stroke: var(--bot-svg-rim);
+  transition: fill 220ms var(--ease-out), stroke 220ms var(--ease-out);
+}
+
+:root[data-theme="dark"] .bot-avatar__body {
+  fill: var(--bot-svg-fill-dark);
+  stroke: var(--bot-svg-rim-dark);
+}
+
+.bot-avatar__eye {
+  fill: var(--bot-svg-eye);
+  transition: fill 220ms var(--ease-out);
+}
+
+.bot-avatar__orbit {
+  stroke: var(--bot-svg-fill);
+  transition: stroke 220ms var(--ease-out);
+}
+
+:root[data-theme="dark"] .bot-avatar__orbit {
+  stroke: var(--bot-svg-fill-dark);
 }
 
 .bot-avatar--xs {
   width: 22px;
   height: 22px;
-  border-radius: 6px;
-  font-size: 10px;
 }
 
 .bot-avatar--sm {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
-  font-size: 12px;
 }
 
 .bot-avatar--md {
   width: 36px;
   height: 36px;
-  border-radius: 9px;
-  font-size: 14px;
 }
 
 .bot-avatar--lg {
-  width: 44px;
-  height: 44px;
-  border-radius: 11px;
-  font-size: 16px;
+  width: 48px;
+  height: 48px;
 }
 
 .bot-avatar--xl {
-  width: 64px;
-  height: 64px;
-  border-radius: 16px;
-  font-size: 22px;
+  width: 72px;
+  height: 72px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-avatar__body,
+  .bot-avatar__eye,
+  .bot-avatar__orbit {
+    transition: none;
+  }
 }
 
 /* Left Sidebar */
@@ -987,23 +1008,42 @@ summary:focus-visible {
   color: var(--text-primary);
 }
 
-/* Avatar Picker */
-.avatar-picker {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
+/* Avatar Customizer (Shape + Color Picker) */
+.avatar-customizer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.avatar-customizer__group {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
+}
+
+.avatar-shape-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+}
+
+.avatar-customizer--compact .avatar-shape-grid {
+  grid-template-columns: repeat(4, 1fr);
 }
 
 .avatar-option {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 4px;
+  padding: 5px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
   cursor: pointer;
-  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+  transition:
+    border-color 120ms var(--ease-out),
+    background-color 120ms var(--ease-out),
+    transform 120ms var(--ease-out);
 }
 
 .avatar-option:hover {
@@ -1011,9 +1051,73 @@ summary:focus-visible {
   background: var(--bg-surface-hover);
 }
 
+.avatar-option:active {
+  transform: scale(0.95);
+}
+
 .avatar-option--selected {
   border-color: var(--brand-emerald);
   background: var(--brand-emerald-soft);
+}
+
+.avatar-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 17, 0.14);
+  background: var(--swatch-fill);
+  cursor: pointer;
+  padding: 0;
+  transition:
+    transform 120ms var(--ease-out),
+    box-shadow 120ms var(--ease-out);
+}
+
+:root[data-theme="dark"] .color-swatch {
+  background: var(--swatch-fill-dark);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.color-swatch:hover {
+  transform: scale(1.1);
+}
+
+.color-swatch--selected {
+  box-shadow:
+    0 0 0 2px var(--bg-surface),
+    0 0 0 3.5px var(--brand-emerald);
+}
+
+.creator-preview__avatar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out);
+}
+
+.creator-preview__avatar-btn:hover {
+  transform: scale(1.04);
+}
+
+.creator-preview__avatar-btn:active {
+  transform: scale(0.97);
+}
+
+.creator-preview__avatar-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
 }
 
 /* Segmented Control */

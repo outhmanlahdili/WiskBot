@@ -21,7 +21,6 @@ import {
   validateScheduleExpression,
   verifyDirectoryPath,
 } from "../api/bots";
-import { AVATAR_OPTIONS } from "../assets/avatars";
 import type {
   BotDetails,
   DaemonStatusResponse,
@@ -34,6 +33,7 @@ import type {
   UpdateBotConfigRequest,
 } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
+import { AvatarPicker } from "./bot-avatar/AvatarPicker";
 import { EntityChip } from "@/components/atoms/EntityChip";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
@@ -197,7 +197,6 @@ export function RightInspector({
   const prevDiskMemoryRef = useRef<string>("");
   const verifyReqRef = useRef<number>(0);
   const scheduleCheckSeqRef = useRef<number>(0);
-  const avatarBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   // Track external jumps to `skill` / `memory` / `config` tabs.
   useEffect(() => {
@@ -492,20 +491,6 @@ export function RightInspector({
     }
   }
 
-  function handleAvatarKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, index: number) {
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      nextIdx = (index + 1) % AVATAR_OPTIONS.length;
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-      nextIdx = (index - 1 + AVATAR_OPTIONS.length) % AVATAR_OPTIONS.length;
-    }
-    if (nextIdx !== null) {
-      e.preventDefault();
-      setAvatarId(AVATAR_OPTIONS[nextIdx].id);
-      avatarBtnRefs.current[nextIdx]?.focus();
-    }
-  }
-
   function toggleGroup(group: Exclude<EditGroup, null>) {
     setExpandedGroup((prev) => (prev === group ? null : group));
   }
@@ -573,7 +558,13 @@ export function RightInspector({
           </Tooltip>
         </div>
 
-        <BotAvatar avatarId={avatarId} name={displayName} size="lg" decorative />
+        <BotAvatar
+          avatarId={avatarId}
+          name={displayName}
+          size="lg"
+          mood={bot.status.kind === "invalid_config" ? "error" : "idle"}
+          decorative
+        />
         <h2 className="inspector__profile-name">{displayName}</h2>
         <p className="inspector__profile-role">{role || "Local assistant"}</p>
         <EntityChip name={`bots/${bot.id}/`} monogram="/" color="var(--brand-forest)" />
@@ -1043,38 +1034,7 @@ export function RightInspector({
                     </div>
 
                     <div className="field">
-                      <span className="field__label">Avatar</span>
-                      <div className="avatar-picker" role="radiogroup" aria-label="Select bot avatar">
-                        {AVATAR_OPTIONS.map((opt, idx) => {
-                          const selected = avatarId === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              ref={(el) => {
-                                avatarBtnRefs.current[idx] = el;
-                              }}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              aria-label={opt.label}
-                              tabIndex={
-                                selected ||
-                                (!AVATAR_OPTIONS.some((a) => a.id === avatarId) && idx === 0)
-                                  ? 0
-                                  : -1
-                              }
-                              title={opt.label}
-                              className={`avatar-option ${
-                                selected ? "avatar-option--selected" : ""
-                              }`}
-                              onClick={() => setAvatarId(opt.id)}
-                              onKeyDown={(e) => handleAvatarKeyDown(e, idx)}
-                            >
-                              <BotAvatar avatarId={opt.id} name={opt.label} size="sm" decorative />
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <AvatarPicker value={avatarId} onChange={setAvatarId} compact />
                     </div>
                   </div>
                 </div>

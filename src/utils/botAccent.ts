@@ -1,5 +1,7 @@
+import { resolveAvatar, type BotColorId } from "../components/bot-avatar/shapes";
+
 export interface BotAccent {
-  /** Primary accent for avatar ring, active dots, and Send button in dark/light */
+  /** Primary accent for avatar ring, active dots, and highlights in dark/light */
   accentLight: string;
   accentDark: string;
   /** Soft tint for subtle highlights */
@@ -12,8 +14,8 @@ export interface BotAccent {
   bubbleFgDark: string;
 }
 
-const ACCENT_MAP: Record<string, BotAccent> = {
-  wisk: {
+const COLOR_ACCENT_MAP: Record<BotColorId, BotAccent> = {
+  emerald: {
     accentLight: "#063d00",
     accentDark: "#5cb254",
     softLight: "rgba(77, 159, 70, 0.12)",
@@ -23,7 +25,17 @@ const ACCENT_MAP: Record<string, BotAccent> = {
     bubbleBgDark: "#1d5c1a",
     bubbleFgDark: "#f0faf0",
   },
-  code: {
+  forest: {
+    accentLight: "#063d00",
+    accentDark: "#4d9f46",
+    softLight: "rgba(6, 61, 0, 0.11)",
+    softDark: "rgba(77, 159, 70, 0.16)",
+    bubbleBgLight: "#063d00",
+    bubbleFgLight: "#ffffff",
+    bubbleBgDark: "#164d14",
+    bubbleFgDark: "#eef9ee",
+  },
+  teal: {
     accentLight: "#0f5c52",
     accentDark: "#3fc4b4",
     softLight: "rgba(15, 92, 82, 0.11)",
@@ -33,7 +45,7 @@ const ACCENT_MAP: Record<string, BotAccent> = {
     bubbleBgDark: "#165950",
     bubbleFgDark: "#ecfdfb",
   },
-  research: {
+  amber: {
     accentLight: "#8a4b08",
     accentDark: "#e5a349",
     softLight: "rgba(180, 102, 18, 0.12)",
@@ -43,7 +55,7 @@ const ACCENT_MAP: Record<string, BotAccent> = {
     bubbleBgDark: "#6e3e0c",
     bubbleFgDark: "#fef7ec",
   },
-  terminal: {
+  cobalt: {
     accentLight: "#254c78",
     accentDark: "#6ba6e8",
     softLight: "rgba(37, 76, 120, 0.11)",
@@ -53,7 +65,7 @@ const ACCENT_MAP: Record<string, BotAccent> = {
     bubbleBgDark: "#21446b",
     bubbleFgDark: "#eff6ff",
   },
-  leaf: {
+  sage: {
     accentLight: "#265928",
     accentDark: "#70c46b",
     softLight: "rgba(38, 89, 40, 0.12)",
@@ -63,7 +75,7 @@ const ACCENT_MAP: Record<string, BotAccent> = {
     bubbleBgDark: "#245726",
     bubbleFgDark: "#f1fbf1",
   },
-  compass: {
+  coral: {
     accentLight: "#8b3a2b",
     accentDark: "#e68572",
     softLight: "rgba(139, 58, 43, 0.12)",
@@ -73,7 +85,7 @@ const ACCENT_MAP: Record<string, BotAccent> = {
     bubbleBgDark: "#702f23",
     bubbleFgDark: "#fff2ef",
   },
-  spark: {
+  indigo: {
     accentLight: "#434685",
     accentDark: "#969ae8",
     softLight: "rgba(67, 70, 133, 0.11)",
@@ -83,9 +95,29 @@ const ACCENT_MAP: Record<string, BotAccent> = {
     bubbleBgDark: "#383b70",
     bubbleFgDark: "#f2f3ff",
   },
+  slate: {
+    accentLight: "#27272a",
+    accentDark: "#a1a1aa",
+    softLight: "rgba(39, 39, 42, 0.10)",
+    softDark: "rgba(161, 161, 170, 0.14)",
+    bubbleBgLight: "#27272a",
+    bubbleFgLight: "#ffffff",
+    bubbleBgDark: "#2c2c31",
+    bubbleFgDark: "#f4f4f5",
+  },
+  ivory: {
+    accentLight: "#57534e",
+    accentDark: "#e4e2da",
+    softLight: "rgba(87, 83, 78, 0.10)",
+    softDark: "rgba(228, 226, 218, 0.14)",
+    bubbleBgLight: "#3f3f46",
+    bubbleFgLight: "#ffffff",
+    bubbleBgDark: "#333338",
+    bubbleFgDark: "#f4f4f5",
+  },
 };
 
 export function getBotAccent(avatarId?: string): BotAccent {
-  if (!avatarId) return ACCENT_MAP.wisk;
-  return ACCENT_MAP[avatarId] ?? ACCENT_MAP.wisk;
+  const { colorId } = resolveAvatar(avatarId);
+  return COLOR_ACCENT_MAP[colorId] ?? COLOR_ACCENT_MAP.emerald;
 }

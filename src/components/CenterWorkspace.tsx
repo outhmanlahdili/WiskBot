@@ -278,6 +278,7 @@ export function CenterWorkspace({
   const [customModelInput, setCustomModelInput] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [sendPulse, setSendPulse] = useState(0);
+  const [justFinished, setJustFinished] = useState(false);
 
   const threadRef = useRef<HTMLDivElement>(null);
   const composerHostRef = useRef<HTMLDivElement>(null);
@@ -285,6 +286,7 @@ export function CenterWorkspace({
   const stickToBottomRef = useRef(true);
   const cancelCustomModelRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
+  const doneTimerRef = useRef<number | null>(null);
   const prevStreamingRef = useRef(false);
 
   const isStreaming = streamingText !== null;
@@ -299,6 +301,7 @@ export function CenterWorkspace({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (doneTimerRef.current !== null) window.clearTimeout(doneTimerRef.current);
     };
   }, []);
 
@@ -306,6 +309,7 @@ export function CenterWorkspace({
     setConfirmClear(false);
     setEditingCustomModel(false);
     setModelPopoverOpen(false);
+    setJustFinished(false);
     stickToBottomRef.current = true;
     setShowScrollBottom(false);
   }, [bot?.id]);
@@ -335,9 +339,14 @@ export function CenterWorkspace({
   useEffect(() => {
     if (prevStreamingRef.current && !isStreaming) {
       setSendPulse((n) => n + 1);
+      if (!streamError) {
+        setJustFinished(true);
+        if (doneTimerRef.current !== null) window.clearTimeout(doneTimerRef.current);
+        doneTimerRef.current = window.setTimeout(() => setJustFinished(false), 1600);
+      }
     }
     prevStreamingRef.current = isStreaming;
-  }, [isStreaming]);
+  }, [isStreaming, streamError]);
 
   function handleThreadScroll() {
     const el = threadRef.current;
@@ -568,7 +577,13 @@ export function CenterWorkspace({
                       : `Switch to ${tab.name}`
                   }
                 >
-                  <BotAvatar avatarId={tab.avatar_id} name={tab.name} size="xs" decorative />
+                  <BotAvatar
+                    avatarId={tab.avatar_id}
+                    name={tab.name}
+                    size="xs"
+                    animated={false}
+                    decorative
+                  />
                   <span className="workspace-tab__name">{tab.name}</span>
                 </button>
                 {openTabs.length > 1 && (
@@ -930,7 +945,19 @@ export function CenterWorkspace({
               )}
 
               <div className="empty-stage__hero">
-                <BotAvatar avatarId={avatarId} name={displayName} size="lg" decorative />
+                <BotAvatar
+                  avatarId={avatarId}
+                  name={displayName}
+                  size="lg"
+                  mood={
+                    hasConfigError || streamError
+                      ? "error"
+                      : queuedApprovals.length > 0
+                        ? "approval"
+                        : "idle"
+                  }
+                  decorative
+                />
                 <h2 className="empty-stage__greeting">{displayName}</h2>
                 <p className="empty-stage__sub">{displayRole}</p>
 
@@ -990,7 +1017,22 @@ export function CenterWorkspace({
                     >
                       {msg.role === "assistant" && (
                         <div className="chat-msg__avatar">
-                          <BotAvatar avatarId={avatarId} name={displayName} size="sm" decorative />
+                          <BotAvatar
+                            avatarId={avatarId}
+                            name={displayName}
+                            size="sm"
+                            mood={
+                              idx === messages.length - 1
+                                ? streamError
+                                  ? "error"
+                                  : justFinished
+                                    ? "done"
+                                    : "idle"
+                                : "idle"
+                            }
+                            animated={idx === messages.length - 1}
+                            decorative
+                          />
                         </div>
                       )}
 
@@ -1096,7 +1138,13 @@ export function CenterWorkspace({
               {isStreaming && (
                 <article className="chat-msg chat-msg--assistant chat-msg--streaming">
                   <div className="chat-msg__avatar">
-                    <BotAvatar avatarId={avatarId} name={displayName} size="sm" decorative />
+                    <BotAvatar
+                      avatarId={avatarId}
+                      name={displayName}
+                      size="sm"
+                      mood={pendingApproval ? "approval" : "thinking"}
+                      decorative
+                    />
                   </div>
                   <div className="chat-msg__stack">
                     <div className="chat-msg__meta">

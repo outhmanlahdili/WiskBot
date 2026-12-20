@@ -49,7 +49,13 @@ export function IconRail({
                 aria-label={sidebarOpen ? "Hide bot sidebar" : "Show bot sidebar"}
                 aria-pressed={sidebarOpen}
               >
-                <BotAvatar avatarId="wisk" name="WiskBot" size="sm" decorative />
+                <BotAvatar
+                  avatarId="wisk"
+                  name="WiskBot"
+                  size="sm"
+                  mood={pendingCount > 0 ? "approval" : "idle"}
+                  decorative
+                />
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">
