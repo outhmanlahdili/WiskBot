@@ -34,11 +34,9 @@ import type {
 } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
-import { EntityChip } from "@/components/atoms/EntityChip";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import {
   Select,
   SelectContent,
@@ -566,37 +564,56 @@ export function RightInspector({
         />
         <h2 className="inspector__profile-name">{displayName}</h2>
         <p className="inspector__profile-role">{role || "Local assistant"}</p>
-        <EntityChip name={`bots/${bot.id}/`} monogram="/" color="var(--brand-forest)" />
+        <button
+          type="button"
+          className="inspector__folder-link"
+          onClick={() => selectPrimary("files")}
+          title="Open bot files on disk"
+        >
+          bots/{bot.id}/
+        </button>
       </header>
 
-      <div className="inspector__tabs-bar">
-        <SegmentedControl<PrimarySection>
-          aria-label="Inspector sections"
-          kind="tabs"
-          variant="tray"
-          size="sm"
-          fullWidth
-          value={primarySection}
-          onChange={selectPrimary}
-          options={[
-            {
-              value: "details",
-              label: detailsDirty ? "Details ·" : "Details",
-              controls: "inspector-panel-details",
-            },
-            {
-              value: "routines",
-              label: builderDirty ? "Routines ·" : "Routines",
-              count: enabledRoutinesCount > 0 ? enabledRoutinesCount : undefined,
-              controls: "inspector-panel-routines",
-            },
-            {
-              value: "files",
-              label: filesDirty ? "Files ·" : "Files",
-              controls: "inspector-panel-files",
-            },
-          ]}
-        />
+      <div className="inspector__tabs-bar" role="tablist" aria-label="Inspector sections">
+        <button
+          type="button"
+          id="inspector-primary-details"
+          role="tab"
+          aria-selected={primarySection === "details"}
+          aria-controls="inspector-panel-details"
+          className={`inspector-pill ${primarySection === "details" ? "inspector-pill--active" : ""}`}
+          onClick={() => selectPrimary("details")}
+        >
+          <span>Details</span>
+          {detailsDirty && <span className="inspector-pill__dot" aria-label="Unsaved changes" />}
+        </button>
+        <button
+          type="button"
+          id="inspector-primary-routines"
+          role="tab"
+          aria-selected={primarySection === "routines"}
+          aria-controls="inspector-panel-routines"
+          className={`inspector-pill ${primarySection === "routines" ? "inspector-pill--active" : ""}`}
+          onClick={() => selectPrimary("routines")}
+        >
+          <span>Routines</span>
+          {enabledRoutinesCount > 0 && (
+            <span className="inspector-pill__count">{enabledRoutinesCount}</span>
+          )}
+          {builderDirty && <span className="inspector-pill__dot" aria-label="Unsaved changes" />}
+        </button>
+        <button
+          type="button"
+          id="inspector-primary-files"
+          role="tab"
+          aria-selected={primarySection === "files"}
+          aria-controls="inspector-panel-files"
+          className={`inspector-pill ${primarySection === "files" ? "inspector-pill--active" : ""}`}
+          onClick={() => selectPrimary("files")}
+        >
+          <span>Files</span>
+          {filesDirty && <span className="inspector-pill__dot" aria-label="Unsaved changes" />}
+        </button>
       </div>
 
       {primarySection === "details" && (
@@ -633,138 +650,150 @@ export function RightInspector({
             </div>
           ) : (
             <>
-              <div className="inspector-summary-group" aria-label="Bot summary">
-                <button
-                  type="button"
-                  className="inspector-summary-row"
-                  aria-expanded={expandedGroup === "identity"}
-                  onClick={() => toggleGroup("identity")}
-                >
-                  <span className="inspector-summary-row__label">Name &amp; role</span>
-                  <span className="inspector-summary-row__right">
-                    <span className="inspector-summary-row__val">{role || "Assistant"}</span>
-                    {expandedGroup === "identity" ? (
-                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-                    ) : (
-                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
-                    )}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  className="inspector-summary-row"
-                  aria-expanded={expandedGroup === "model"}
-                  onClick={() => toggleGroup("model")}
-                >
-                  <span className="inspector-summary-row__label">Model</span>
-                  <span className="inspector-summary-row__right">
-                    <span className="inspector-summary-row__val inspector-summary-row__val--mono">
-                      {modelId}
+              <div className="inspector-block">
+                <span className="inspector-block__title">Bot</span>
+                <div className="inspector-summary-group" aria-label="Bot summary">
+                  <button
+                    type="button"
+                    className={`inspector-summary-row ${expandedGroup === "identity" ? "inspector-summary-row--open" : ""}`}
+                    aria-expanded={expandedGroup === "identity"}
+                    onClick={() => toggleGroup("identity")}
+                  >
+                    <span className="inspector-summary-row__label">Name &amp; role</span>
+                    <span className="inspector-summary-row__right">
+                      <span className="inspector-summary-row__val">{role || "Assistant"}</span>
+                      {expandedGroup === "identity" ? (
+                        <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                      )}
                     </span>
-                    {expandedGroup === "model" ? (
-                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-                    ) : (
-                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
-                    )}
-                  </span>
-                </button>
+                  </button>
 
-                <button
-                  type="button"
-                  className="inspector-summary-row"
-                  aria-expanded={expandedGroup === "workspace"}
-                  onClick={() => toggleGroup("workspace")}
-                >
-                  <span className="inspector-summary-row__label">Workspace folder</span>
-                  <span className="inspector-summary-row__right">
-                    <span
-                      className={`inspector-summary-row__val ${
-                        allowedRoot.trim() ? "" : "inspector-summary-row__val--muted"
-                      }`}
-                    >
-                      {workspaceSummary}
+                  <button
+                    type="button"
+                    className={`inspector-summary-row ${expandedGroup === "model" ? "inspector-summary-row--open" : ""}`}
+                    aria-expanded={expandedGroup === "model"}
+                    onClick={() => toggleGroup("model")}
+                  >
+                    <span className="inspector-summary-row__label">Model</span>
+                    <span className="inspector-summary-row__right">
+                      <span className="inspector-summary-row__val inspector-summary-row__val--mono">
+                        {modelId}
+                      </span>
+                      {expandedGroup === "model" ? (
+                        <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                      )}
                     </span>
-                    {expandedGroup === "workspace" ? (
-                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-                    ) : (
-                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
-                    )}
-                  </span>
-                </button>
+                  </button>
 
-                <button
-                  type="button"
-                  className="inspector-summary-row"
-                  aria-expanded={expandedGroup === "workspace"}
-                  onClick={() => toggleGroup("workspace")}
-                >
-                  <span className="inspector-summary-row__label">Permissions</span>
-                  <span className="inspector-summary-row__right">
-                    <span className="inspector-summary-row__val">{permissionSummary}</span>
-                    {expandedGroup === "workspace" ? (
-                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-                    ) : (
-                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
-                    )}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    className={`inspector-summary-row ${expandedGroup === "workspace" ? "inspector-summary-row--open" : ""}`}
+                    aria-expanded={expandedGroup === "workspace"}
+                    onClick={() => toggleGroup("workspace")}
+                  >
+                    <span className="inspector-summary-row__label">Workspace</span>
+                    <span className="inspector-summary-row__right">
+                      <span
+                        className={`inspector-summary-row__val ${
+                          allowedRoot.trim() ? "" : "inspector-summary-row__val--muted"
+                        }`}
+                      >
+                        {workspaceSummary}
+                      </span>
+                      {expandedGroup === "workspace" ? (
+                        <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                      )}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`inspector-summary-row ${expandedGroup === "workspace" ? "inspector-summary-row--open" : ""}`}
+                    aria-expanded={expandedGroup === "workspace"}
+                    onClick={() => toggleGroup("workspace")}
+                  >
+                    <span className="inspector-summary-row__label">Permissions</span>
+                    <span className="inspector-summary-row__right">
+                      <span className="inspector-summary-row__val">{permissionSummary}</span>
+                      {expandedGroup === "workspace" ? (
+                        <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                      )}
+                    </span>
+                  </button>
+                </div>
               </div>
 
-              <div className="inspector-summary-group" aria-label="Bot brain files and schedules">
-                <button
-                  type="button"
-                  className="inspector-summary-row"
-                  onClick={() => {
-                    setLastFileTab("skill");
-                    onTabChange("skill");
-                  }}
-                >
-                  <span className="inspector-summary-row__label">Instructions (SKILL.md)</span>
-                  <span className="inspector-summary-row__right">
-                    <span className="inspector-summary-row__val inspector-summary-row__val--muted">
-                      {skillSummary}
+              <div className="inspector-block">
+                <span className="inspector-block__title">Local brain</span>
+                <div className="inspector-summary-group" aria-label="Bot brain files and schedules">
+                  <button
+                    type="button"
+                    className="inspector-summary-row"
+                    onClick={() => {
+                      setLastFileTab("skill");
+                      onTabChange("skill");
+                    }}
+                  >
+                    <span className="inspector-summary-row__label">Instructions</span>
+                    <span className="inspector-summary-row__right">
+                      <span className="inspector-summary-row__val inspector-summary-row__val--muted">
+                        {skillSummary}
+                      </span>
+                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
                     </span>
-                    <ChevronRight size={13} aria-hidden="true" />
-                  </span>
-                </button>
+                  </button>
 
-                <button
-                  type="button"
-                  className="inspector-summary-row"
-                  onClick={() => {
-                    setLastFileTab("memory");
-                    onTabChange("memory");
-                  }}
-                >
-                  <span className="inspector-summary-row__label">What it remembers</span>
-                  <span className="inspector-summary-row__right">
-                    <span className="inspector-summary-row__val inspector-summary-row__val--muted">
-                      {memorySummary}
+                  <button
+                    type="button"
+                    className="inspector-summary-row"
+                    onClick={() => {
+                      setLastFileTab("memory");
+                      onTabChange("memory");
+                    }}
+                  >
+                    <span className="inspector-summary-row__label">Memory</span>
+                    <span className="inspector-summary-row__right">
+                      <span className="inspector-summary-row__val inspector-summary-row__val--muted">
+                        {memorySummary}
+                      </span>
+                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
                     </span>
-                    <ChevronRight size={13} aria-hidden="true" />
-                  </span>
-                </button>
+                  </button>
 
-                <button
-                  type="button"
-                  className="inspector-summary-row"
-                  onClick={() => selectPrimary("routines")}
-                >
-                  <span className="inspector-summary-row__label">Routines &amp; 24/7</span>
-                  <span className="inspector-summary-row__right">
-                    <span className="inspector-summary-row__val inspector-summary-row__val--muted">
-                      {executionTarget === "remote"
-                        ? enabledRoutinesCount > 0
-                          ? `24/7 · ${enabledRoutinesCount} active`
-                          : "24/7 Daemon"
-                        : routines.length > 0
-                          ? `Local · ${routines.length} saved`
-                          : "Local"}
+                  <button
+                    type="button"
+                    className="inspector-summary-row"
+                    onClick={() => selectPrimary("routines")}
+                  >
+                    <span className="inspector-summary-row__label">Routines</span>
+                    <span className="inspector-summary-row__right">
+                      <span
+                        className={`inspector-summary-row__val ${
+                          executionTarget === "remote"
+                            ? "inspector-summary-row__val--accent"
+                            : "inspector-summary-row__val--muted"
+                        }`}
+                      >
+                        {executionTarget === "remote"
+                          ? enabledRoutinesCount > 0
+                            ? `24/7 · ${enabledRoutinesCount} active`
+                            : "24/7 Daemon"
+                          : routines.length > 0
+                            ? `Local · ${routines.length} saved`
+                            : "Local"}
+                      </span>
+                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
                     </span>
-                    <ChevronRight size={13} aria-hidden="true" />
-                  </span>
-                </button>
+                  </button>
+                </div>
               </div>
 
               {/* Active inline editor — opened from the summary rows above (no duplicate accordion clutter) */}
@@ -1063,19 +1092,15 @@ export function RightInspector({
             </>
           )}
 
-          <div className="inspector-section inspector-section--danger">
+          <div className="inspector-danger-footer">
             <button
               type="button"
-              className="inspector-section__toggle inspector-section__toggle--danger"
+              className={`inspector-delete-btn ${expandedGroup === "danger" ? "inspector-delete-btn--open" : ""}`}
               aria-expanded={expandedGroup === "danger"}
               onClick={() => toggleGroup("danger")}
             >
-              <span>Delete Bot</span>
-              {expandedGroup === "danger" ? (
-                <ChevronDown size={14} aria-hidden="true" />
-              ) : (
-                <ChevronRight size={14} aria-hidden="true" />
-              )}
+              <Trash2 size={13} strokeWidth={1.5} aria-hidden="true" />
+              <span>Delete bot</span>
             </button>
             {expandedGroup === "danger" && (
               <div className="inspector-section__body">
@@ -1481,31 +1506,32 @@ export function RightInspector({
           aria-labelledby="inspector-primary-files"
           className="inspector__files-wrap"
         >
-          <div className="inspector__subtabs-bar">
-            <SegmentedControl<FileSubTab>
-              aria-label="Bot disk files"
-              kind="tabs"
-              variant="tray"
-              size="sm"
-              fullWidth
-              value={activeFileTab}
-              onChange={(next) => {
-                setLastFileTab(next);
-                onTabChange(next);
-              }}
-              options={FILE_SUBTABS.map((fileTab) => {
-                const dirty =
-                  fileTab.id === "skill"
-                    ? skillDirty
-                    : fileTab.id === "memory"
-                      ? memoryDirty
-                      : rawConfigDirty;
-                return {
-                  value: fileTab.id,
-                  label: dirty ? `${fileTab.label} ·` : fileTab.label,
-                };
-              })}
-            />
+          <div className="inspector__subtabs-bar" role="tablist" aria-label="Bot disk files">
+            {FILE_SUBTABS.map((fileTab) => {
+              const active = activeFileTab === fileTab.id;
+              const dirty =
+                fileTab.id === "skill"
+                  ? skillDirty
+                  : fileTab.id === "memory"
+                    ? memoryDirty
+                    : rawConfigDirty;
+              return (
+                <button
+                  key={fileTab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`inspector-pill inspector-pill--sm ${active ? "inspector-pill--active" : ""}`}
+                  onClick={() => {
+                    setLastFileTab(fileTab.id);
+                    onTabChange(fileTab.id);
+                  }}
+                >
+                  <span>{fileTab.label}</span>
+                  {dirty && <span className="inspector-pill__dot" aria-label="Unsaved changes" />}
+                </button>
+              );
+            })}
           </div>
 
           {activeFileTab === "skill" && (

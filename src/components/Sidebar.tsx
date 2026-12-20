@@ -13,8 +13,6 @@ import {
 } from "@/components/icons";
 import type { BotSummary, DaemonStatusResponse } from "../types/bot";
 import { BotAvatar, type BotMood } from "./BotAvatar";
-import { Badge } from "@/components/ui/badge-clean";
-import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,7 +23,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd-clean";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type SidebarFilter = "all" | "remote";
@@ -196,25 +193,30 @@ export function Sidebar({
         </DropdownMenu>
       </div>
 
-      <div className="sidebar__tabs-bar">
-        <SegmentedControl<SidebarFilter>
-          aria-label="Filter bots"
-          kind="tabs"
-          variant="tray"
-          size="sm"
-          fullWidth
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: "all", label: "All", count: bots.length },
-            {
-              value: "remote",
-              label: "24/7",
-              count: remoteCount > 0 ? remoteCount : undefined,
-            },
-          ]}
-        />
-      </div>
+      {(remoteCount > 0 || filter === "remote") && (
+        <div className="sidebar__filter-pills" role="tablist" aria-label="Filter bots">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "all"}
+            className={`filter-pill ${filter === "all" ? "filter-pill--active" : ""}`}
+            onClick={() => setFilter("all")}
+          >
+            <span>All</span>
+            <span className="filter-pill__count">{bots.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "remote"}
+            className={`filter-pill ${filter === "remote" ? "filter-pill--active" : ""}`}
+            onClick={() => setFilter("remote")}
+          >
+            <span>24/7</span>
+            <span className="filter-pill__count">{remoteCount}</span>
+          </button>
+        </div>
+      )}
 
       <ScrollArea className="min-h-0 flex-1">
         <nav className="sidebar__nav" aria-label="Bot list">
@@ -308,59 +310,57 @@ export function Sidebar({
         </nav>
       </ScrollArea>
 
-      <div className="sidebar__daemon-bar">
-        <div className="sidebar__daemon-status">
-          <Badge
-            tone={daemonOnline ? "success" : "neutral"}
-            live={daemonOnline}
-            dot={!daemonOnline}
-            size="sm"
-            title={daemonTooltip}
-          >
-            {daemonOnline ? "Daemon online" : "Daemon offline"}
-          </Badge>
-          {(daemonStatus?.total_pending_approvals ?? 0) > 0 && (
-            <Badge
-              tone="warning"
-              size="sm"
-              count={daemonStatus?.total_pending_approvals ?? 0}
-              aria-label={`${daemonStatus?.total_pending_approvals} queued headless approvals`}
-              title={`${daemonStatus?.total_pending_approvals} queued headless approval(s)`}
+      <div className="sidebar__daemon-wrap">
+        <div className={`daemon-pill ${daemonOnline ? "daemon-pill--online" : ""}`}>
+          <div className="daemon-pill__info" title={daemonTooltip}>
+            <span
+              className={`daemon-pill__dot ${daemonOnline ? "daemon-pill__dot--online" : ""}`}
+              aria-hidden="true"
             />
-          )}
-        </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="h-7 gap-1.5 rounded-[7px] px-2.5 text-xs"
-              disabled={daemonBusy}
-              aria-busy={daemonBusy}
-              onClick={onToggleDaemon}
-              aria-label={
-                daemonOnline
-                  ? `Stop local 24/7 daemon (${daemonTooltip})`
-                  : `Start local 24/7 daemon (${daemonTooltip})`
-              }
-            >
-              <Power size={13} strokeWidth={1.5} aria-hidden="true" />
-              <span>
-                {daemonBusy
-                  ? daemonOnline
-                    ? "Stopping"
-                    : "Starting"
-                  : daemonOnline
-                    ? "Stop"
-                    : "Start"}
+            <span className="daemon-pill__label">
+              {daemonOnline ? "24/7 Daemon" : "Daemon offline"}
+            </span>
+            {(daemonStatus?.total_pending_approvals ?? 0) > 0 && (
+              <span
+                className="daemon-pill__pending"
+                aria-label={`${daemonStatus?.total_pending_approvals} queued headless approvals`}
+                title={`${daemonStatus?.total_pending_approvals} queued headless approval(s)`}
+              >
+                {daemonStatus?.total_pending_approvals}
               </span>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top" className="max-w-64">
-            {daemonTooltip}
-          </TooltipContent>
-        </Tooltip>
+            )}
+          </div>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className={`daemon-pill__btn ${daemonOnline ? "daemon-pill__btn--stop" : ""}`}
+                disabled={daemonBusy}
+                aria-busy={daemonBusy}
+                onClick={onToggleDaemon}
+                aria-label={
+                  daemonOnline
+                    ? `Stop local 24/7 daemon (${daemonTooltip})`
+                    : `Start local 24/7 daemon (${daemonTooltip})`
+                }
+              >
+                <Power size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>
+                  {daemonBusy
+                    ? daemonOnline
+                      ? "Stopping"
+                      : "Starting"
+                    : daemonOnline
+                      ? "Stop"
+                      : "Start"}
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="max-w-64">
+              {daemonTooltip}
+            </TooltipContent>
+          </Tooltip>
+        </div>
       </div>
     </aside>
   );
