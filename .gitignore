@@ -19,3 +19,6 @@ workspace_state.json
 # OS files
 .DS_Store
 Thumbs.db
+
+# UI reference screenshots (untracked)
+docs/references/

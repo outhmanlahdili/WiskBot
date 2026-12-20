@@ -1,7 +1,33 @@
-import type { RefObject } from "react";
-import { AlertTriangle, Folder, Moon, Plus, Power, Search, Sun } from "lucide-react";
-import type { BotSummary, DaemonStatusResponse, WorkspaceInfo } from "../types/bot";
+import { useState, type KeyboardEvent, type RefObject } from "react";
+import {
+  AlertTriangle,
+  Bot,
+  Command as CommandIcon,
+  KeyRound,
+  Laptop,
+  Plus,
+  Power,
+  Search,
+  Server,
+} from "@/components/icons";
+import type { BotSummary, DaemonStatusResponse } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Kbd } from "@/components/ui/kbd-clean";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { SegmentedControl } from "@/components/ui/segmented-control-clean";
+import { Separator } from "@/components/ui/separator";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
+type SidebarFilter = "all" | "remote";
 
 function formatUptime(secs: number): string {
   if (secs < 60) return `${secs}s`;
@@ -17,16 +43,16 @@ interface SidebarProps {
   selectedBotId: string | null;
   streamingBotIds: string[];
   pendingApprovalBotIds: string[];
+  lastPreviewByBot: Record<string, string | undefined>;
   searchQuery: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
-  theme: "light" | "dark";
-  workspaceInfo: WorkspaceInfo | null;
   daemonStatus: DaemonStatusResponse | null;
   daemonBusy: boolean;
   onSearchChange: (value: string) => void;
   onSelectBot: (botId: string) => void;
   onOpenNewBot: () => void;
-  onToggleTheme: () => void;
+  onOpenCommandPalette: () => void;
+  onOpenProviderSettings: () => void;
   onToggleDaemon: () => void;
 }
 
@@ -35,150 +61,245 @@ export function Sidebar({
   selectedBotId,
   streamingBotIds,
   pendingApprovalBotIds,
+  lastPreviewByBot,
   searchQuery,
   searchInputRef,
-  theme,
-  workspaceInfo,
   daemonStatus,
   daemonBusy,
   onSearchChange,
   onSelectBot,
   onOpenNewBot,
-  onToggleTheme,
+  onOpenCommandPalette,
+  onOpenProviderSettings,
   onToggleDaemon,
 }: SidebarProps) {
+  const [filter, setFilter] = useState<SidebarFilter>("all");
+
   const query = searchQuery.trim().toLowerCase();
-  const filteredBots = query
-    ? bots.filter(
-        (bot) =>
-          bot.name.toLowerCase().includes(query) ||
-          bot.id.toLowerCase().includes(query) ||
-          bot.role.toLowerCase().includes(query) ||
-          bot.description.toLowerCase().includes(query),
-      )
-    : bots;
+  const remoteCount = bots.filter((b) => b.execution_target === "remote").length;
+
+  const visibleBots = bots.filter((bot) => {
+    if (filter === "remote" && bot.execution_target !== "remote") return false;
+    if (!query) return true;
+    return (
+      bot.name.toLowerCase().includes(query) ||
+      bot.id.toLowerCase().includes(query) ||
+      bot.role.toLowerCase().includes(query) ||
+      bot.description.toLowerCase().includes(query)
+    );
+  });
 
   const daemonOnline = Boolean(daemonStatus?.online);
-  const daemonTooltip = daemonOnline && daemonStatus
-    ? `wiskbot-daemon running on 127.0.0.1:${daemonStatus.port} · uptime ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} active 24/7 bot(s)`
-    : "wiskbot-daemon offline — start locally to run 24/7 scheduled bots";
+  const daemonTooltip =
+    daemonOnline && daemonStatus
+      ? `wiskbot-daemon on 127.0.0.1:${daemonStatus.port} · uptime ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} active 24/7 bot(s)`
+      : "wiskbot-daemon offline — start locally for 24/7 scheduled bots";
+
+  function handleListKeyDown(e: KeyboardEvent<HTMLElement>, botId: string) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const idx = visibleBots.findIndex((b) => b.id === botId);
+    if (idx === -1) return;
+    e.preventDefault();
+    const nextIdx =
+      e.key === "ArrowDown"
+        ? (idx + 1) % visibleBots.length
+        : (idx - 1 + visibleBots.length) % visibleBots.length;
+    onSelectBot(visibleBots[nextIdx].id);
+  }
+
+  function renderBotPreview(bot: BotSummary, isStreaming: boolean, needsApproval: boolean): string {
+    if (bot.status.kind === "invalid_config") {
+      return "Config needs repair";
+    }
+    if (needsApproval) {
+      return "Waiting for approval";
+    }
+    if (isStreaming) {
+      return "Thinking...";
+    }
+    const last = lastPreviewByBot[bot.id];
+    if (last && last.length > 0) {
+      return last;
+    }
+    return bot.role || bot.description || `bots/${bot.id}/`;
+  }
 
   return (
     <aside className="sidebar" aria-label="Bot workspace sidebar">
-      <header className="sidebar__header">
-        <div className="sidebar__brand">
-          <BotAvatar avatarId="wisk" name="WiskBot" size="sm" decorative />
-          <span className="sidebar__brand-name">WiskBot</span>
-        </div>
-
-        <button
-          type="button"
-          className="btn btn--icon"
-          onClick={onToggleTheme}
-          aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-          title={theme === "light" ? "Dark mode" : "Light mode"}
-        >
-          {theme === "light" ? <Moon size={15} aria-hidden="true" /> : <Sun size={15} aria-hidden="true" />}
-        </button>
-      </header>
-
-      <div className="sidebar__controls">
-        <div className="search-box">
-          <Search size={14} className="search-box__icon" aria-hidden="true" />
+      <div className="sidebar__top-bar">
+        <div className="sidebar__search-box">
+          <Search
+            size={14}
+            strokeWidth={1.5}
+            className="text-muted-foreground shrink-0"
+            aria-hidden="true"
+          />
           <input
             ref={searchInputRef}
             type="search"
-            className="search-box__input"
-            placeholder="Search bots... (Ctrl+K)"
+            className="sidebar__search-input"
+            placeholder="Search"
             aria-label="Search bots"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
           />
+          {!searchQuery && <Kbd keys={["mod", "K"]} size="sm" />}
         </div>
 
-        <button
-          type="button"
-          className="btn btn--primary btn--full"
-          onClick={onOpenNewBot}
-        >
-          <Plus size={15} aria-hidden="true" />
-          <span>New Bot</span>
-        </button>
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="rounded-lg text-muted-foreground hover:text-foreground"
+                  aria-label="Create or quick actions"
+                >
+                  <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent>Create or jump</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuItem onSelect={onOpenNewBot}>
+              <Bot aria-hidden="true" />
+              <span>New local bot</span>
+              <DropdownMenuShortcut>Ctrl+N</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={onOpenCommandPalette}>
+              <CommandIcon aria-hidden="true" />
+              <span>Quick switcher</span>
+              <DropdownMenuShortcut>Ctrl+K</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onOpenProviderSettings}>
+              <KeyRound aria-hidden="true" />
+              <span>Providers &amp; Keys</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
-      <div className="sidebar__list-header">
-        <span>Bots</span>
-        <span>{filteredBots.length}</span>
+      <div className="sidebar__tabs-bar">
+        <SegmentedControl<SidebarFilter>
+          aria-label="Filter bots"
+          kind="tabs"
+          variant="underline"
+          size="sm"
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: "All", count: bots.length },
+            {
+              value: "remote",
+              label: "24/7",
+              count: remoteCount > 0 ? remoteCount : undefined,
+            },
+          ]}
+        />
       </div>
 
-      <nav className="sidebar__list" aria-label="Bot list">
-        {filteredBots.length === 0 ? (
-          <div className="sidebar__empty">
-            {bots.length === 0 ? "No bots yet. Create one to get started." : "No bots match your search."}
-          </div>
-        ) : (
-          filteredBots.map((bot) => {
-            const isSelected = bot.id === selectedBotId;
-            const isBotStreaming = streamingBotIds.includes(bot.id);
-            const needsApproval = pendingApprovalBotIds.includes(bot.id);
-            const errorMessage =
-              bot.status.kind === "invalid_config" ? bot.status.message : null;
+      <ScrollArea className="min-h-0 flex-1">
+      <nav className="sidebar__nav overflow-visible" aria-label="Bot list">
+        <div className="sidebar__list">
+          {visibleBots.length === 0 ? (
+            <div className="sidebar__empty sidebar__empty--quiet">
+              {bots.length === 0
+                ? "No bots yet — click + to create one"
+                : filter === "remote"
+                  ? "No bots in 24/7 Daemon mode"
+                  : "No bots match your search"}
+            </div>
+          ) : (
+            visibleBots.map((bot) => {
+              const isSelected = bot.id === selectedBotId;
+              const isBotStreaming = streamingBotIds.includes(bot.id);
+              const needsApproval = pendingApprovalBotIds.includes(bot.id);
+              const errorMessage =
+                bot.status.kind === "invalid_config" ? bot.status.message : null;
+              const previewText = renderBotPreview(bot, isBotStreaming, needsApproval);
 
-            return (
-              <button
-                key={bot.id}
-                type="button"
-                className={`bot-item ${isSelected ? "bot-item--active" : ""}`}
-                onClick={() => onSelectBot(bot.id)}
-                aria-current={isSelected ? "page" : undefined}
-              >
-                <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="md" decorative />
-                <div className="bot-item__body">
-                  <div className="bot-item__top">
-                    <span className="bot-item__name">
-                      {bot.name}
-                      {needsApproval ? (
-                        <span
-                          className="sidebar__approval-dot"
-                          role="img"
-                          title="Waiting for approval"
-                          aria-label="Waiting for approval"
-                        />
-                      ) : isBotStreaming ? (
-                        <span
-                          className="sidebar__stream-dot"
-                          role="img"
-                          title="Generating response"
-                          aria-label="Generating response"
-                        />
-                      ) : null}
-                    </span>
+              return (
+                <button
+                  key={bot.id}
+                  type="button"
+                  className={`bot-row ${isSelected ? "bot-row--active" : ""}`}
+                  onClick={() => onSelectBot(bot.id)}
+                  onKeyDown={(e) => handleListKeyDown(e, bot.id)}
+                  aria-current={isSelected ? "page" : undefined}
+                >
+                  <span className="bot-row__avatar-wrap">
+                    <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="md" decorative />
                     {errorMessage ? (
-                      <span className="badge badge--error" title={errorMessage}>
-                        <AlertTriangle size={10} aria-hidden="true" />
-                        Error
-                      </span>
-                    ) : (
                       <span
-                        className={`badge ${
-                          bot.execution_target === "remote" ? "badge--remote" : "badge--local"
-                        }`}
-                      >
-                        {bot.execution_target === "remote" ? "24/7" : "Local"}
-                      </span>
-                    )}
-                  </div>
-                  <span className="bot-item__preview">
-                    {bot.role || bot.description || `bots/${bot.id}/`}
+                        className="bot-row__corner-dot bot-row__corner-dot--error"
+                        aria-label="Config error"
+                      />
+                    ) : needsApproval ? (
+                      <span
+                        className="bot-row__corner-dot bot-row__corner-dot--approval"
+                        aria-label="Waiting for approval"
+                      />
+                    ) : isBotStreaming ? (
+                      <span
+                        className="bot-row__corner-dot bot-row__corner-dot--streaming"
+                        aria-label="Generating response"
+                      />
+                    ) : null}
                   </span>
-                </div>
-              </button>
-            );
-          })
-        )}
-      </nav>
 
-      <div className="sidebar__daemon-bar" title={daemonTooltip}>
+                  <div className="bot-row__body">
+                    <div className="bot-row__top">
+                      <span className="bot-row__name">{bot.name}</span>
+                      {errorMessage ? (
+                        <AlertTriangle
+                          size={14}
+                          strokeWidth={1.5}
+                          className="bot-item__mode-icon bot-item__mode-icon--error"
+                          aria-label={errorMessage}
+                        />
+                      ) : bot.execution_target === "remote" ? (
+                        <Server
+                          size={14}
+                          strokeWidth={1.5}
+                          className="bot-item__mode-icon bot-item__mode-icon--remote"
+                          aria-label="24/7 Daemon"
+                        />
+                      ) : (
+                        <Laptop
+                          size={14}
+                          strokeWidth={1.5}
+                          className="bot-item__mode-icon"
+                          aria-label="Local"
+                        />
+                      )}
+                    </div>
+                    <span
+                      className={`bot-row__preview ${
+                        needsApproval
+                          ? "bot-item__preview--warn"
+                          : errorMessage
+                            ? "bot-item__preview--error"
+                            : ""
+                      }`}
+                    >
+                      {previewText}
+                    </span>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </nav>
+      </ScrollArea>
+
+      <Separator />
+
+      <div className="sidebar__daemon-bar">
         <div className="sidebar__daemon-status">
           <span
             className={`status-dot ${daemonOnline ? "" : "status-dot--muted"}`}
@@ -189,45 +310,45 @@ export function Sidebar({
           </span>
           {(daemonStatus?.total_pending_approvals ?? 0) > 0 && (
             <span
-              className="badge badge--warn"
-              title={`${daemonStatus?.total_pending_approvals} queued headless approval(s) awaiting review`}
+              className="sidebar__queue-count"
+              title={`${daemonStatus?.total_pending_approvals} queued headless approval(s)`}
             >
               {daemonStatus?.total_pending_approvals}
             </span>
           )}
         </div>
-        <button
-          type="button"
-          className="sidebar__daemon-btn"
-          disabled={daemonBusy}
-          aria-busy={daemonBusy}
-          onClick={onToggleDaemon}
-          aria-label={
-            daemonOnline
-              ? `Stop local 24/7 daemon (${daemonTooltip})`
-              : `Start local 24/7 daemon (${daemonTooltip})`
-          }
-          title={daemonTooltip}
-        >
-          <Power size={11} aria-hidden="true" />
-          <span>
-            {daemonBusy
-              ? daemonOnline
-                ? "Stopping..."
-                : "Starting..."
-              : daemonOnline
-                ? "Stop"
-                : "Start"}
-          </span>
-        </button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={daemonBusy}
+              aria-busy={daemonBusy}
+              onClick={onToggleDaemon}
+              aria-label={
+                daemonOnline
+                  ? `Stop local 24/7 daemon (${daemonTooltip})`
+                  : `Start local 24/7 daemon (${daemonTooltip})`
+              }
+            >
+              <Power size={14} strokeWidth={1.5} aria-hidden="true" />
+              <span>
+                {daemonBusy
+                  ? daemonOnline
+                    ? "Stopping"
+                    : "Starting"
+                  : daemonOnline
+                    ? "Stop"
+                    : "Start"}
+              </span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top" className="max-w-64">
+            {daemonTooltip}
+          </TooltipContent>
+        </Tooltip>
       </div>
-
-      <footer className="sidebar__footer" title={workspaceInfo?.bots_dir || "Local bots workspace"}>
-        <Folder size={13} aria-hidden="true" className="sidebar__footer-icon" />
-        <span className="sidebar__footer-path">
-          {workspaceInfo ? workspaceInfo.bots_dir : "Local workspace"}
-        </span>
-      </footer>
     </aside>
   );
 }

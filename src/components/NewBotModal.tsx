@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { Laptop, Server, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Laptop, Server } from "@/components/icons";
 import { AVATAR_OPTIONS } from "../assets/avatars";
 import type { CreateBotRequest, ExecutionTarget } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control-clean";
+import { Textarea } from "@/components/ui/textarea";
 
 const WINDOWS_RESERVED = new Set([
   "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
@@ -59,56 +70,22 @@ export function NewBotModal({
   const [description, setDescription] = useState("");
   const [avatarId, setAvatarId] = useState("wisk");
   const [executionTarget, setExecutionTarget] = useState<ExecutionTarget>("local");
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const modalRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const avatarBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
+  // Radix Dialog handles focus trap, Escape and focus restore; we only reset the form.
   useEffect(() => {
     if (!open) return;
-    previousFocusRef.current = document.activeElement as HTMLElement | null;
     setName("");
     setCustomId("");
     setRole("");
     setDescription("");
     setAvatarId("wisk");
     setExecutionTarget("local");
-
-    const timer = window.setTimeout(() => nameRef.current?.focus(), 20);
-    return () => {
-      window.clearTimeout(timer);
-      previousFocusRef.current?.focus();
-    };
+    setShowAdvanced(false);
   }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) {
-        onClose();
-        return;
-      }
-      if (e.key === "Tab" && modalRef.current) {
-        const focusables = modalRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), textarea:not([disabled]), select:not([disabled])',
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, busy, onClose]);
-
-  if (!open) return null;
 
   const trimmedCustomId = customId.trim();
   const explicitIdError = trimmedCustomId ? validateExplicitId(trimmedCustomId) : null;
@@ -125,6 +102,7 @@ export function NewBotModal({
     if (nextIdx !== null) {
       e.preventDefault();
       setAvatarId(AVATAR_OPTIONS[nextIdx].id);
+      avatarBtnRefs.current[nextIdx]?.focus();
     }
   }
 
@@ -143,33 +121,26 @@ export function NewBotModal({
   }
 
   return (
-    <div
-      className="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose();
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !busy) onClose();
       }}
     >
-      <div
-        ref={modalRef}
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="new-bot-modal-title"
+      <DialogContent
+        className="modal modal--creator gap-0 p-0 sm:max-w-none"
+        showCloseButton={!busy}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          nameRef.current?.focus();
+        }}
       >
-        <header className="modal__header">
-          <h2 id="new-bot-modal-title" className="modal__title">
-            Create New Bot
-          </h2>
-          <button
-            type="button"
-            className="btn btn--icon"
-            onClick={onClose}
-            disabled={busy}
-            aria-label="Close modal"
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-        </header>
+        <DialogHeader className="modal__header">
+          <DialogTitle className="modal__title">Create new bot</DialogTitle>
+          <DialogDescription className="sr-only">
+            Name your bot, pick a mascot, and create its local folder.
+          </DialogDescription>
+        </DialogHeader>
 
         <form className="modal__form" onSubmit={handleSubmit}>
           <div className="modal__body">
@@ -179,75 +150,58 @@ export function NewBotModal({
               </div>
             )}
 
+            <div className="creator-preview">
+              <BotAvatar
+                avatarId={avatarId}
+                name={name.trim() || "New bot"}
+                size="xl"
+                decorative
+              />
+              <div className="creator-preview__meta">
+                <span className="creator-preview__name">{name.trim() || "New bot"}</span>
+                <span className="creator-preview__path">
+                  {role.trim() || "Local assistant"} · <code>bots/{previewId}/</code>
+                </span>
+              </div>
+            </div>
+
             <div className="field">
               <label className="field__label" htmlFor="new-bot-name">
-                Bot Name
+                Name
               </label>
-              <input
+              <Input
                 ref={nameRef}
                 id="new-bot-name"
-                className="input"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Docs Writer"
+                placeholder="Bot name"
                 required
               />
             </div>
 
             <div className="field">
-              <label className="field__label" htmlFor="new-bot-id">
-                Folder ID (optional)
-              </label>
-              <input
-                id="new-bot-id"
-                className="input"
-                value={customId}
-                onChange={(e) => setCustomId(e.target.value)}
-                placeholder={derivedSlug || "docs-writer"}
-              />
-              {explicitIdError ? (
-                <span className="field__hint field__hint--error">{explicitIdError}</span>
-              ) : (
-                <span className="field__hint">
-                  Stored locally at <code>bots/{previewId}/</code>
-                </span>
-              )}
-            </div>
-
-            <div className="field">
               <label className="field__label" htmlFor="new-bot-role">
-                Role
+                Role (optional)
               </label>
-              <input
+              <Input
                 id="new-bot-role"
-                className="input"
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                placeholder="e.g. Technical Documentation Editor"
+                placeholder="e.g. Technical documentation & review"
               />
             </div>
 
             <div className="field">
-              <label className="field__label" htmlFor="new-bot-desc">
-                Description
-              </label>
-              <textarea
-                id="new-bot-desc"
-                className="textarea"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Brief summary of this bot's purpose"
-              />
-            </div>
-
-            <div className="field">
-              <span className="field__label">Avatar</span>
-              <div className="avatar-picker" role="radiogroup" aria-label="Choose avatar">
+              <span className="field__label">Mascot</span>
+              <div className="avatar-picker avatar-picker--centered" role="radiogroup" aria-label="Choose avatar">
                 {AVATAR_OPTIONS.map((opt, idx) => {
                   const selected = avatarId === opt.id;
                   return (
                     <button
                       key={opt.id}
+                      ref={(el) => {
+                        avatarBtnRefs.current[idx] = el;
+                      }}
                       type="button"
                       role="radio"
                       aria-checked={selected}
@@ -265,51 +219,89 @@ export function NewBotModal({
               </div>
             </div>
 
-            <div className="field">
-              <span className="field__label" id="new-bot-target-label">
-                Execution Target
-              </span>
-              <div className="segmented" role="group" aria-labelledby="new-bot-target-label">
-                <button
-                  type="button"
-                  aria-pressed={executionTarget === "local"}
-                  className={`segmented__btn ${
-                    executionTarget === "local" ? "segmented__btn--active" : ""
-                  }`}
-                  onClick={() => setExecutionTarget("local")}
-                >
-                  <Laptop size={13} aria-hidden="true" />
-                  <span>Local (0 DH)</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={executionTarget === "remote"}
-                  className={`segmented__btn ${
-                    executionTarget === "remote" ? "segmented__btn--active" : ""
-                  }`}
-                  onClick={() => setExecutionTarget("remote")}
-                >
-                  <Server size={13} aria-hidden="true" />
-                  <span>24/7 Daemon</span>
-                </button>
-              </div>
+            <div className="creator-advanced">
+              <button
+                type="button"
+                className="creator-advanced__toggle"
+                aria-expanded={showAdvanced}
+                onClick={() => setShowAdvanced((v) => !v)}
+              >
+                {showAdvanced ? (
+                  <ChevronDown size={13} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={13} aria-hidden="true" />
+                )}
+                <span>Folder ID, description &amp; execution mode</span>
+              </button>
+
+              {showAdvanced && (
+                <div className="creator-advanced__body">
+                  <div className="field">
+                    <label className="field__label" htmlFor="new-bot-id">
+                      Custom Folder ID
+                    </label>
+                    <Input
+                      id="new-bot-id"
+                      value={customId}
+                      onChange={(e) => setCustomId(e.target.value)}
+                      placeholder={derivedSlug || "my-bot"}
+                    />
+                    {explicitIdError ? (
+                      <span className="field__hint field__hint--error">{explicitIdError}</span>
+                    ) : (
+                      <span className="field__hint">
+                        Creates <code>bots/{previewId}/</code> with editable Markdown &amp; JSON.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="field">
+                    <label className="field__label" htmlFor="new-bot-desc">
+                      Description
+                    </label>
+                    <Textarea
+                      id="new-bot-desc"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Short note about what this bot focuses on"
+                    />
+                  </div>
+
+                  <div className="field">
+                    <span className="field__label" id="new-bot-target-label">
+                      Execution Mode
+                    </span>
+                    <SegmentedControl<ExecutionTarget>
+                      aria-labelledby="new-bot-target-label"
+                      variant="tray"
+                      size="sm"
+                      fullWidth
+                      value={executionTarget}
+                      onChange={setExecutionTarget}
+                      options={[
+                        { value: "local", label: "Local", icon: <Laptop size={14} strokeWidth={1.5} /> },
+                        { value: "remote", label: "24/7 Daemon", icon: <Server size={14} strokeWidth={1.5} /> },
+                      ]}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
           <footer className="modal__footer">
-            <button type="button" className="btn" onClick={onClose} disabled={busy}>
+            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
-              className="btn btn--primary"
-              disabled={busy || !name.trim() || Boolean(explicitIdError)}
+              disabled={!name.trim() || busy || Boolean(explicitIdError)}
             >
-              {busy ? "Creating..." : "Create Bot"}
-            </button>
+              {busy ? "Creating" : "Create Bot"}
+            </Button>
           </footer>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

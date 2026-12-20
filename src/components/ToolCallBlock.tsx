@@ -1,100 +1,207 @@
-import {
-  Brain,
-  ChevronRight,
-  FileEdit,
-  FileText,
-  FolderOpen,
-  ShieldAlert,
-  Terminal,
-} from "lucide-react";
+import { FolderOpen } from "@/components/icons";
+import { ToolBash } from "@/components/ui/chatcn/tool-bash";
+import { ToolCall } from "@/components/ui/chatcn/tool-call";
+import { ToolFileRead } from "@/components/ui/chatcn/tool-file-read";
+import { ToolFileWrite } from "@/components/ui/chatcn/tool-file-write";
+import { ToolMemory } from "@/components/ui/chatcn/tool-memory";
+import type { ToolDisplayState } from "@/lib/chatcn-types";
 import type { ToolCallRecord } from "../types/bot";
 
 interface ToolCallBlockProps {
   record: ToolCallRecord;
+  onOpenMemory?: () => void;
 }
 
-function toolIcon(tool: string) {
-  switch (tool) {
-    case "write_file":
-      return FileEdit;
-    case "run_command":
-      return Terminal;
-    case "read_file":
-      return FileText;
-    case "list_dir":
-      return FolderOpen;
-    case "update_memory":
-      return Brain;
-    default:
-      return ShieldAlert;
-  }
-}
-
-function decisionBadge(record: ToolCallRecord): { label: string; className: string } {
+function mapToolState(record: ToolCallRecord): {
+  state: ToolDisplayState;
+  statusLabel?: string;
+  errorText?: string;
+} {
   if (record.decision === "denied") {
-    return { label: "Denied", className: "badge--error" };
+    return {
+      state: "output-denied",
+      statusLabel: "Denied",
+    };
   }
   if (record.decision === "blocked") {
-    return { label: "Blocked", className: "badge--warn" };
+    return {
+      state: "output-error",
+      statusLabel: "Blocked",
+      errorText: record.output || "Blocked by workspace policy.",
+    };
   }
   if (record.decision === "queued") {
-    return { label: "Queued", className: "badge--warn" };
+    return {
+      state: "approval-requested",
+      statusLabel: "Queued",
+    };
   }
   if (!record.ok) {
-    return { label: "Error", className: "badge--error" };
+    return {
+      state: "output-error",
+      errorText: record.output || "The tool returned an error.",
+    };
   }
-  switch (record.decision) {
-    case "approved_once":
-      return { label: "Approved", className: "badge--local" };
-    case "allowed_session":
-      return { label: "Session Allowed", className: "badge--local" };
-    default:
-      return { label: "Auto", className: "badge--local" };
-  }
+  return {
+    state: "output-available",
+  };
 }
 
-function singleLineSnippet(preview: string): string {
-  const firstLine = preview.split(/\r?\n/)[0]?.trim() ?? "";
-  return firstLine.length > 64 ? `${firstLine.slice(0, 61)}...` : firstLine;
+function parseReadFilePath(preview: string): string | undefined {
+  const first = preview.split(/\r?\n/)[0]?.trim() ?? "";
+  const match = first.match(/^Path(?:\s*\([^)]*\))?:\s*(.+)$/i);
+  return match?.[1]?.trim() || (first || undefined);
 }
 
-export function ToolCallBlock({ record }: ToolCallBlockProps) {
-  const Icon = toolIcon(record.tool);
-  const badge = decisionBadge(record);
-  const snippet = singleLineSnippet(record.arguments_preview);
-  const shouldAutoExpand =
-    !record.ok ||
-    record.decision === "denied" ||
-    record.decision === "blocked" ||
-    record.decision === "queued";
+function parseWriteFilePreview(preview: string): { path?: string; content?: string } {
+  const sep = preview.indexOf("\n\n");
+  const header = (sep >= 0 ? preview.slice(0, sep) : preview).trim();
+  const body = sep >= 0 ? preview.slice(sep + 2) : undefined;
+  const match = header.match(/^Path:\s*(.+?)(?:\s*\(\d+\s*bytes,\s*\d+\s*lines?\))?$/i);
+  return {
+    path: match?.[1]?.trim() || (header || undefined),
+    content: body,
+  };
+}
 
+function parseRunCommand(preview: string, output: string): {
+  command?: string;
+  exitCode?: number;
+} {
+  const first = preview.split(/\r?\n/)[0]?.trim() ?? "";
+  const cmdMatch = first.match(/^Command:\s*(.+)$/i);
+  const command = cmdMatch?.[1]?.trim() || (first || undefined);
+  const exitMatch = output.match(/exit(?:\s+code|\s+status)?[:=\s]+(-?\d+)/i);
+  const exitCode = exitMatch ? Number.parseInt(exitMatch[1], 10) : undefined;
+  return {
+    command,
+    exitCode: Number.isNaN(exitCode) ? undefined : exitCode,
+  };
+}
+
+function parseMemoryPreview(preview: string): {
+  action: "save" | "update";
+  memory?: string;
+} {
+  const sep = preview.indexOf("\n\n");
+  const header = (sep >= 0 ? preview.slice(0, sep) : preview).trim();
+  const body = sep >= 0 ? preview.slice(sep + 2).trim() : preview.trim();
+  const isReplace = /mode:\s*replace/i.test(header);
+  return {
+    action: isReplace ? "update" : "save",
+    memory: body || undefined,
+  };
+}
+
+function parseListDirPath(preview: string): string | undefined {
+  const first = preview.split(/\r?\n/)[0]?.trim() ?? "";
+  const match = first.match(/^Directory:\s*(.+)$/i);
+  return match?.[1]?.trim() || (first || undefined);
+}
+
+export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
+  const { state, statusLabel, errorText } = mapToolState(record);
+  const defaultOpen = record.decision === "queued";
+
+  if (record.tool === "read_file") {
+    const path = parseReadFilePath(record.arguments_preview);
+    return (
+      <ToolFileRead
+        name="read_file"
+        state={state}
+        statusLabel={statusLabel}
+        errorText={errorText}
+        path={path}
+        content={state === "output-available" ? record.output : undefined}
+        defaultOpen={defaultOpen}
+        className="w-full"
+      />
+    );
+  }
+
+  if (record.tool === "write_file") {
+    const { path, content } = parseWriteFilePreview(record.arguments_preview);
+    return (
+      <ToolFileWrite
+        name="write_file"
+        state={state}
+        statusLabel={statusLabel}
+        errorText={errorText}
+        path={path}
+        content={content}
+        overwrite
+        defaultOpen={defaultOpen}
+        className="w-full"
+      />
+    );
+  }
+
+  if (record.tool === "run_command") {
+    const { command, exitCode } = parseRunCommand(record.arguments_preview, record.output);
+    return (
+      <ToolBash
+        name="run_command"
+        state={state}
+        statusLabel={statusLabel}
+        errorText={errorText}
+        command={command}
+        output={state === "output-available" ? record.output : undefined}
+        stderr={state === "output-error" ? record.output : undefined}
+        exitCode={exitCode ?? (state === "output-available" ? 0 : undefined)}
+        defaultOpen={defaultOpen}
+        className="w-full"
+      />
+    );
+  }
+
+  if (record.tool === "update_memory") {
+    const { action, memory } = parseMemoryPreview(record.arguments_preview);
+    return (
+      <ToolMemory
+        name="update_memory"
+        state={state}
+        statusLabel={statusLabel}
+        errorText={errorText}
+        action={action}
+        memory={memory}
+        onManage={onOpenMemory}
+        defaultOpen={defaultOpen}
+        className="w-full"
+      />
+    );
+  }
+
+  if (record.tool === "list_dir") {
+    const dir = parseListDirPath(record.arguments_preview);
+    return (
+      <ToolCall
+        name="list_dir"
+        title="Listed folder"
+        detail={dir}
+        icon={<FolderOpen size={15} strokeWidth={1.6} aria-hidden="true" />}
+        state={state}
+        statusLabel={statusLabel}
+        errorText={errorText}
+        input={record.arguments_preview}
+        output={state === "output-available" ? record.output || "(empty)" : undefined}
+        defaultOpen={defaultOpen}
+        className="w-full"
+      />
+    );
+  }
+
+  const firstLine = record.arguments_preview.split(/\r?\n/)[0]?.trim() ?? "";
   return (
-    <details className="tool-block" open={shouldAutoExpand}>
-      <summary className="tool-block__summary">
-        <ChevronRight size={13} className="tool-block__chevron" aria-hidden="true" />
-        <Icon size={13} aria-hidden="true" />
-        <span className="tool-block__name">{record.tool}</span>
-        {snippet && <span className="tool-block__snippet">{snippet}</span>}
-        <span className={`badge ${badge.className}`}>{badge.label}</span>
-      </summary>
-
-      <div className="tool-block__body">
-        <div className="tool-block__section">
-          <span className="tool-block__label">Input</span>
-          <pre className="tool-block__code">
-            <code>{record.arguments_preview}</code>
-          </pre>
-        </div>
-
-        <div className="tool-block__section">
-          <span className="tool-block__label">
-            {record.ok ? "Result" : "Outcome"}
-          </span>
-          <pre className="tool-block__code">
-            <code>{record.output || "(no output)"}</code>
-          </pre>
-        </div>
-      </div>
-    </details>
+    <ToolCall
+      name={record.tool}
+      detail={firstLine || undefined}
+      state={state}
+      statusLabel={statusLabel}
+      errorText={errorText}
+      input={record.arguments_preview || undefined}
+      output={state === "output-available" ? record.output || "(no output)" : undefined}
+      defaultOpen={defaultOpen}
+      className="w-full"
+    />
   );
 }

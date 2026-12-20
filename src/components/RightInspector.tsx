@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Clock,
   FolderOpen,
   Laptop,
@@ -11,7 +13,8 @@ import {
   Server,
   ShieldCheck,
   Trash2,
-} from "lucide-react";
+  X,
+} from "@/components/icons";
 import {
   formatBackendError,
   isTauriRuntime,
@@ -31,6 +34,22 @@ import type {
   UpdateBotConfigRequest,
 } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
+import { EntityChip } from "@/components/atoms/EntityChip";
+import { Badge } from "@/components/ui/badge-clean";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control-clean";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Separator } from "@/components/ui/separator";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const PRESET_PROVIDERS = [
   { value: "ollama", label: "Ollama (Local)" },
@@ -47,7 +66,15 @@ const SCHEDULE_PRESETS = [
   { label: "Weekdays 09:00", expr: "0 9 * * 1-5" },
 ];
 
-const TAB_ORDER: InspectorTab[] = ["details", "skill", "memory", "config"];
+type PrimarySection = "details" | "routines" | "files";
+type FileSubTab = "skill" | "memory" | "config";
+type EditGroup = "identity" | "model" | "workspace" | "danger" | null;
+
+const FILE_SUBTABS: Array<{ id: FileSubTab; label: string }> = [
+  { id: "skill", label: "SKILL.md" },
+  { id: "memory", label: "MEMORY.md" },
+  { id: "config", label: "config.json" },
+];
 
 function normalizeEol(value: string): string {
   return value.replace(/\r\n/g, "\n");
@@ -63,6 +90,13 @@ function formatShortTimestamp(iso: string | null | undefined): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function folderBasename(pathStr: string): string {
+  const trimmed = pathStr.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return "None";
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed;
 }
 
 function routinesEqual(a: RoutineConfig[], b: RoutineConfig[]): boolean {
@@ -93,6 +127,7 @@ interface RightInspectorProps {
   rawConfigError: string | null;
   daemonStatus: DaemonStatusResponse | null;
   runningRoutines: Record<string, boolean>;
+  onClose: () => void;
   onTabChange: (tab: InspectorTab) => void;
   onDirtyChange: (dirty: boolean) => void;
   onSaveConfig: (botId: string, update: UpdateBotConfigRequest) => Promise<boolean>;
@@ -113,6 +148,7 @@ export function RightInspector({
   rawConfigError,
   daemonStatus,
   runningRoutines,
+  onClose,
   onTabChange,
   onDirtyChange,
   onSaveConfig,
@@ -122,6 +158,10 @@ export function RightInspector({
   onDeleteBot,
   onTriggerRoutine,
 }: RightInspectorProps) {
+  const [routinesActive, setRoutinesActive] = useState(false);
+  const [lastFileTab, setLastFileTab] = useState<FileSubTab>("skill");
+  const [expandedGroup, setExpandedGroup] = useState<EditGroup>("workspace");
+
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [description, setDescription] = useState("");
@@ -158,12 +198,21 @@ export function RightInspector({
   const verifyReqRef = useRef<number>(0);
   const scheduleCheckSeqRef = useRef<number>(0);
   const avatarBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
-    details: null,
-    skill: null,
-    memory: null,
-    config: null,
-  });
+
+  // Track external jumps to `skill` / `memory` / `config` tabs.
+  useEffect(() => {
+    if (activeTab === "skill" || activeTab === "memory" || activeTab === "config") {
+      setLastFileTab(activeTab);
+      setRoutinesActive(false);
+    }
+  }, [activeTab]);
+
+  const primarySection: PrimarySection =
+    activeTab === "details" ? (routinesActive ? "routines" : "details") : "files";
+  const activeFileTab: FileSubTab =
+    activeTab === "skill" || activeTab === "memory" || activeTab === "config"
+      ? activeTab
+      : lastFileTab;
 
   const syncDetailsFromBot = (target: BotDetails) => {
     const cfg = target.config;
@@ -193,7 +242,6 @@ export function RightInspector({
     setRawConfigDraft(normalizeEol(target.raw_config));
   };
 
-  // Reset all tab drafts ONLY when switching bots or on explicit workspace reload.
   useEffect(() => {
     setConfirmDelete(false);
     if (!bot) {
@@ -213,7 +261,6 @@ export function RightInspector({
     }
   }, [bot, reloadVersion, configSyncVersion]);
 
-  // Sync ONLY Details + rawConfigDraft whenever config.json is saved externally.
   useEffect(() => {
     if (!bot) return;
     if (syncedConfigVersionRef.current !== configSyncVersion) {
@@ -222,7 +269,6 @@ export function RightInspector({
     }
   }, [bot, configSyncVersion]);
 
-  // Sync MEMORY.md draft when `update_memory` tool runs, preserving any unsaved user edits.
   useEffect(() => {
     if (!bot || memorySyncVersion === 0) return;
     const nextDisk = normalizeEol(bot.memory_md);
@@ -235,7 +281,6 @@ export function RightInspector({
     }
   }, [bot, memorySyncVersion, memoryDraft]);
 
-  // Live-validate schedule expression inside the Add Schedule builder (clears stale result immediately).
   useEffect(() => {
     const seq = ++scheduleCheckSeqRef.current;
     if (!addingRoutine || !isTauriRuntime()) {
@@ -317,8 +362,9 @@ export function RightInspector({
   const rawConfigDirty = bot
     ? normalizeEol(rawConfigDraft) !== normalizeEol(bot.raw_config)
     : false;
+  const filesDirty = skillDirty || memoryDirty || rawConfigDirty;
 
-  const anyDirty = detailsDirty || builderDirty || skillDirty || memoryDirty || rawConfigDirty;
+  const anyDirty = detailsDirty || builderDirty || filesDirty;
 
   useEffect(() => {
     onDirtyChange(anyDirty);
@@ -330,9 +376,25 @@ export function RightInspector({
   );
 
   const daemonBotInfo = useMemo(
-    () => (bot && daemonStatus ? daemonStatus.active_bots.find((b) => b.id === bot.id) ?? null : null),
+    () =>
+      bot && daemonStatus
+        ? daemonStatus.active_bots.find((b) => b.id === bot.id) ?? null
+        : null,
     [bot, daemonStatus],
   );
+
+  function selectPrimary(next: PrimarySection) {
+    if (next === "details") {
+      setRoutinesActive(false);
+      onTabChange("details");
+    } else if (next === "routines") {
+      setRoutinesActive(true);
+      onTabChange("details");
+    } else {
+      setRoutinesActive(false);
+      onTabChange(lastFileTab);
+    }
+  }
 
   function handleAddRoutine() {
     const cleanName = newRoutineName.trim();
@@ -341,11 +403,12 @@ export function RightInspector({
     if (!cleanName || !cleanCron || !cleanPrompt) return;
     if (scheduleCheck && !scheduleCheck.valid) return;
 
-    const baseSlug = cleanName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32) || "routine";
+    const baseSlug =
+      cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32) || "routine";
     let candidateId = baseSlug;
     let suffix = 2;
     while (routines.some((r) => r.id === candidateId)) {
@@ -429,22 +492,6 @@ export function RightInspector({
     }
   }
 
-  function handleTabKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, current: InspectorTab) {
-    const idx = TAB_ORDER.indexOf(current);
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TAB_ORDER.length;
-    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
-    else if (e.key === "Home") nextIdx = 0;
-    else if (e.key === "End") nextIdx = TAB_ORDER.length - 1;
-
-    if (nextIdx !== null) {
-      e.preventDefault();
-      const nextTab = TAB_ORDER[nextIdx];
-      onTabChange(nextTab);
-      tabRefs.current[nextTab]?.focus();
-    }
-  }
-
   function handleAvatarKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIdx: number | null = null;
     if (e.key === "ArrowRight" || e.key === "ArrowDown") {
@@ -459,6 +506,10 @@ export function RightInspector({
     }
   }
 
+  function toggleGroup(group: Exclude<EditGroup, null>) {
+    setExpandedGroup((prev) => (prev === group ? null : group));
+  }
+
   if (!bot) {
     return (
       <aside className="inspector" aria-label="Bot inspector">
@@ -469,61 +520,100 @@ export function RightInspector({
               <p className="inspector__subtitle">Select a bot to inspect local files</p>
             </div>
           </div>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onClose}
+                aria-label="Close inspector"
+              >
+                <X aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Close inspector (Ctrl+\)</TooltipContent>
+          </Tooltip>
         </header>
       </aside>
     );
   }
 
   const displayName = bot.config?.name || bot.id;
+  const enabledRoutinesCount = routines.filter((r) => r.enabled).length;
+  const memorySummary =
+    bot.has_memory_md && bot.memory_md.trim().length > 0 ? "Saved" : "Nothing yet";
+  const skillSummary =
+    bot.has_skill_md && bot.skill_md.trim().length > 0 ? "Configured" : "None";
+  const workspaceSummary = allowedRoot.trim() ? folderBasename(allowedRoot) : "None";
+  const permissionSummary = readFiles ? "Auto-read · Ask writes" : "Ask all";
 
   return (
     <aside className="inspector" aria-label="Bot inspector">
-      <header className="inspector__header">
-        <div className="inspector__header-left">
-          <BotAvatar avatarId={avatarId} name={displayName} size="sm" decorative />
-          <div className="inspector__title-wrap">
-            <h2 className="inspector__title">{displayName}</h2>
-            <p className="inspector__subtitle">bots/{bot.id}/</p>
-          </div>
+      <header className="inspector__profile">
+        <div className="inspector__profile-actions">
+          {anyDirty && (
+            <Badge tone="warning" dot title="Unsaved changes">
+              Unsaved
+            </Badge>
+          )}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onClose}
+                aria-label="Close inspector"
+              >
+                <X size={16} strokeWidth={1.5} aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Close inspector (Ctrl+\)</TooltipContent>
+          </Tooltip>
         </div>
-        {anyDirty && <span className="badge">Unsaved</span>}
+
+        <BotAvatar avatarId={avatarId} name={displayName} size="lg" decorative />
+        <h2 className="inspector__profile-name">{displayName}</h2>
+        <p className="inspector__profile-role">{role || "Local assistant"}</p>
+        <EntityChip name={`bots/${bot.id}/`} monogram="/" color="var(--brand-forest)" />
       </header>
 
-      <div className="inspector__tabs" role="tablist" aria-label="Inspector sections">
-        {(
-          [
-            { id: "details", label: "Details", dirty: detailsDirty },
-            { id: "skill", label: "SKILL", dirty: skillDirty },
-            { id: "memory", label: "MEMORY", dirty: memoryDirty },
-            { id: "config", label: "Config", dirty: rawConfigDirty },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            ref={(el) => {
-              tabRefs.current[tab.id] = el;
-            }}
-            id={`inspector-tab-${tab.id}`}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            aria-controls={`inspector-panel-${tab.id}`}
-            tabIndex={activeTab === tab.id ? 0 : -1}
-            className={`tab-btn ${activeTab === tab.id ? "tab-btn--active" : ""}`}
-            onClick={() => onTabChange(tab.id)}
-            onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
-          >
-            {tab.label}
-            {tab.dirty ? " *" : ""}
-          </button>
-        ))}
+      <div className="inspector__tabs-bar">
+        <SegmentedControl<PrimarySection>
+          aria-label="Inspector sections"
+          kind="tabs"
+          variant="underline"
+          size="sm"
+          fullWidth
+          value={primarySection}
+          onChange={selectPrimary}
+          options={[
+            {
+              value: "details",
+              label: detailsDirty ? "Details ·" : "Details",
+              controls: "inspector-panel-details",
+            },
+            {
+              value: "routines",
+              label: builderDirty ? "Routines ·" : "Routines",
+              count: enabledRoutinesCount > 0 ? enabledRoutinesCount : undefined,
+              controls: "inspector-panel-routines",
+            },
+            {
+              value: "files",
+              label: filesDirty ? "Files ·" : "Files",
+              controls: "inspector-panel-files",
+            },
+          ]}
+        />
       </div>
 
-      {activeTab === "details" && (
+      {primarySection === "details" && (
         <form
           id="inspector-panel-details"
           role="tabpanel"
-          aria-labelledby="inspector-tab-details"
+          aria-labelledby="inspector-primary-details"
           className="inspector__body"
           onSubmit={handleSaveDetails}
           onKeyDown={handleFormKeyDown}
@@ -535,102 +625,572 @@ export function RightInspector({
                 <div>
                   <p className="banner__title">Structured editor unavailable</p>
                   <p className="banner__text">
-                    Fix the JSON syntax in the Config tab first. Your existing file was not overwritten.
+                    Fix the JSON syntax in <code>config.json</code> first. Your file was not
+                    overwritten.
                   </p>
                 </div>
               </div>
-              <button type="button" className="btn" onClick={() => onTabChange("config")}>
-                Open Config
-              </button>
+              <Button
+                type="button"
+                variant="outline" size="sm"
+                onClick={() => {
+                  setLastFileTab("config");
+                  onTabChange("config");
+                }}
+              >
+                Open config.json
+              </Button>
             </div>
           ) : (
             <>
-              <div className="field">
-                <label className="field__label" htmlFor="bot-name-input">
-                  Name
-                </label>
-                <input
-                  id="bot-name-input"
-                  className="input"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
-                />
-              </div>
-
-              <div className="field">
-                <label className="field__label" htmlFor="bot-role-input">
-                  Role
-                </label>
-                <input
-                  id="bot-role-input"
-                  className="input"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                  placeholder="e.g. Software Engineer & Debugger"
-                />
-              </div>
-
-              <div className="field">
-                <label className="field__label" htmlFor="bot-desc-input">
-                  Description
-                </label>
-                <textarea
-                  id="bot-desc-input"
-                  className="textarea"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Short description of what this bot handles"
-                />
-              </div>
-
-              <div className="field">
-                <span className="field__label">Avatar</span>
-                <div className="avatar-picker" role="radiogroup" aria-label="Select bot avatar">
-                  {AVATAR_OPTIONS.map((opt, idx) => {
-                    const selected = avatarId === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        ref={(el) => {
-                          avatarBtnRefs.current[idx] = el;
-                        }}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        aria-label={opt.label}
-                        tabIndex={
-                          selected ||
-                          (!AVATAR_OPTIONS.some((a) => a.id === avatarId) && idx === 0)
-                            ? 0
-                            : -1
-                        }
-                        title={opt.label}
-                        className={`avatar-option ${selected ? "avatar-option--selected" : ""}`}
-                        onClick={() => setAvatarId(opt.id)}
-                        onKeyDown={(e) => handleAvatarKeyDown(e, idx)}
-                      >
-                        <BotAvatar avatarId={opt.id} name={opt.label} size="sm" decorative />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="divider" />
-              <div className="section-heading-row">
-                <h3 className="section-heading">24/7 Mode &amp; Schedules</h3>
-                <span
-                  className={`badge ${daemonStatus?.online ? "badge--local" : "badge--warn"}`}
+              <div className="inspector-summary-group" aria-label="Bot summary">
+                <button
+                  type="button"
+                  className="inspector-summary-row"
+                  aria-expanded={expandedGroup === "identity"}
+                  onClick={() => toggleGroup("identity")}
                 >
-                  {daemonStatus?.online ? "Daemon Online" : "Daemon Offline"}
-                </span>
+                  <span className="inspector-summary-row__label">Name &amp; role</span>
+                  <span className="inspector-summary-row__right">
+                    <span className="inspector-summary-row__val">{role || "Assistant"}</span>
+                    {expandedGroup === "identity" ? (
+                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="inspector-summary-row"
+                  aria-expanded={expandedGroup === "model"}
+                  onClick={() => toggleGroup("model")}
+                >
+                  <span className="inspector-summary-row__label">Model</span>
+                  <span className="inspector-summary-row__right">
+                    <span className="inspector-summary-row__val inspector-summary-row__val--mono">
+                      {modelId}
+                    </span>
+                    {expandedGroup === "model" ? (
+                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="inspector-summary-row"
+                  aria-expanded={expandedGroup === "workspace"}
+                  onClick={() => toggleGroup("workspace")}
+                >
+                  <span className="inspector-summary-row__label">Workspace folder</span>
+                  <span className="inspector-summary-row__right">
+                    <span
+                      className={`inspector-summary-row__val ${
+                        allowedRoot.trim() ? "" : "inspector-summary-row__val--muted"
+                      }`}
+                    >
+                      {workspaceSummary}
+                    </span>
+                    {expandedGroup === "workspace" ? (
+                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="inspector-summary-row"
+                  aria-expanded={expandedGroup === "workspace"}
+                  onClick={() => toggleGroup("workspace")}
+                >
+                  <span className="inspector-summary-row__label">Permissions</span>
+                  <span className="inspector-summary-row__right">
+                    <span className="inspector-summary-row__val">{permissionSummary}</span>
+                    {expandedGroup === "workspace" ? (
+                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                  </span>
+                </button>
               </div>
 
+              <div className="inspector-summary-group" aria-label="Bot brain files and schedules">
+                <button
+                  type="button"
+                  className="inspector-summary-row"
+                  onClick={() => {
+                    setLastFileTab("skill");
+                    onTabChange("skill");
+                  }}
+                >
+                  <span className="inspector-summary-row__label">Instructions (SKILL.md)</span>
+                  <span className="inspector-summary-row__right">
+                    <span className="inspector-summary-row__val inspector-summary-row__val--muted">
+                      {skillSummary}
+                    </span>
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="inspector-summary-row"
+                  onClick={() => {
+                    setLastFileTab("memory");
+                    onTabChange("memory");
+                  }}
+                >
+                  <span className="inspector-summary-row__label">What it remembers</span>
+                  <span className="inspector-summary-row__right">
+                    <span className="inspector-summary-row__val inspector-summary-row__val--muted">
+                      {memorySummary}
+                    </span>
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="inspector-summary-row"
+                  onClick={() => selectPrimary("routines")}
+                >
+                  <span className="inspector-summary-row__label">Routines &amp; 24/7</span>
+                  <span className="inspector-summary-row__right">
+                    <span className="inspector-summary-row__val inspector-summary-row__val--muted">
+                      {executionTarget === "remote"
+                        ? enabledRoutinesCount > 0
+                          ? `24/7 · ${enabledRoutinesCount} active`
+                          : "24/7 Daemon"
+                        : routines.length > 0
+                          ? `Local · ${routines.length} saved`
+                          : "Local"}
+                    </span>
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </span>
+                </button>
+              </div>
+
+              {/* Active inline editor — opened from the summary rows above (no duplicate accordion clutter) */}
+              {expandedGroup === "workspace" && (
+                <div className="inspector-section">
+                  <button
+                    type="button"
+                    className="inspector-section__toggle"
+                    aria-expanded="true"
+                    onClick={() => toggleGroup("workspace")}
+                  >
+                    <span>Workspace &amp; Tool Safety</span>
+                    <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                  <div className="inspector-section__body">
+                    <div className="field">
+                      <label className="field__label" htmlFor="bot-workspace-input">
+                        Allowed Workspace Folder
+                      </label>
+                      <div className="key-input-row">
+                        <Input
+                          id="bot-workspace-input"
+                          value={allowedRoot}
+                          onChange={(e) => {
+                            verifyReqRef.current += 1;
+                            setAllowedRoot(e.target.value);
+                            setDirCheck(null);
+                          }}
+                          placeholder="e.g. C:\Users\you\Projects\my-app"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline" size="sm"
+                          disabled={checkingDir || !allowedRoot.trim()}
+                          onClick={async () => {
+                            if (!isTauriRuntime()) {
+                              setDirCheck({
+                                valid: false,
+                                canonical_path: null,
+                                message: "Directory verification requires the Tauri desktop app.",
+                              });
+                              return;
+                            }
+                            const reqId = ++verifyReqRef.current;
+                            const inputSnapshot = allowedRoot.trim();
+                            setCheckingDir(true);
+                            try {
+                              const res = await verifyDirectoryPath(inputSnapshot);
+                              if (verifyReqRef.current !== reqId) return;
+                              setDirCheck(res);
+                              if (res.valid && res.canonical_path) {
+                                setAllowedRoot(res.canonical_path);
+                              }
+                            } catch (err) {
+                              if (verifyReqRef.current !== reqId) return;
+                              setDirCheck({
+                                valid: false,
+                                canonical_path: null,
+                                message: formatBackendError(err),
+                              });
+                            } finally {
+                              if (verifyReqRef.current === reqId) {
+                                setCheckingDir(false);
+                              }
+                            }
+                          }}
+                        >
+                          <FolderOpen size={12} aria-hidden="true" />
+                          <span>{checkingDir ? "..." : "Verify"}</span>
+                        </Button>
+                      </div>
+                      {dirCheck ? (
+                        <span
+                          className={`field__hint ${
+                            dirCheck.valid ? "field__hint--ok" : "field__hint--error"
+                          }`}
+                        >
+                          {dirCheck.valid
+                            ? detailsDirty
+                              ? "Valid folder — click Save Changes to apply."
+                              : "Valid folder ready for scoped tools."
+                            : dirCheck.message}
+                        </span>
+                      ) : (
+                        <span className="field__hint">
+                          File and shell tools stay confined to this folder. Leave blank to disable.
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="field-row">
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-read-policy">
+                          Read files
+                        </label>
+                        <Select
+                          value={readFiles ? "auto" : "ask"}
+                          onValueChange={(v) => setReadFiles(v === "auto")}
+                        >
+                          <SelectTrigger id="bot-read-policy" className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="auto">Auto-allow in scope</SelectItem>
+                            <SelectItem value="ask">Ask first</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-memory-policy">
+                          MEMORY.md
+                        </label>
+                        <Select
+                          value={updateMemoryMode}
+                          onValueChange={(v) => setUpdateMemoryMode(v as PermissionMode)}
+                        >
+                          <SelectTrigger id="bot-memory-policy" className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="ask">Ask first</SelectItem>
+                            <SelectItem value="allow">Auto-allow</SelectItem>
+                            <SelectItem value="deny">Deny</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="safety-strip">
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      <span>
+                        <strong>Write files</strong> and <strong>Shell commands</strong> always
+                        require explicit approval.
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {expandedGroup === "model" && (
+                <div className="inspector-section">
+                  <button
+                    type="button"
+                    className="inspector-section__toggle"
+                    aria-expanded="true"
+                    onClick={() => toggleGroup("model")}
+                  >
+                    <span>Model Routing</span>
+                    <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                  <div className="inspector-section__body">
+                    <div className="field-row">
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-provider-select">
+                          Provider
+                        </label>
+                        <Select value={provider} onValueChange={setProvider}>
+                          <SelectTrigger id="bot-provider-select" className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {PRESET_PROVIDERS.map((opt) => (
+                              <SelectItem key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </SelectItem>
+                            ))}
+                            {isCustomProvider && (
+                              <SelectItem value={provider}>{provider} (Custom)</SelectItem>
+                            )}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-model-input">
+                          Model ID
+                        </label>
+                        <Input
+                          id="bot-model-input"
+                          value={modelId}
+                          onChange={(e) => setModelId(e.target.value)}
+                          placeholder="llama3.2"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="field-row">
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-baseurl-input">
+                          Endpoint URL
+                        </label>
+                        <Input
+                          id="bot-baseurl-input"
+                          value={baseUrl}
+                          onChange={(e) => setBaseUrl(e.target.value)}
+                          placeholder="Provider default"
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-ctx-input">
+                          Context Window
+                        </label>
+                        <Input
+                          id="bot-ctx-input"
+                          type="number"
+                          min={1024}
+                          max={2000000}
+                          step={1024}
+                          value={contextWindow}
+                          onChange={(e) => setContextWindow(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {expandedGroup === "identity" && (
+                <div className="inspector-section">
+                  <button
+                    type="button"
+                    className="inspector-section__toggle"
+                    aria-expanded="true"
+                    onClick={() => toggleGroup("identity")}
+                  >
+                    <span>Identity &amp; Avatar</span>
+                    <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                  <div className="inspector-section__body">
+                    <div className="field">
+                      <label className="field__label" htmlFor="bot-name-input">
+                        Name
+                      </label>
+                      <Input
+                        id="bot-name-input"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        required
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label className="field__label" htmlFor="bot-role-input">
+                        Role
+                      </label>
+                      <Input
+                        id="bot-role-input"
+                        value={role}
+                        onChange={(e) => setRole(e.target.value)}
+                        placeholder="e.g. Software Engineer & Debugger"
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label className="field__label" htmlFor="bot-desc-input">
+                        Description
+                      </label>
+                      <Textarea
+                        id="bot-desc-input"
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        placeholder="Short summary of what this bot handles"
+                      />
+                    </div>
+
+                    <div className="field">
+                      <span className="field__label">Avatar</span>
+                      <div className="avatar-picker" role="radiogroup" aria-label="Select bot avatar">
+                        {AVATAR_OPTIONS.map((opt, idx) => {
+                          const selected = avatarId === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              ref={(el) => {
+                                avatarBtnRefs.current[idx] = el;
+                              }}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              aria-label={opt.label}
+                              tabIndex={
+                                selected ||
+                                (!AVATAR_OPTIONS.some((a) => a.id === avatarId) && idx === 0)
+                                  ? 0
+                                  : -1
+                              }
+                              title={opt.label}
+                              className={`avatar-option ${
+                                selected ? "avatar-option--selected" : ""
+                              }`}
+                              onClick={() => setAvatarId(opt.id)}
+                              onKeyDown={(e) => handleAvatarKeyDown(e, idx)}
+                            >
+                              <BotAvatar avatarId={opt.id} name={opt.label} size="sm" decorative />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {detailsDirty && (
+                <div className="inspector__footer-bar inspector__footer-bar--sticky">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => syncDetailsFromBot(bot)}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>Reset</span>
+                  </Button>
+
+                  <Button
+                    type="submit"
+                    disabled={busy || !name.trim()}
+                  >
+                    <Save size={13} aria-hidden="true" />
+                    <span>{busy ? "Saving..." : "Save Changes"}</span>
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+
+          <Separator className="my-1" />
+
+          <div className="inspector-section inspector-section--danger">
+            <button
+              type="button"
+              className="inspector-section__toggle inspector-section__toggle--danger"
+              aria-expanded={expandedGroup === "danger"}
+              onClick={() => toggleGroup("danger")}
+            >
+              <span>Delete Bot</span>
+              {expandedGroup === "danger" ? (
+                <ChevronDown size={14} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={14} aria-hidden="true" />
+              )}
+            </button>
+            {expandedGroup === "danger" && (
+              <div className="inspector-section__body">
+                <p className="danger-zone__desc">
+                  Permanently removes <code>bots/{bot.id}/</code> including{" "}
+                  <code>config.json</code>, <code>SKILL.md</code>, and <code>MEMORY.md</code>.
+                </p>
+                {!confirmDelete ? (
+                  <Button
+                    type="button"
+                    variant="outline" size="sm" className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={busy}
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>Delete Bot Folder</span>
+                  </Button>
+                ) : (
+                  <div className="danger-zone__actions">
+                    <Button
+                      type="button"
+                      variant="outline" size="sm" className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      disabled={busy}
+                      onClick={() => void onDeleteBot(bot.id)}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      <span>{busy ? "Deleting..." : `Confirm Delete "${displayName}"`}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline" size="sm"
+                      disabled={busy}
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </form>
+      )}
+
+      {primarySection === "routines" && (
+        <form
+          id="inspector-panel-routines"
+          role="tabpanel"
+          aria-labelledby="inspector-primary-routines"
+          className="inspector__body"
+          onSubmit={handleSaveDetails}
+          onKeyDown={handleFormKeyDown}
+        >
+          {!bot.config ? (
+            <p className="field__hint">
+              Repair <code>config.json</code> in the Files tab before managing routines.
+            </p>
+          ) : (
+            <>
               <div className="field">
-                <span className="field__label" id="inspector-target-label">
-                  Execution Mode
-                </span>
+                <div className="section-heading-row">
+                  <span className="field__label" id="inspector-target-label">
+                    Execution Mode
+                  </span>
+                  <span className="routine-daemon-state">
+                    <span
+                      className={`status-dot ${daemonStatus?.online ? "" : "status-dot--muted"}`}
+                      aria-hidden="true"
+                    />
+                    <span>{daemonStatus?.online ? "Daemon Online" : "Daemon Offline"}</span>
+                  </span>
+                </div>
                 <div className="segmented" role="group" aria-labelledby="inspector-target-label">
                   <button
                     type="button"
@@ -655,57 +1215,51 @@ export function RightInspector({
                     <span>24/7 Daemon</span>
                   </button>
                 </div>
-                <span className="field__hint">
-                  {executionTarget === "remote"
-                    ? "Managed by wiskbot-daemon. Gated writes/commands queue as Pending Approvals."
-                    : "Runs interactively inside the desktop app. Switch to 24/7 Daemon for background routines."}
-                </span>
               </div>
 
               {routines.length > 0 && executionTarget === "local" && (
                 <div className="local-schedule-notice" role="status">
-                  <span>
-                    Schedules only execute while this bot is set to <strong>24/7 Daemon</strong> mode.
-                  </span>
-                  <button
+                  <span>Switch to 24/7 Daemon mode so schedules run automatically.</span>
+                  <Button
                     type="button"
-                    className="btn btn--sm"
+                    variant="outline" size="sm"
                     onClick={() => setExecutionTarget("remote")}
                   >
                     Switch to 24/7
-                  </button>
+                  </Button>
                 </div>
               )}
 
               <div className="schedule-toggles">
                 <label className="checkbox-row">
-                  <input
-                    type="checkbox"
+                  <Switch
                     checked={scheduleEnabled}
-                    onChange={(e) => setScheduleEnabled(e.target.checked)}
+                    onCheckedChange={setScheduleEnabled}
                   />
                   <span>Enable scheduled runs</span>
                 </label>
                 <label className={`checkbox-row ${!scheduleEnabled ? "checkbox-row--muted" : ""}`}>
-                  <input
-                    type="checkbox"
+                  <Switch
                     checked={catchUpMissed}
                     disabled={!scheduleEnabled}
-                    onChange={(e) => setCatchUpMissed(e.target.checked)}
+                    onCheckedChange={setCatchUpMissed}
                   />
-                  <span>Catch up missed runs on wake/start</span>
+                  <span>Catch up missed runs on wake</span>
                 </label>
               </div>
 
               <div className="routine-list">
                 {routines.length === 0 ? (
-                  <p className="field__hint">
-                    No routines yet. Add an interval (<code>@every 1h</code>) or UTC cron schedule.
+                  <p className="routine-empty-copy">
+                    Routines are recurring tasks this bot runs on a schedule. Gated write or shell
+                    actions pause safely for your approval.
                   </p>
                 ) : (
                   routines.map((routine) => {
                     const liveRoutine = daemonBotInfo?.routines.find((r) => r.id === routine.id);
-                    const diskRoutine = bot.config?.schedule.routines.find((r) => r.id === routine.id);
+                    const diskRoutine = bot.config?.schedule.routines.find(
+                      (r) => r.id === routine.id,
+                    );
                     const isSavedUnchanged = Boolean(
                       diskRoutine &&
                         diskRoutine.name === routine.name &&
@@ -730,11 +1284,9 @@ export function RightInspector({
                       <div key={routine.id} className="routine-item">
                         <div className="routine-item__top">
                           <label className="routine-item__title" title={routine.name}>
-                            <input
-                              type="checkbox"
+                            <Switch
                               checked={routine.enabled}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
+                              onCheckedChange={(checked) => {
                                 setRoutines((prev) =>
                                   prev.map((r) =>
                                     r.id === routine.id ? { ...r, enabled: checked } : r,
@@ -746,7 +1298,7 @@ export function RightInspector({
                           </label>
                           <div className="routine-item__badges">
                             {!isSavedUnchanged && <span className="badge badge--warn">Unsaved</span>}
-                            <span className="badge badge--mono">{routine.cron}</span>
+                            <code className="routine-item__cron">{routine.cron}</code>
                           </div>
                         </div>
 
@@ -760,23 +1312,23 @@ export function RightInspector({
 
                           <div className="routine-item__actions">
                             {daemonStatus?.online && isSavedUnchanged && (
-                              <button
+                              <Button
                                 type="button"
-                                className="btn btn--sm"
+                                variant="outline" size="sm"
                                 disabled={busy || detailsDirty || botHasActiveRun}
                                 aria-busy={isRunning}
                                 title={
                                   detailsDirty
-                                    ? "Save pending changes before triggering this routine"
+                                    ? "Save pending changes before triggering"
                                     : botHasActiveRun
-                                      ? "Another routine is currently running on this bot"
-                                      : "Trigger this routine immediately via wiskbot-daemon"
+                                      ? "Another routine is running on this bot"
+                                      : "Run now via wiskbot-daemon"
                                 }
                                 onClick={() => void onTriggerRoutine(bot.id, routine.id)}
                               >
                                 <Play size={11} aria-hidden="true" />
                                 <span>{isRunning ? "Running..." : "Run"}</span>
-                              </button>
+                              </Button>
                             )}
                             <button
                               type="button"
@@ -797,14 +1349,14 @@ export function RightInspector({
                 )}
 
                 {!addingRoutine ? (
-                  <button
+                  <Button
                     type="button"
-                    className="btn btn--sm"
+                    variant="outline" size="sm"
                     onClick={() => setAddingRoutine(true)}
                   >
                     <Plus size={12} aria-hidden="true" />
-                    <span>Add Schedule</span>
-                  </button>
+                    <span>New Routine</span>
+                  </Button>
                 ) : (
                   <div
                     className="routine-builder"
@@ -820,11 +1372,10 @@ export function RightInspector({
                   >
                     <div className="field">
                       <label className="field__label" htmlFor="new-routine-name">
-                        Routine Name
+                        Name
                       </label>
-                      <input
+                      <Input
                         id="new-routine-name"
-                        className="input"
                         value={newRoutineName}
                         onChange={(e) => setNewRoutineName(e.target.value)}
                         onKeyDown={(e) => {
@@ -839,7 +1390,7 @@ export function RightInspector({
 
                     <div className="field">
                       <label className="field__label" htmlFor="new-routine-cron">
-                        Interval or Cron (UTC)
+                        Schedule (UTC)
                       </label>
                       <div className="preset-chip-row" role="group" aria-label="Schedule presets">
                         {SCHEDULE_PRESETS.map((preset) => {
@@ -857,9 +1408,8 @@ export function RightInspector({
                           );
                         })}
                       </div>
-                      <input
+                      <Input
                         id="new-routine-cron"
-                        className="input input--mono"
                         value={newRoutineCron}
                         aria-invalid={Boolean(scheduleCheck && !scheduleCheck.valid)}
                         aria-describedby="new-routine-cron-hint"
@@ -902,9 +1452,8 @@ export function RightInspector({
                       <label className="field__label" htmlFor="new-routine-prompt">
                         Prompt
                       </label>
-                      <textarea
+                      <Textarea
                         id="new-routine-prompt"
-                        className="textarea"
                         value={newRoutinePrompt}
                         onChange={(e) => setNewRoutinePrompt(e.target.value)}
                         placeholder="Summarize recent workspace changes and note action items."
@@ -912,9 +1461,9 @@ export function RightInspector({
                     </div>
 
                     <div className="routine-builder__actions">
-                      <button
+                      <Button
                         type="button"
-                        className="btn btn--sm"
+                        variant="outline" size="sm"
                         onClick={() => {
                           scheduleCheckSeqRef.current += 1;
                           setAddingRoutine(false);
@@ -923,10 +1472,10 @@ export function RightInspector({
                         }}
                       >
                         Cancel
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
-                        className="btn btn--primary btn--sm"
+                        size="sm"
                         disabled={
                           validatingSchedule ||
                           !newRoutineName.trim() ||
@@ -937,452 +1486,221 @@ export function RightInspector({
                         onClick={handleAddRoutine}
                       >
                         Add to Draft
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 )}
               </div>
 
-              <div className="divider" />
-              <h3 className="section-heading">Model Routing</h3>
-
-              <div className="field-row">
-                <div className="field">
-                  <label className="field__label" htmlFor="bot-provider-select">
-                    Provider
-                  </label>
-                  <select
-                    id="bot-provider-select"
-                    className="select"
-                    value={provider}
-                    onChange={(e) => setProvider(e.target.value)}
-                  >
-                    {PRESET_PROVIDERS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                    {isCustomProvider && (
-                      <option value={provider}>{provider} (Custom)</option>
-                    )}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label className="field__label" htmlFor="bot-model-input">
-                    Model ID
-                  </label>
-                  <input
-                    id="bot-model-input"
-                    className="input"
-                    value={modelId}
-                    onChange={(e) => setModelId(e.target.value)}
-                    placeholder="llama3.2"
-                  />
-                </div>
-              </div>
-
-              <div className="field-row">
-                <div className="field">
-                  <label className="field__label" htmlFor="bot-baseurl-input">
-                    Endpoint URL (optional)
-                  </label>
-                  <input
-                    id="bot-baseurl-input"
-                    className="input"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="Provider default"
-                  />
-                </div>
-
-                <div className="field">
-                  <label className="field__label" htmlFor="bot-ctx-input">
-                    Context Window
-                  </label>
-                  <input
-                    id="bot-ctx-input"
-                    type="number"
-                    min={1024}
-                    max={2000000}
-                    step={1024}
-                    className="input"
-                    value={contextWindow}
-                    onChange={(e) => setContextWindow(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="divider" />
-              <h3 className="section-heading">Workspace & Tool Safety</h3>
-
-              <div className="field">
-                <label className="field__label" htmlFor="bot-workspace-input">
-                  Allowed Workspace Folder
-                </label>
-                <div className="key-input-row">
-                  <input
-                    id="bot-workspace-input"
-                    className="input"
-                    value={allowedRoot}
-                    onChange={(e) => {
-                      verifyReqRef.current += 1;
-                      setAllowedRoot(e.target.value);
-                      setDirCheck(null);
-                    }}
-                    placeholder="e.g. C:\Users\you\Projects\my-app"
-                  />
-                  <button
+              {detailsDirty && (
+                <div className="inspector__footer-bar inspector__footer-bar--sticky">
+                  <Button
                     type="button"
-                    className="btn btn--sm"
-                    disabled={checkingDir || !allowedRoot.trim()}
-                    onClick={async () => {
-                      if (!isTauriRuntime()) {
-                        setDirCheck({
-                          valid: false,
-                          canonical_path: null,
-                          message: "Directory verification requires the Tauri desktop runtime.",
-                        });
-                        return;
-                      }
-                      const reqId = ++verifyReqRef.current;
-                      const inputSnapshot = allowedRoot.trim();
-                      setCheckingDir(true);
-                      try {
-                        const res = await verifyDirectoryPath(inputSnapshot);
-                        if (verifyReqRef.current !== reqId) return;
-                        setDirCheck(res);
-                        if (res.valid && res.canonical_path) {
-                          setAllowedRoot(res.canonical_path);
-                        }
-                      } catch (err) {
-                        if (verifyReqRef.current !== reqId) return;
-                        setDirCheck({
-                          valid: false,
-                          canonical_path: null,
-                          message: formatBackendError(err),
-                        });
-                      } finally {
-                        if (verifyReqRef.current === reqId) {
-                          setCheckingDir(false);
-                        }
-                      }
-                    }}
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => syncDetailsFromBot(bot)}
                   >
-                    <FolderOpen size={12} aria-hidden="true" />
-                    <span>{checkingDir ? "..." : "Verify"}</span>
-                  </button>
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>Reset</span>
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={busy || !name.trim()}
+                  >
+                    <Save size={13} aria-hidden="true" />
+                    <span>{busy ? "Saving..." : "Save Schedules"}</span>
+                  </Button>
                 </div>
-                {dirCheck ? (
-                  <span
-                    className={`field__hint ${dirCheck.valid ? "field__hint--ok" : "field__hint--error"}`}
-                  >
-                    {dirCheck.valid
-                      ? detailsDirty
-                        ? "Valid directory — click Save Changes to apply."
-                        : "Valid directory ready for scoped tools."
-                      : dirCheck.message}
-                  </span>
-                ) : (
-                  <span className="field__hint">
-                    File and shell tools are strictly restricted to this folder. Leave empty to disable workspace tools.
-                  </span>
-                )}
-              </div>
-
-              <div className="field-row">
-                <div className="field">
-                  <label className="field__label" htmlFor="bot-read-policy">
-                    Read Files / List Dir
-                  </label>
-                  <select
-                    id="bot-read-policy"
-                    className="select"
-                    value={readFiles ? "auto" : "ask"}
-                    onChange={(e) => setReadFiles(e.target.value === "auto")}
-                  >
-                    <option value="auto">Auto-allow in scope</option>
-                    <option value="ask">Ask before reading</option>
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label className="field__label" htmlFor="bot-memory-policy">
-                    Update MEMORY.md
-                  </label>
-                  <select
-                    id="bot-memory-policy"
-                    className="select"
-                    value={updateMemoryMode}
-                    onChange={(e) => setUpdateMemoryMode(e.target.value as PermissionMode)}
-                  >
-                    <option value="ask">Ask (Recommended)</option>
-                    <option value="allow">Allow automatically</option>
-                    <option value="deny">Deny</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="safety-strip">
-                <ShieldCheck size={14} aria-hidden="true" />
-                <span>
-                  <strong>Write files</strong> &amp; <strong>Shell commands</strong> always require explicit inline approval.
-                </span>
-              </div>
-
-              <div
-                className={`inspector__footer-bar ${
-                  detailsDirty ? "inspector__footer-bar--sticky" : ""
-                }`}
-              >
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!detailsDirty || busy}
-                  onClick={() => syncDetailsFromBot(bot)}
-                >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  <span>Reset</span>
-                </button>
-
-                <button
-                  type="submit"
-                  className="btn btn--primary"
-                  disabled={!detailsDirty || busy || !name.trim()}
-                >
-                  <Save size={13} aria-hidden="true" />
-                  <span>{busy ? "Saving..." : "Save Changes"}</span>
-                </button>
-              </div>
+              )}
             </>
           )}
-
-          <div className="divider" />
-
-          <div className="danger-zone">
-            <h3 className="danger-zone__title">Delete Bot Folder</h3>
-            <p className="danger-zone__desc">
-              Permanently removes <code>bots/{bot.id}/</code> including{" "}
-              <code>config.json</code>, <code>SKILL.md</code>, and <code>MEMORY.md</code>.
-            </p>
-            {!confirmDelete ? (
-              <div className="danger-zone__actions">
-                <button
-                  type="button"
-                  className="btn btn--danger"
-                  disabled={busy}
-                  onClick={() => setConfirmDelete(true)}
-                >
-                  <Trash2 size={13} aria-hidden="true" />
-                  <span>Delete Bot</span>
-                </button>
-              </div>
-            ) : (
-              <div className="danger-zone__actions">
-                <button
-                  type="button"
-                  className="btn btn--danger"
-                  disabled={busy}
-                  onClick={() => void onDeleteBot(bot.id)}
-                >
-                  <Trash2 size={13} aria-hidden="true" />
-                  <span>{busy ? "Deleting..." : `Confirm Delete "${displayName}"`}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => setConfirmDelete(false)}
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
-          </div>
         </form>
       )}
 
-      {activeTab === "skill" && (
+      {primarySection === "files" && (
         <div
-          id="inspector-panel-skill"
+          id="inspector-panel-files"
           role="tabpanel"
-          aria-labelledby="inspector-tab-skill"
-          className="inspector__editor-pane"
+          aria-labelledby="inspector-primary-files"
+          className="inspector__files-wrap"
         >
-          {!bot.has_skill_md && (
-            <div className="banner banner--warning" role="status">
-              <div className="banner__content">
-                <AlertTriangle size={14} aria-hidden="true" className="banner__icon" />
-                <p className="banner__text">
-                  <code>SKILL.md</code> is missing on disk. Saving will create it.
-                </p>
-              </div>
-            </div>
-          )}
-          <div className="editor-meta">
-            <span>SKILL.md · Persona & Workflows</span>
-            <span>{skillDraft.length} chars</span>
+          <div className="inspector__subtabs-bar">
+            <SegmentedControl<FileSubTab>
+              aria-label="Bot disk files"
+              kind="tabs"
+              variant="underline"
+              size="sm"
+              value={activeFileTab}
+              onChange={(next) => {
+                setLastFileTab(next);
+                onTabChange(next);
+              }}
+              options={FILE_SUBTABS.map((fileTab) => {
+                const dirty =
+                  fileTab.id === "skill"
+                    ? skillDirty
+                    : fileTab.id === "memory"
+                      ? memoryDirty
+                      : rawConfigDirty;
+                return {
+                  value: fileTab.id,
+                  label: dirty ? `${fileTab.label} ·` : fileTab.label,
+                };
+              })}
+            />
           </div>
-          <textarea
-            className="code-editor"
-            aria-label="SKILL.md editor"
-            value={skillDraft}
-            onChange={(e) => setSkillDraft(e.target.value)}
-            onKeyDown={(e) =>
-              handleEditorKeyDown(e, () => {
-                if ((skillDirty || !bot.has_skill_md) && !busy) {
-                  void onSaveSkill(bot.id, skillDraft);
-                }
-              })
-            }
-            spellCheck={false}
-          />
-          <div className="inspector__footer-bar">
-            <button
-              type="button"
-              className="btn"
-              disabled={!skillDirty || busy}
-              onClick={() => setSkillDraft(normalizeEol(bot.skill_md))}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-              <span>Revert</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn--primary"
-              disabled={(!skillDirty && bot.has_skill_md) || busy}
-              onClick={() => void onSaveSkill(bot.id, skillDraft)}
-            >
-              <Save size={13} aria-hidden="true" />
-              <span>{busy ? "Saving..." : "Save SKILL.md"}</span>
-            </button>
-          </div>
-        </div>
-      )}
 
-      {activeTab === "memory" && (
-        <div
-          id="inspector-panel-memory"
-          role="tabpanel"
-          aria-labelledby="inspector-tab-memory"
-          className="inspector__editor-pane"
-        >
-          {!bot.has_memory_md && (
-            <div className="banner banner--warning" role="status">
-              <div className="banner__content">
-                <AlertTriangle size={14} aria-hidden="true" className="banner__icon" />
-                <p className="banner__text">
-                  <code>MEMORY.md</code> is missing on disk. Saving will create it.
-                </p>
+          {activeFileTab === "skill" && (
+            <div className="inspector__editor-pane">
+              {!bot.has_skill_md && (
+                <div className="banner banner--warning" role="status">
+                  <div className="banner__content">
+                    <AlertTriangle size={14} aria-hidden="true" className="banner__icon" />
+                    <p className="banner__text">
+                      <code>SKILL.md</code> is missing on disk. Saving will create it.
+                    </p>
+                  </div>
+                </div>
+              )}
+              <div className="editor-meta">
+                <span>Persona &amp; instructions</span>
+                <span>{skillDraft.length} chars</span>
               </div>
-            </div>
-          )}
-          <div className="editor-meta">
-            <span>MEMORY.md · Persistent Local Notes</span>
-            <span>{memoryDraft.length} chars</span>
-          </div>
-          <textarea
-            className="code-editor"
-            aria-label="MEMORY.md editor"
-            value={memoryDraft}
-            onChange={(e) => setMemoryDraft(e.target.value)}
-            onKeyDown={(e) =>
-              handleEditorKeyDown(e, () => {
-                if ((memoryDirty || !bot.has_memory_md) && !busy) {
-                  void onSaveMemory(bot.id, memoryDraft);
+              <textarea
+                className="code-editor"
+                aria-label="SKILL.md editor"
+                value={skillDraft}
+                onChange={(e) => setSkillDraft(e.target.value)}
+                onKeyDown={(e) =>
+                  handleEditorKeyDown(e, () => {
+                    if ((skillDirty || !bot.has_skill_md) && !busy) {
+                      void onSaveSkill(bot.id, skillDraft);
+                    }
+                  })
                 }
-              })
-            }
-            spellCheck={false}
-          />
-          <div className="inspector__footer-bar">
-            <button
-              type="button"
-              className="btn"
-              disabled={!memoryDirty || busy}
-              onClick={() => setMemoryDraft(normalizeEol(bot.memory_md))}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-              <span>Revert</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn--primary"
-              disabled={(!memoryDirty && bot.has_memory_md) || busy}
-              onClick={() => void onSaveMemory(bot.id, memoryDraft)}
-            >
-              <Save size={13} aria-hidden="true" />
-              <span>{busy ? "Saving..." : "Save MEMORY.md"}</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {activeTab === "config" && (
-        <div
-          id="inspector-panel-config"
-          role="tabpanel"
-          aria-labelledby="inspector-tab-config"
-          className="inspector__editor-pane"
-        >
-          {rawConfigError && (
-            <div className="banner banner--error" role="alert">
-              <div className="banner__content">
-                <AlertTriangle size={14} aria-hidden="true" className="banner__icon" />
-                <p className="banner__text">{rawConfigError}</p>
+                spellCheck={false}
+              />
+              <div className="inspector__footer-bar">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!skillDirty || busy}
+                  onClick={() => setSkillDraft(normalizeEol(bot.skill_md))}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Revert</span>
+                </Button>
+                <Button
+                  type="button"
+                  disabled={(!skillDirty && bot.has_skill_md) || busy}
+                  onClick={() => void onSaveSkill(bot.id, skillDraft)}
+                >
+                  <Save size={13} aria-hidden="true" />
+                  <span>{busy ? "Saving..." : "Save SKILL.md"}</span>
+                </Button>
               </div>
             </div>
           )}
-          <div className="editor-meta">
-            <span>config.json · Raw Schema</span>
-            <span>{rawConfigDraft.length} chars</span>
-          </div>
-          <textarea
-            className="code-editor"
-            aria-label="config.json raw editor"
-            value={rawConfigDraft}
-            onChange={(e) => setRawConfigDraft(e.target.value)}
-            onKeyDown={(e) =>
-              handleEditorKeyDown(e, () => {
-                if (rawConfigDirty && !busy) void onSaveRawConfig(bot.id, rawConfigDraft);
-              })
-            }
-            spellCheck={false}
-          />
-          {bot.config && (
-            <div className="routines-box">
-              <strong>24/7 Schedules</strong>
-              <span>
-                Scheduled: {bot.config.schedule.enabled ? "Enabled" : "Disabled"} · Catch-up:{" "}
-                {bot.config.schedule.catch_up_missed ? "On" : "Off"} · Routines:{" "}
-                {bot.config.schedule.routines.length}
-              </span>
-              <span>
-                Last run:{" "}
-                {formatShortTimestamp(daemonBotInfo?.last_run_at ?? bot.config.schedule.last_run_at)}
-              </span>
+
+          {activeFileTab === "memory" && (
+            <div className="inspector__editor-pane">
+              {!bot.has_memory_md && (
+                <div className="banner banner--warning" role="status">
+                  <div className="banner__content">
+                    <AlertTriangle size={14} aria-hidden="true" className="banner__icon" />
+                    <p className="banner__text">
+                      <code>MEMORY.md</code> is missing on disk. Saving will create it.
+                    </p>
+                  </div>
+                </div>
+              )}
+              <div className="editor-meta">
+                <span>Persistent local memory</span>
+                <span>{memoryDraft.length} chars</span>
+              </div>
+              <textarea
+                className="code-editor"
+                aria-label="MEMORY.md editor"
+                value={memoryDraft}
+                onChange={(e) => setMemoryDraft(e.target.value)}
+                onKeyDown={(e) =>
+                  handleEditorKeyDown(e, () => {
+                    if ((memoryDirty || !bot.has_memory_md) && !busy) {
+                      void onSaveMemory(bot.id, memoryDraft);
+                    }
+                  })
+                }
+                spellCheck={false}
+              />
+              <div className="inspector__footer-bar">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!memoryDirty || busy}
+                  onClick={() => setMemoryDraft(normalizeEol(bot.memory_md))}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Revert</span>
+                </Button>
+                <Button
+                  type="button"
+                  disabled={(!memoryDirty && bot.has_memory_md) || busy}
+                  onClick={() => void onSaveMemory(bot.id, memoryDraft)}
+                >
+                  <Save size={13} aria-hidden="true" />
+                  <span>{busy ? "Saving..." : "Save MEMORY.md"}</span>
+                </Button>
+              </div>
             </div>
           )}
-          <div className="inspector__footer-bar">
-            <button
-              type="button"
-              className="btn"
-              disabled={!rawConfigDirty || busy}
-              onClick={() => setRawConfigDraft(normalizeEol(bot.raw_config))}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-              <span>Revert</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn--primary"
-              disabled={!rawConfigDirty || busy}
-              onClick={() => void onSaveRawConfig(bot.id, rawConfigDraft)}
-            >
-              <Save size={13} aria-hidden="true" />
-              <span>{busy ? "Validating..." : "Validate & Save JSON"}</span>
-            </button>
-          </div>
+
+          {activeFileTab === "config" && (
+            <div className="inspector__editor-pane">
+              {rawConfigError && (
+                <div className="banner banner--error" role="alert">
+                  <div className="banner__content">
+                    <AlertTriangle size={14} aria-hidden="true" className="banner__icon" />
+                    <p className="banner__text">{rawConfigError}</p>
+                  </div>
+                </div>
+              )}
+              <div className="editor-meta">
+                <span>Raw bot configuration</span>
+                <span>{rawConfigDraft.length} chars</span>
+              </div>
+              <textarea
+                className="code-editor"
+                aria-label="config.json raw editor"
+                value={rawConfigDraft}
+                onChange={(e) => setRawConfigDraft(e.target.value)}
+                onKeyDown={(e) =>
+                  handleEditorKeyDown(e, () => {
+                    if (rawConfigDirty && !busy) void onSaveRawConfig(bot.id, rawConfigDraft);
+                  })
+                }
+                spellCheck={false}
+              />
+              <div className="inspector__footer-bar">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!rawConfigDirty || busy}
+                  onClick={() => setRawConfigDraft(normalizeEol(bot.raw_config))}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>Revert</span>
+                </Button>
+                <Button
+                  type="button"
+                  disabled={!rawConfigDirty || busy}
+                  onClick={() => void onSaveRawConfig(bot.id, rawConfigDraft)}
+                >
+                  <Save size={13} aria-hidden="true" />
+                  <span>{busy ? "Validating..." : "Validate & Save JSON"}</span>
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </aside>

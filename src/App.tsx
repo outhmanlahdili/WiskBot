@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { AlertTriangle, Check, X } from "lucide-react";
+import { AlertTriangle, Check, X } from "@/components/icons";
 import {
   checkProviderHealth,
   clearChatHistory,
@@ -31,9 +31,25 @@ import {
   updateBotConfig,
 } from "./api/bots";
 import { CenterWorkspace } from "./components/CenterWorkspace";
+import { CommandPalette } from "./components/CommandPalette";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { IconRail } from "./components/IconRail";
 import { NewBotModal } from "./components/NewBotModal";
-import { ProviderSettingsModal } from "./components/ProviderSettingsModal";
 import { RightInspector } from "./components/RightInspector";
+import {
+  SettingsModal,
+  type ChatDensity,
+  type SettingsSection,
+} from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import type {
   ApprovalDecision,
@@ -79,6 +95,22 @@ export function App() {
     const saved = window.localStorage.getItem("wiskbot-theme");
     return saved === "dark" ? "dark" : "light";
   });
+  const [chatDensity, setChatDensity] = useState<ChatDensity>(() => {
+    const saved = window.localStorage.getItem("wiskbot-density");
+    return saved === "compact" ? "compact" : "comfortable";
+  });
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => {
+    const saved = window.localStorage.getItem("wiskbot-inspector");
+    if (saved === "open") return true;
+    if (saved === "closed") return false;
+    return typeof window !== "undefined" ? window.innerWidth >= 1220 : true;
+  });
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
+  const [streamErrorByBot, setStreamErrorByBot] = useState<
+    Record<string, { message: string; lastPrompt: string } | undefined>
+  >({});
+  const lastPromptByBotRef = useRef<Record<string, string>>({});
 
   const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfo | null>(null);
   const [bots, setBots] = useState<BotSummary[]>([]);
@@ -103,7 +135,8 @@ export function App() {
   const [checkingHealthByProvider, setCheckingHealthByProvider] = useState<
     Record<string, boolean>
   >({});
-  const [providerModalOpen, setProviderModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
 
   const [reloadVersion, setReloadVersion] = useState(0);
   const [configSyncVersion, setConfigSyncVersion] = useState(0);
@@ -130,7 +163,7 @@ export function App() {
   const historyEpochByBotRef = useRef<Record<string, number>>({});
   const finishedStreamsRef = useRef<Set<string>>(new Set());
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const pendingModalRef = useRef<HTMLDivElement>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
     selectedBotIdRef.current = selectedBotId;
@@ -152,31 +185,6 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Focus trap for pendingNav unsaved-changes confirmation modal.
-  useEffect(() => {
-    if (!pendingNav) return;
-    const firstBtn = pendingModalRef.current?.querySelector<HTMLElement>("button");
-    firstBtn?.focus();
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        setPendingNav(null);
-      } else if (e.key === "Tab" && pendingModalRef.current) {
-        const focusables = pendingModalRef.current.querySelectorAll<HTMLElement>("button:not([disabled])");
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pendingNav]);
 
   const showToast = useCallback((kind: "success" | "error", message: string) => {
     setToast({ kind, message });
@@ -526,7 +534,14 @@ export function App() {
           setBudgetByBot((prev) => ({ ...prev, [bot_id]: context_budget }));
         }
         setStreamAnnouncement("Response failed.");
-        showToast("error", formatBackendError(error));
+        const errMsg = formatBackendError(error);
+        setStreamErrorByBot((prev) => ({
+          ...prev,
+          [bot_id]: {
+            message: errMsg,
+            lastPrompt: lastPromptByBotRef.current[bot_id] ?? "",
+          },
+        }));
       });
       if (!active) {
         u3();
@@ -559,6 +574,7 @@ export function App() {
         setActiveBot(details);
         if (details.status.kind === "invalid_config") {
           setInspectorTab("config");
+          setInspectorOpen(true);
         }
         await loadBotChatState(botId);
         if (details.config) {
@@ -782,6 +798,13 @@ export function App() {
     async (content: string): Promise<boolean> => {
       if (!activeBot || !isTauriRuntime()) return false;
       const botId = activeBot.id;
+      lastPromptByBotRef.current[botId] = content;
+      setStreamErrorByBot((prev) => {
+        if (!prev[botId]) return prev;
+        const next = { ...prev };
+        delete next[botId];
+        return next;
+      });
       try {
         const ack = await sendChatMessage(botId, content);
         historyEpochByBotRef.current[botId] =
@@ -809,7 +832,11 @@ export function App() {
         }
         return true;
       } catch (err) {
-        showToast("error", formatBackendError(err));
+        const errMsg = formatBackendError(err);
+        setStreamErrorByBot((prev) => ({
+          ...prev,
+          [botId]: { message: errMsg, lastPrompt: content },
+        }));
         return false;
       }
     },
@@ -1064,23 +1091,94 @@ export function App() {
     [loadBotChatState, refreshDaemonState, showToast],
   );
 
-  const anyModalOpen = modalOpen || providerModalOpen || pendingNav !== null;
+  const handleChangeChatDensity = useCallback((density: ChatDensity) => {
+    setChatDensity(density);
+    window.localStorage.setItem("wiskbot-density", density);
+  }, []);
+
+  const handleToggleInspector = useCallback(() => {
+    setInspectorOpen((prev) => {
+      const next = !prev;
+      window.localStorage.setItem("wiskbot-inspector", next ? "open" : "closed");
+      return next;
+    });
+  }, []);
+
+  const handleDismissStreamError = useCallback((botId: string) => {
+    setStreamErrorByBot((prev) => {
+      if (!prev[botId]) return prev;
+      const next = { ...prev };
+      delete next[botId];
+      return next;
+    });
+  }, []);
+
+  const openSettings = useCallback((section: SettingsSection = "general") => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
+
+  const anyModalOpen = modalOpen || settingsOpen || paletteOpen || pendingNav !== null;
   useEffect(() => {
     if (anyModalOpen) return;
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        openSettings("general");
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "\\") {
+        e.preventDefault();
+        handleToggleInspector();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
         setModalError(null);
         setModalOpen(true);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
+        setPaletteOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && searchInputRef.current) {
+        e.preventDefault();
+        searchInputRef.current.focus();
+        searchInputRef.current.select();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [anyModalOpen]);
+  }, [anyModalOpen, openSettings, handleToggleInspector]);
+
+  // Keep open tab list synced with selected bot & surviving workspace bots.
+  useEffect(() => {
+    setOpenTabIds((prev) => {
+      const validIds = new Set(bots.map((b) => b.id));
+      const next = prev.filter((id) => validIds.has(id));
+      if (selectedBotId && validIds.has(selectedBotId) && !next.includes(selectedBotId)) {
+        next.push(selectedBotId);
+      }
+      if (next.length === 0 && bots.length > 0) {
+        next.push(bots[0].id);
+      }
+      return next;
+    });
+  }, [bots, selectedBotId]);
+
+  const handleCloseTab = useCallback(
+    (botId: string) => {
+      setOpenTabIds((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.indexOf(botId);
+        const next = prev.filter((id) => id !== botId);
+        if (botId === selectedBotId && next.length > 0) {
+          const fallback = next[Math.min(idx, next.length - 1)];
+          handleRequestSelectBot(fallback);
+        }
+        return next;
+      });
+    },
+    [handleRequestSelectBot, selectedBotId],
+  );
+
+  const openTabs = openTabIds
+    .map((id) => bots.find((b) => b.id === id))
+    .filter((b): b is BotSummary => Boolean(b));
 
   const activeMessages = activeBot ? messagesByBot[activeBot.id] ?? [] : [];
   const activeStream = activeBot ? streamingByBot[activeBot.id] ?? null : null;
@@ -1105,32 +1203,65 @@ export function App() {
       ...queuedApprovals.map((q) => q.bot_id),
     ]),
   );
+  const lastPreviewByBot: Record<string, string | undefined> = {};
+  for (const [botId, msgs] of Object.entries(messagesByBot)) {
+    const last = msgs[msgs.length - 1];
+    if (last?.content) {
+      lastPreviewByBot[botId] = last.content.replace(/\s+/g, " ").trim().slice(0, 72);
+    }
+  }
+  const activeStreamError = activeBot ? streamErrorByBot[activeBot.id] ?? null : null;
+
+  const workspaceShellClass = [
+    "workspace-shell",
+    !sidebarOpen ? "workspace-shell--sidebar-closed" : "",
+    !inspectorOpen ? "workspace-shell--inspector-closed" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
-    <div className="workspace-shell">
-      <Sidebar
-        bots={bots}
-        selectedBotId={selectedBotId}
-        streamingBotIds={streamingBotIds}
-        pendingApprovalBotIds={pendingApprovalBotIds}
-        searchQuery={searchQuery}
-        searchInputRef={searchInputRef}
+    <TooltipProvider delayDuration={300}>
+    <div className={workspaceShellClass} data-density={chatDensity}>
+      <IconRail
         theme={theme}
-        workspaceInfo={workspaceInfo}
-        daemonStatus={daemonStatus}
-        daemonBusy={daemonBusy}
-        onSearchChange={setSearchQuery}
-        onSelectBot={handleRequestSelectBot}
-        onOpenNewBot={() => {
-          setModalError(null);
-          setModalOpen(true);
-        }}
+        sidebarOpen={sidebarOpen}
+        daemonOnline={Boolean(daemonStatus?.online)}
+        pendingCount={pendingApprovalBotIds.length}
+        settingsOpen={settingsOpen}
+        activeSettingsSection={settingsSection}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onOpenSettings={(sec) => openSettings(sec)}
         onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
-        onToggleDaemon={() => void handleToggleDaemon()}
       />
+
+      {sidebarOpen && (
+        <Sidebar
+          bots={bots}
+          selectedBotId={selectedBotId}
+          streamingBotIds={streamingBotIds}
+          pendingApprovalBotIds={pendingApprovalBotIds}
+          lastPreviewByBot={lastPreviewByBot}
+          searchQuery={searchQuery}
+          searchInputRef={searchInputRef}
+          daemonStatus={daemonStatus}
+          daemonBusy={daemonBusy}
+          onSearchChange={setSearchQuery}
+          onSelectBot={handleRequestSelectBot}
+          onOpenNewBot={() => {
+            setModalError(null);
+            setModalOpen(true);
+          }}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onOpenProviderSettings={() => openSettings("providers")}
+          onToggleDaemon={() => void handleToggleDaemon()}
+        />
+      )}
 
       <CenterWorkspace
         bot={activeBot}
+        openTabs={openTabs}
+        theme={theme}
         messages={activeMessages}
         streamingText={activeStreamingText}
         streamingTools={activeStreamingTools}
@@ -1138,50 +1269,68 @@ export function App() {
         submittingApprovalId={submittingApprovalId}
         queuedApprovals={activeQueuedApprovals}
         resolvingQueuedIds={resolvingQueuedIds}
+        streamError={activeStreamError}
         contextBudget={activeBudget}
         providerHealth={activeProviderHealth}
         checkingHealth={activeCheckingHealth}
+        inspectorOpen={inspectorOpen}
         busy={busy}
         loading={loading}
         runtimeWarning={runtimeWarning}
         streamAnnouncement={streamAnnouncement}
+        onSelectBot={handleRequestSelectBot}
+        onCloseTab={handleCloseTab}
         onRefresh={handleRequestRefresh}
+        onToggleInspector={handleToggleInspector}
         onOpenNewBot={() => {
           setModalError(null);
           setModalOpen(true);
         }}
-        onOpenProviderSettings={() => setProviderModalOpen(true)}
-        onOpenInspectorTab={(tab) => setInspectorTab(tab)}
+        onOpenProviderSettings={() => openSettings("providers")}
+        onOpenInspectorTab={(tab) => {
+          setInspectorTab(tab);
+          setInspectorOpen(true);
+          window.localStorage.setItem("wiskbot-inspector", "open");
+        }}
         onSendMessage={handleSendMessage}
         onStopGeneration={handleStopGeneration}
         onClearHistory={handleClearHistory}
-        onSwitchModel={handleSwitchModel}
+        onSwitchModel={async (provider, modelId) => {
+          if (activeBot) handleDismissStreamError(activeBot.id);
+          await handleSwitchModel(provider, modelId);
+        }}
         onRefreshProviderHealth={() =>
           refreshProviderHealth(activeProviderName, activeBot?.config?.model.base_url)
         }
         onResolveApproval={handleResolveApproval}
         onResolveQueuedApproval={handleResolveQueuedApproval}
+        onDismissStreamError={() => {
+          if (activeBot) handleDismissStreamError(activeBot.id);
+        }}
       />
 
-      <RightInspector
-        bot={activeBot}
-        reloadVersion={reloadVersion}
-        configSyncVersion={configSyncVersion}
-        memorySyncVersion={memorySyncVersion}
-        activeTab={inspectorTab}
-        busy={busy}
-        rawConfigError={rawConfigError}
-        daemonStatus={daemonStatus}
-        runningRoutines={runningRoutines}
-        onTabChange={setInspectorTab}
-        onDirtyChange={setInspectorDirty}
-        onSaveConfig={handleSaveConfig}
-        onSaveRawConfig={handleSaveRawConfig}
-        onSaveSkill={handleSaveSkill}
-        onSaveMemory={handleSaveMemory}
-        onDeleteBot={handleDeleteBot}
-        onTriggerRoutine={handleTriggerRoutine}
-      />
+      {inspectorOpen && (
+        <RightInspector
+          bot={activeBot}
+          reloadVersion={reloadVersion}
+          configSyncVersion={configSyncVersion}
+          memorySyncVersion={memorySyncVersion}
+          activeTab={inspectorTab}
+          busy={busy}
+          rawConfigError={rawConfigError}
+          daemonStatus={daemonStatus}
+          runningRoutines={runningRoutines}
+          onClose={handleToggleInspector}
+          onTabChange={setInspectorTab}
+          onDirtyChange={setInspectorDirty}
+          onSaveConfig={handleSaveConfig}
+          onSaveRawConfig={handleSaveRawConfig}
+          onSaveSkill={handleSaveSkill}
+          onSaveMemory={handleSaveMemory}
+          onDeleteBot={handleDeleteBot}
+          onTriggerRoutine={handleTriggerRoutine}
+        />
+      )}
 
       <NewBotModal
         open={modalOpen}
@@ -1191,64 +1340,68 @@ export function App() {
         onCreate={handleCreateBot}
       />
 
-      <ProviderSettingsModal
-        open={providerModalOpen}
+      <SettingsModal
+        open={settingsOpen}
+        initialSection={settingsSection}
+        theme={theme}
+        chatDensity={chatDensity}
+        workspaceInfo={workspaceInfo}
+        bots={bots}
         providers={providerSettings}
         healthByProvider={healthByProvider}
+        daemonStatus={daemonStatus}
+        daemonBusy={daemonBusy}
         busy={busy}
-        onClose={() => setProviderModalOpen(false)}
+        onClose={() => setSettingsOpen(false)}
+        onChangeTheme={setTheme}
+        onChangeChatDensity={handleChangeChatDensity}
         onSaveProvider={handleSaveProvider}
         onDeleteKey={handleDeleteProviderKey}
         onTestProvider={refreshProviderHealth}
+        onToggleDaemon={() => void handleToggleDaemon()}
+        onRefreshWorkspace={handleRequestRefresh}
+        onSelectBot={handleRequestSelectBot}
       />
 
-      {pendingNav && (
-        <div
-          className="modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setPendingNav(null);
-          }}
-        >
-          <div
-            ref={pendingModalRef}
-            className="modal modal--compact"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="unsaved-modal-title"
-          >
-            <header className="modal__header">
-              <h2 id="unsaved-modal-title" className="modal__title">
-                Unsaved changes
-              </h2>
-              <button
-                type="button"
-                className="btn btn--icon"
-                onClick={() => setPendingNav(null)}
-                aria-label="Cancel"
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
-            </header>
-            <div className="modal__body">
-              <p className="banner__text">
-                You have unsaved edits in the inspector. Discard them and continue?
-              </p>
-            </div>
-            <footer className="modal__footer">
-              <button type="button" className="btn" onClick={() => setPendingNav(null)}>
-                Stay & Edit
-              </button>
-              <button
-                type="button"
-                className="btn btn--danger"
-                onClick={confirmDiscardAndProceed}
-              >
-                Discard & Continue
-              </button>
-            </footer>
-          </div>
-        </div>
-      )}
+      <CommandPalette
+        open={paletteOpen}
+        bots={bots}
+        selectedBotId={selectedBotId}
+        theme={theme}
+        onOpenChange={setPaletteOpen}
+        onSelectBot={handleRequestSelectBot}
+        onOpenSettings={(sec) => openSettings(sec)}
+        onNewBot={() => {
+          setModalError(null);
+          setModalOpen(true);
+        }}
+        onToggleInspector={handleToggleInspector}
+        onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+      />
+
+      <Dialog
+        open={pendingNav !== null}
+        onOpenChange={(next) => {
+          if (!next) setPendingNav(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Unsaved changes</DialogTitle>
+            <DialogDescription>
+              You have unsaved edits in the inspector. Discard them and continue?
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPendingNav(null)}>
+              Stay & Edit
+            </Button>
+            <Button type="button" variant="destructive" onClick={confirmDiscardAndProceed}>
+              Discard & Continue
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {toast && (
         <div
@@ -1262,16 +1415,18 @@ export function App() {
             <Check size={14} aria-hidden="true" />
           )}
           <span>{toast.message}</span>
-          <button
+          <Button
             type="button"
-            className="btn btn--ghost-icon"
+            variant="ghost"
+            size="icon-xs"
             aria-label="Dismiss notification"
             onClick={() => setToast(null)}
           >
-            <X size={13} aria-hidden="true" />
-          </button>
+            <X aria-hidden="true" />
+          </Button>
         </div>
       )}
     </div>
+    </TooltipProvider>
   );
 }

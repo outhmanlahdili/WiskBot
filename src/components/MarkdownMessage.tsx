@@ -1,8 +1,18 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, ChevronDown, Copy, FileSpreadsheet, FileText } from "@/components/icons";
+import BeautifulCodeBlock from "@/components/primitives/CodeBlock";
+import { Button } from "@/components/ui/button";
+import { StreamingCaret } from "@/components/ui/chatcn/streaming-caret";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 interface MarkdownMessageProps {
   content: string;
+  streaming?: boolean;
 }
 
 type Segment =
@@ -11,6 +21,7 @@ type Segment =
 
 type TextBlock =
   | { type: "heading"; level: number; text: string }
+  | { type: "hr" }
   | { type: "ul"; items: string[] }
   | { type: "ol"; items: string[] }
   | { type: "quote"; lines: string[] }
@@ -87,7 +98,12 @@ function parseTextBlocks(text: string): TextBlock[] {
       continue;
     }
 
-    // Headings (# to ####)
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push({ type: "hr" });
+      i++;
+      continue;
+    }
+
     const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       blocks.push({
@@ -99,7 +115,6 @@ function parseTextBlocks(text: string): TextBlock[] {
       continue;
     }
 
-    // Markdown table (header row + separator row + optional body rows)
     if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       const headers = splitTableCells(line);
       i += 2;
@@ -112,7 +127,6 @@ function parseTextBlocks(text: string): TextBlock[] {
       continue;
     }
 
-    // Blockquote
     if (/^>\s?/.test(trimmed)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
@@ -123,7 +137,6 @@ function parseTextBlocks(text: string): TextBlock[] {
       continue;
     }
 
-    // Unordered list
     if (/^\s*[-*]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
@@ -134,7 +147,6 @@ function parseTextBlocks(text: string): TextBlock[] {
       continue;
     }
 
-    // Ordered list
     if (/^\s*\d+\.\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
@@ -145,13 +157,13 @@ function parseTextBlocks(text: string): TextBlock[] {
       continue;
     }
 
-    // Paragraph (collect consecutive non-special lines)
     const paraLines: string[] = [];
     while (i < lines.length) {
       const cur = lines[i];
       const curTrim = cur.trim();
       if (
         curTrim.length === 0 ||
+        /^(-{3,}|\*{3,}|_{3,})$/.test(curTrim) ||
         /^(#{1,4})\s+/.test(curTrim) ||
         /^>\s?/.test(curTrim) ||
         /^\s*[-*]\s+/.test(cur) ||
@@ -172,7 +184,6 @@ function parseTextBlocks(text: string): TextBlock[] {
 }
 
 function renderInline(line: string, keyPrefix: string) {
-  // Match inline code, bold (**...**), or italic (*...* with non-space edges to avoid `2 * 3 * 4`).
   const tokens = line.split(/(`[^`]+`|\*\*[^*]+\*\*|\*(?!\s)[^*]+(?<!\s)\*)/g);
   return tokens.map((token, idx) => {
     const key = `${keyPrefix}-${idx}`;
@@ -194,7 +205,28 @@ function renderInline(line: string, keyPrefix: string) {
 }
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
-  const [copied, setCopied] = useState(false);
+  return (
+    <div className="my-2">
+      <BeautifulCodeBlock
+        variant="Code"
+        filename={lang || "text"}
+        code={code}
+        lines={code.split("\n")}
+      />
+    </div>
+  );
+}
+
+function TableBlock({
+  headers,
+  rows,
+  keyPrefix,
+}: {
+  headers: string[];
+  rows: string[][];
+  keyPrefix: string;
+}) {
+  const [copiedMode, setCopiedMode] = useState<"md" | "csv" | null>(null);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -203,44 +235,107 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     };
   }, []);
 
-  async function handleCopy() {
+  async function copyTable(mode: "md" | "csv") {
+    let text: string;
+    if (mode === "csv") {
+      const esc = (cell: string) => {
+        const clean = cell.replace(/\r?\n/g, " ");
+        return /[",]/.test(clean) ? `"${clean.replace(/"/g, '""')}"` : clean;
+      };
+      text = [
+        headers.map(esc).join(","),
+        ...rows.map((r) => headers.map((_, idx) => esc(r[idx] ?? "")).join(",")),
+      ].join("\n");
+    } else {
+      const headerRow = `| ${headers.join(" | ")} |`;
+      const sepRow = `| ${headers.map(() => "---").join(" | ")} |`;
+      const bodyRows = rows.map(
+        (r) => `| ${headers.map((_, idx) => r[idx] ?? "").join(" | ")} |`,
+      );
+      text = [headerRow, sepRow, ...bodyRows].join("\n");
+    }
     try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
+      await navigator.clipboard.writeText(text);
+      setCopiedMode(mode);
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(() => setCopied(false), 1600);
+      timerRef.current = window.setTimeout(() => setCopiedMode(null), 1600);
     } catch {
-      // Clipboard may be unavailable; fail quietly.
+      // Clipboard unavailable.
     }
   }
 
   return (
-    <div className="md-code-block">
-      <div className="md-code-block__header">
-        <span className="md-code-block__lang">{lang}</span>
-        <button
-          type="button"
-          className="md-code-block__copy"
-          onClick={() => void handleCopy()}
-          aria-label="Copy code block"
-        >
-          {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-          <span>{copied ? "Copied" : "Copy"}</span>
-        </button>
+    <div className="md-table-card">
+      <div className="md-table-wrap">
+        <table className="md-table">
+          <thead>
+            <tr>
+              {headers.map((h, hIdx) => (
+                <th key={`${keyPrefix}-th-${hIdx}`}>{renderInline(h, `${keyPrefix}-th-${hIdx}`)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, rIdx) => (
+              <tr key={`${keyPrefix}-tr-${rIdx}`}>
+                {headers.map((_, cIdx) => (
+                  <td key={`${keyPrefix}-td-${rIdx}-${cIdx}`}>
+                    {renderInline(row[cIdx] ?? "", `${keyPrefix}-td-${rIdx}-${cIdx}`)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-      <pre className="md-code-block__pre">
-        <code>{code}</code>
-      </pre>
+      <div className="md-table-card__actions">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-muted-foreground hover:text-foreground"
+              aria-label="Table actions"
+            >
+              {copiedMode ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+              <span>
+                {copiedMode === "csv"
+                  ? "Copied CSV"
+                  : copiedMode === "md"
+                    ? "Copied Markdown"
+                    : "Copy table"}
+              </span>
+              <ChevronDown aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => void copyTable("md")}>
+              <FileText aria-hidden="true" />
+              <span>Copy as Markdown</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void copyTable("csv")}>
+              <FileSpreadsheet aria-hidden="true" />
+              <span>Copy as CSV</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     </div>
   );
 }
 
-function renderBlocks(text: string, segIdx: number) {
+function renderBlocks(text: string, segIdx: number, showInlineCaret: boolean) {
   const blocks = parseTextBlocks(text);
 
   return blocks.map((block, bIdx) => {
     const key = `s${segIdx}-b${bIdx}`;
+    const isLastBlock = showInlineCaret && bIdx === blocks.length - 1;
+    const caret = isLastBlock ? <StreamingCaret status="streaming" /> : null;
+
     switch (block.type) {
+      case "hr":
+        return <hr key={key} className="md-hr" />;
       case "heading": {
         const cls =
           block.level === 1
@@ -251,6 +346,7 @@ function renderBlocks(text: string, segIdx: number) {
         return (
           <h4 key={key} className={cls}>
             {renderInline(block.text, key)}
+            {caret}
           </h4>
         );
       }
@@ -258,7 +354,10 @@ function renderBlocks(text: string, segIdx: number) {
         return (
           <ul key={key} className="md-list">
             {block.items.map((item, idx) => (
-              <li key={`${key}-li-${idx}`}>{renderInline(item, `${key}-li-${idx}`)}</li>
+              <li key={`${key}-li-${idx}`}>
+                {renderInline(item, `${key}-li-${idx}`)}
+                {isLastBlock && idx === block.items.length - 1 ? caret : null}
+              </li>
             ))}
           </ul>
         );
@@ -266,7 +365,10 @@ function renderBlocks(text: string, segIdx: number) {
         return (
           <ol key={key} className="md-list">
             {block.items.map((item, idx) => (
-              <li key={`${key}-ol-${idx}`}>{renderInline(item, `${key}-ol-${idx}`)}</li>
+              <li key={`${key}-ol-${idx}`}>
+                {renderInline(item, `${key}-ol-${idx}`)}
+                {isLastBlock && idx === block.items.length - 1 ? caret : null}
+              </li>
             ))}
           </ol>
         );
@@ -277,34 +379,19 @@ function renderBlocks(text: string, segIdx: number) {
               <Fragment key={`${key}-q-${idx}`}>
                 {idx > 0 && <br />}
                 {renderInline(line, `${key}-q-${idx}`)}
+                {isLastBlock && idx === block.lines.length - 1 ? caret : null}
               </Fragment>
             ))}
           </blockquote>
         );
       case "table":
         return (
-          <div key={key} className="md-table-wrap">
-            <table className="md-table">
-              <thead>
-                <tr>
-                  {block.headers.map((h, hIdx) => (
-                    <th key={`${key}-th-${hIdx}`}>{renderInline(h, `${key}-th-${hIdx}`)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {block.rows.map((row, rIdx) => (
-                  <tr key={`${key}-tr-${rIdx}`}>
-                    {block.headers.map((_, cIdx) => (
-                      <td key={`${key}-td-${rIdx}-${cIdx}`}>
-                        {renderInline(row[cIdx] ?? "", `${key}-td-${rIdx}-${cIdx}`)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <TableBlock
+            key={key}
+            headers={block.headers}
+            rows={block.rows}
+            keyPrefix={key}
+          />
         );
       case "paragraph":
         return (
@@ -313,6 +400,7 @@ function renderBlocks(text: string, segIdx: number) {
               <Fragment key={`${key}-l-${lIdx}`}>
                 {lIdx > 0 && <br />}
                 {renderInline(line, `${key}-l-${lIdx}`)}
+                {isLastBlock && lIdx === block.lines.length - 1 ? caret : null}
               </Fragment>
             ))}
           </p>
@@ -321,8 +409,14 @@ function renderBlocks(text: string, segIdx: number) {
   });
 }
 
-export const MarkdownMessage = memo(function MarkdownMessage({ content }: MarkdownMessageProps) {
+export const MarkdownMessage = memo(function MarkdownMessage({
+  content,
+  streaming = false,
+}: MarkdownMessageProps) {
   const segments = splitCodeBlocks(content);
+  const lastSeg = segments[segments.length - 1];
+  const trailingCaretOutside =
+    streaming && (!lastSeg || lastSeg.type === "code" || !lastSeg.text.trim());
 
   return (
     <div className="md-content">
@@ -330,8 +424,15 @@ export const MarkdownMessage = memo(function MarkdownMessage({ content }: Markdo
         seg.type === "code" ? (
           <CodeBlock key={`code-${idx}`} lang={seg.lang} code={seg.code} />
         ) : (
-          <Fragment key={`text-${idx}`}>{renderBlocks(seg.text, idx)}</Fragment>
+          <Fragment key={`text-${idx}`}>
+            {renderBlocks(seg.text, idx, streaming && idx === segments.length - 1)}
+          </Fragment>
         ),
+      )}
+      {trailingCaretOutside && (
+        <div className="md-streaming-tail">
+          <StreamingCaret status="streaming" />
+        </div>
       )}
     </div>
   );
