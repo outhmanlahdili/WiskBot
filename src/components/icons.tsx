@@ -17,6 +17,7 @@ import {
   Copy01Icon,
   Csv02Icon,
   Delete02Icon,
+  DiceFaces05Icon,
   File02Icon,
   FloppyDiskIcon,
   FolderOpenIcon,
@@ -80,6 +81,7 @@ export const CircleIcon = makeIcon(HugeCircleIcon, "CircleIcon");
 export const Clock = makeIcon(Clock01Icon, "Clock");
 export const Command = makeIcon(CommandIcon, "Command");
 export const Copy = makeIcon(Copy01Icon, "Copy");
+export const Dice = makeIcon(DiceFaces05Icon, "Dice");
 export const FileEdit = makeIcon(PencilEdit02Icon, "FileEdit");
 export const FileSpreadsheet = makeIcon(Csv02Icon, "FileSpreadsheet");
 export const FileText = makeIcon(File02Icon, "FileText");

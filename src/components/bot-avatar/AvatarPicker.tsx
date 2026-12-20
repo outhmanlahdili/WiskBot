@@ -12,11 +12,18 @@ import {
 interface AvatarPickerProps {
   value: string;
   onChange: (nextAvatarId: string) => void;
-  /** Compact mode fits tighter inspector panels */
+  /** Compact mode tightens spacing for the Right Inspector panel */
   compact?: boolean;
+  /** Show subtle Shape / Color field labels (hidden in the frameless creator stage) */
+  showLabels?: boolean;
 }
 
-export function AvatarPicker({ value, onChange, compact = false }: AvatarPickerProps) {
+export function AvatarPicker({
+  value,
+  onChange,
+  compact = false,
+  showLabels = false,
+}: AvatarPickerProps) {
   const { shapeId, colorId } = resolveAvatar(value);
   const shapeRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const colorRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -30,11 +37,16 @@ export function AvatarPicker({ value, onChange, compact = false }: AvatarPickerP
   }
 
   function handleShapeKeyDown(e: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const cols = 7;
     let nextIdx: number | null = null;
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+    if (e.key === "ArrowRight") {
       nextIdx = (index + 1) % BOT_SHAPES.length;
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+    } else if (e.key === "ArrowLeft") {
       nextIdx = (index - 1 + BOT_SHAPES.length) % BOT_SHAPES.length;
+    } else if (e.key === "ArrowDown") {
+      nextIdx = (index + cols) % BOT_SHAPES.length;
+    } else if (e.key === "ArrowUp") {
+      nextIdx = (index - cols + BOT_SHAPES.length) % BOT_SHAPES.length;
     }
     if (nextIdx !== null) {
       e.preventDefault();
@@ -60,7 +72,7 @@ export function AvatarPicker({ value, onChange, compact = false }: AvatarPickerP
   return (
     <div className={`avatar-customizer ${compact ? "avatar-customizer--compact" : ""}`}>
       <div className="avatar-customizer__group">
-        <span className="field__label">Shape</span>
+        {showLabels && <span className="field__label">Shape</span>}
         <div
           className="avatar-shape-grid"
           role="radiogroup"
@@ -87,7 +99,7 @@ export function AvatarPicker({ value, onChange, compact = false }: AvatarPickerP
                 <BotAvatar
                   avatarId={encodeAvatarId(shape.id, colorId)}
                   name={shape.label}
-                  size="sm"
+                  size={compact ? "xs" : "sm"}
                   animated={false}
                   decorative
                 />
@@ -98,7 +110,7 @@ export function AvatarPicker({ value, onChange, compact = false }: AvatarPickerP
       </div>
 
       <div className="avatar-customizer__group">
-        <span className="field__label">Color</span>
+        {showLabels && <span className="field__label">Color</span>}
         <div
           className="avatar-color-row"
           role="radiogroup"

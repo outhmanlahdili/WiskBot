@@ -18,11 +18,17 @@ import {
 export type BotShapeId =
   | "circle"
   | "squircle"
+  | "cat"
   | "cloud"
+  | "drop"
   | "diamond"
   | "triangle"
   | "hexagon"
   | "petal"
+  | "star"
+  | "heart"
+  | "ghost"
+  | "spark"
   | "pebble";
 
 export interface BotShapeDef {
@@ -38,6 +44,61 @@ export interface BotShapeDef {
 const ANGLES = Array.from(
   { length: PROFILE_SAMPLES },
   (_, i) => (i / PROFILE_SAMPLES) * Math.PI * 2,
+);
+
+function shortestAngleDiff(a: number, b: number): number {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+const catRadii = normalizeProfile(
+  ANGLES.map((a) => {
+    const leftEar = Math.exp(-((shortestAngleDiff(a, -2.26) / 0.27) ** 2));
+    const rightEar = Math.exp(-((shortestAngleDiff(a, -0.88) / 0.27) ** 2));
+    // Soft rounded head slightly fuller at the cheeks, with two crisp cat ears on top
+    return 0.87 + 0.045 * Math.sin(a) + 0.34 * (leftEar + rightEar);
+  }),
+  1.12,
+);
+
+const dropRadii = normalizeProfile(
+  ANGLES.map((a) => {
+    const apex = Math.exp(-((shortestAngleDiff(a, -Math.PI / 2) / 0.5) ** 2));
+    return 0.86 + 0.1 * Math.sin(a) + 0.32 * apex;
+  }),
+  1.1,
+);
+
+const starRadii = normalizeProfile(
+  ANGLES.map((a) => 0.86 + 0.18 * Math.cos(5 * (a + Math.PI / 2))),
+  1.08,
+);
+
+const sparkRadii = normalizeProfile(
+  ANGLES.map((a) => 0.84 + 0.19 * Math.cos(4 * (a + Math.PI / 2))),
+  1.1,
+);
+
+const heartRadii = normalizeProfile(
+  unionOfCirclesProfile([
+    { x: -0.35, y: -0.22, r: 0.55 },
+    { x: 0.35, y: -0.22, r: 0.55 },
+    { x: 0.0, y: 0.14, r: 0.55 },
+    { x: 0.0, y: 0.52, r: 0.29 },
+  ]),
+  1.08,
+);
+
+const ghostRadii = normalizeProfile(
+  unionOfCirclesProfile([
+    { x: 0.0, y: -0.14, r: 0.78 },
+    { x: -0.44, y: 0.42, r: 0.34 },
+    { x: 0.0, y: 0.48, r: 0.35 },
+    { x: 0.44, y: 0.42, r: 0.34 },
+  ]),
+  1.06,
 );
 
 const pebbleRadii = normalizeProfile(
@@ -71,11 +132,25 @@ export const BOT_SHAPES: BotShapeDef[] = [
     radii: normalizeProfile(superellipseProfile(4.2), 1.13),
   },
   {
+    id: "cat",
+    label: "Cat",
+    radii: catRadii,
+    eyeOffsetY: 0.09,
+    eyeScale: 0.94,
+  },
+  {
     id: "cloud",
     label: "Cloud",
     radii: cloudRadii,
     eyeOffsetY: 0.04,
     eyeScale: 0.94,
+  },
+  {
+    id: "drop",
+    label: "Drop",
+    radii: dropRadii,
+    eyeOffsetY: 0.1,
+    eyeScale: 0.92,
   },
   {
     id: "diamond",
@@ -103,6 +178,33 @@ export const BOT_SHAPES: BotShapeDef[] = [
     eyeScale: 0.94,
   },
   {
+    id: "star",
+    label: "Star",
+    radii: starRadii,
+    eyeOffsetY: 0.04,
+    eyeScale: 0.88,
+  },
+  {
+    id: "heart",
+    label: "Heart",
+    radii: heartRadii,
+    eyeOffsetY: -0.02,
+    eyeScale: 0.88,
+  },
+  {
+    id: "ghost",
+    label: "Ghost",
+    radii: ghostRadii,
+    eyeOffsetY: -0.06,
+    eyeScale: 0.92,
+  },
+  {
+    id: "spark",
+    label: "Spark",
+    radii: sparkRadii,
+    eyeScale: 0.86,
+  },
+  {
     id: "pebble",
     label: "Pebble",
     radii: pebbleRadii,
@@ -117,11 +219,11 @@ export type BotColorId =
   | "emerald"
   | "forest"
   | "teal"
-  | "amber"
   | "cobalt"
-  | "sage"
-  | "coral"
   | "indigo"
+  | "rose"
+  | "coral"
+  | "amber"
   | "slate"
   | "ivory";
 
@@ -162,18 +264,9 @@ export const BOT_COLORS: BotColorDef[] = [
     id: "teal",
     label: "Teal",
     fill: "#0f766e",
-    fillDark: "#1b8f85",
+    fillDark: "#1b948a",
     eye: "#ffffff",
     rimLight: "rgba(15, 118, 110, 0.16)",
-    rimDark: "rgba(255, 255, 255, 0.12)",
-  },
-  {
-    id: "amber",
-    label: "Amber",
-    fill: "#d97706",
-    fillDark: "#df8b22",
-    eye: "#ffffff",
-    rimLight: "rgba(180, 83, 9, 0.16)",
     rimDark: "rgba(255, 255, 255, 0.12)",
   },
   {
@@ -186,12 +279,21 @@ export const BOT_COLORS: BotColorDef[] = [
     rimDark: "rgba(255, 255, 255, 0.12)",
   },
   {
-    id: "sage",
-    label: "Sage",
-    fill: "#3a7d44",
-    fillDark: "#4e9a59",
+    id: "indigo",
+    label: "Indigo",
+    fill: "#5b4ce6",
+    fillDark: "#7368f5",
     eye: "#ffffff",
-    rimLight: "rgba(38, 89, 40, 0.16)",
+    rimLight: "rgba(79, 70, 229, 0.16)",
+    rimDark: "rgba(255, 255, 255, 0.12)",
+  },
+  {
+    id: "rose",
+    label: "Rose",
+    fill: "#d6457a",
+    fillDark: "#e35d8f",
+    eye: "#ffffff",
+    rimLight: "rgba(190, 45, 98, 0.16)",
     rimDark: "rgba(255, 255, 255, 0.12)",
   },
   {
@@ -204,19 +306,19 @@ export const BOT_COLORS: BotColorDef[] = [
     rimDark: "rgba(255, 255, 255, 0.12)",
   },
   {
-    id: "indigo",
-    label: "Indigo",
-    fill: "#4f46e5",
-    fillDark: "#6862f0",
+    id: "amber",
+    label: "Amber",
+    fill: "#d97706",
+    fillDark: "#e59024",
     eye: "#ffffff",
-    rimLight: "rgba(79, 70, 229, 0.16)",
+    rimLight: "rgba(180, 83, 9, 0.16)",
     rimDark: "rgba(255, 255, 255, 0.12)",
   },
   {
     id: "slate",
     label: "Graphite",
     fill: "#27272a",
-    fillDark: "#3a3a40",
+    fillDark: "#3f3f46",
     eye: "#ffffff",
     rimLight: "rgba(0, 0, 0, 0.18)",
     rimDark: "rgba(255, 255, 255, 0.16)",
@@ -236,6 +338,10 @@ export const BOT_COLOR_BY_ID = new Map<BotColorId, BotColorDef>(
   BOT_COLORS.map((c) => [c.id, c]),
 );
 
+const COLOR_ALIASES: Record<string, BotColorId> = {
+  sage: "emerald",
+};
+
 export interface ResolvedAvatar {
   shapeId: BotShapeId;
   colorId: BotColorId;
@@ -248,10 +354,15 @@ const LEGACY_PRESETS: Record<string, { shape: BotShapeId; color: BotColorId }> =
   code: { shape: "squircle", color: "teal" },
   research: { shape: "cloud", color: "amber" },
   terminal: { shape: "hexagon", color: "cobalt" },
-  leaf: { shape: "petal", color: "sage" },
+  leaf: { shape: "petal", color: "forest" },
   compass: { shape: "triangle", color: "coral" },
-  spark: { shape: "diamond", color: "indigo" },
+  spark: { shape: "spark", color: "indigo" },
 };
+
+function lookupColor(key: string): BotColorDef | undefined {
+  const aliased = COLOR_ALIASES[key] ?? (key as BotColorId);
+  return BOT_COLOR_BY_ID.get(aliased);
+}
 
 /** Resolves any `config.json` `avatar_id` (legacy preset OR `<shape>:<color>`) safely. */
 export function resolveAvatar(avatarId?: string | null): ResolvedAvatar {
@@ -270,7 +381,7 @@ export function resolveAvatar(avatarId?: string | null): ResolvedAvatar {
   if (raw.includes(":")) {
     const [sPart, cPart] = raw.split(":");
     const shape = BOT_SHAPE_BY_ID.get(sPart as BotShapeId);
-    const color = BOT_COLOR_BY_ID.get(cPart as BotColorId);
+    const color = lookupColor(cPart);
     if (shape && color) {
       return { shapeId: shape.id, colorId: color.id, shape, color };
     }

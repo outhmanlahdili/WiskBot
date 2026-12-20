@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Laptop, Server } from "@/components/icons";
+import { ChevronDown, ChevronRight, Dice, Laptop, Server } from "@/components/icons";
 import type { CreateBotRequest, ExecutionTarget } from "../types/bot";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -14,11 +13,31 @@ import {
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const WINDOWS_RESERVED = new Set([
   "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
   "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ]);
+
+const SUGGESTED_NAMES = [
+  "Milo",
+  "Lumi",
+  "Koda",
+  "Sora",
+  "Nova",
+  "Moss",
+  "Pip",
+  "Vega",
+  "Fern",
+  "Ori",
+  "Atlas",
+  "Echo",
+  "Bramble",
+  "Cinder",
+  "Clover",
+  "Nori",
+];
 
 interface NewBotModalProps {
   open: boolean;
@@ -67,6 +86,7 @@ export function NewBotModal({
   const [name, setName] = useState("");
   const [customId, setCustomId] = useState("");
   const [role, setRole] = useState("");
+  const [editingRole, setEditingRole] = useState(false);
   const [description, setDescription] = useState("");
   const [avatarId, setAvatarId] = useState("wisk");
   const [previewMood, setPreviewMood] = useState<BotMood>("idle");
@@ -74,6 +94,7 @@ export function NewBotModal({
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const nameRef = useRef<HTMLInputElement>(null);
+  const roleRef = useRef<HTMLInputElement>(null);
   const winkTimerRef = useRef<number | null>(null);
 
   // Radix Dialog handles focus trap, Escape and focus restore; we only reset the form.
@@ -82,6 +103,7 @@ export function NewBotModal({
     setName("");
     setCustomId("");
     setRole("");
+    setEditingRole(false);
     setDescription("");
     setAvatarId("wisk");
     setPreviewMood("idle");
@@ -106,14 +128,29 @@ export function NewBotModal({
     triggerPreviewWink();
   }
 
+  function handleShuffleName() {
+    const current = name.trim().toLowerCase();
+    const pool = SUGGESTED_NAMES.filter((n) => n.toLowerCase() !== current);
+    const next = pool[Math.floor(Math.random() * pool.length)] ?? SUGGESTED_NAMES[0];
+    setName(next);
+    triggerPreviewWink();
+    nameRef.current?.focus();
+  }
+
+  function openRoleInput() {
+    setEditingRole(true);
+    window.requestAnimationFrame(() => roleRef.current?.focus());
+  }
+
   const trimmedCustomId = customId.trim();
   const explicitIdError = trimmedCustomId ? validateExplicitId(trimmedCustomId) : null;
   const derivedSlug = sanitizeFromName(name);
   const previewId = trimmedCustomId || derivedSlug || "my-bot";
+  const canCreate = Boolean(name.trim()) && !busy && !explicitIdError;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || busy || explicitIdError) return;
+    if (!canCreate) return;
 
     await onCreate({
       name: name.trim(),
@@ -140,22 +177,22 @@ export function NewBotModal({
           nameRef.current?.focus();
         }}
       >
-        <DialogHeader className="modal__header">
-          <DialogTitle className="modal__title">Create new bot</DialogTitle>
+        <DialogHeader className="creator-header">
+          <DialogTitle className="creator-header__title">Create new bot</DialogTitle>
           <DialogDescription className="sr-only">
-            Name your bot, pick a mascot, and create its local folder.
+            Pick a mascot, give your bot a name, and create its local folder.
           </DialogDescription>
         </DialogHeader>
 
         <form className="modal__form" onSubmit={handleSubmit}>
-          <div className="modal__body">
+          <div className="creator-stage">
             {error && (
-              <div className="banner banner--error" role="alert">
+              <div className="banner banner--error creator-stage__banner" role="alert">
                 <p className="banner__text">{error}</p>
               </div>
             )}
 
-            <div className="creator-preview">
+            <div className="creator-hero">
               <button
                 type="button"
                 className="creator-preview__avatar-btn"
@@ -171,124 +208,156 @@ export function NewBotModal({
                   decorative
                 />
               </button>
-              <div className="creator-preview__meta">
-                <span className="creator-preview__name">{name.trim() || "New bot"}</span>
-                <span className="creator-preview__path">
-                  {role.trim() || "Local assistant"} · <code>bots/{previewId}/</code>
-                </span>
+            </div>
+
+            <div className="creator-identity">
+              <div className="creator-name-pill">
+                <input
+                  ref={nameRef}
+                  id="new-bot-name"
+                  type="text"
+                  className="creator-name-pill__input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Name your bot"
+                  aria-label="Bot name"
+                  autoComplete="off"
+                  required
+                />
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      className="creator-name-pill__shuffle"
+                      onClick={handleShuffleName}
+                      aria-label="Suggest a random bot name"
+                    >
+                      <Dice size={15} strokeWidth={1.5} aria-hidden="true" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>Random name</TooltipContent>
+                </Tooltip>
               </div>
+
+              {editingRole || role.trim().length > 0 ? (
+                <input
+                  ref={roleRef}
+                  id="new-bot-role"
+                  type="text"
+                  className="creator-role-inline"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                  onBlur={() => {
+                    if (!role.trim()) setEditingRole(false);
+                  }}
+                  placeholder="Add a role (e.g. Research & writing)"
+                  aria-label="Bot role (optional)"
+                  autoComplete="off"
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="creator-role-trigger"
+                  onClick={openRoleInput}
+                >
+                  Add a role
+                </button>
+              )}
             </div>
 
-            <div className="field">
-              <label className="field__label" htmlFor="new-bot-name">
-                Name
-              </label>
-              <Input
-                ref={nameRef}
-                id="new-bot-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Bot name"
-                required
-              />
-            </div>
-
-            <div className="field">
-              <label className="field__label" htmlFor="new-bot-role">
-                Role (optional)
-              </label>
-              <Input
-                id="new-bot-role"
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-                placeholder="e.g. Technical documentation & review"
-              />
-            </div>
-
-            <div className="field">
+            <div className="creator-picker-stage">
               <AvatarPicker value={avatarId} onChange={handleAvatarChange} />
             </div>
 
-            <div className="creator-advanced">
-              <button
-                type="button"
-                className="creator-advanced__toggle"
-                aria-expanded={showAdvanced}
-                onClick={() => setShowAdvanced((v) => !v)}
-              >
-                {showAdvanced ? (
-                  <ChevronDown size={13} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={13} aria-hidden="true" />
-                )}
-                <span>Folder ID, description &amp; execution mode</span>
-              </button>
-
-              {showAdvanced && (
-                <div className="creator-advanced__body">
-                  <div className="field">
-                    <label className="field__label" htmlFor="new-bot-id">
-                      Custom Folder ID
-                    </label>
-                    <Input
-                      id="new-bot-id"
-                      value={customId}
-                      onChange={(e) => setCustomId(e.target.value)}
-                      placeholder={derivedSlug || "my-bot"}
-                    />
-                    {explicitIdError ? (
-                      <span className="field__hint field__hint--error">{explicitIdError}</span>
-                    ) : (
-                      <span className="field__hint">
-                        Creates <code>bots/{previewId}/</code> with editable Markdown &amp; JSON.
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="field">
-                    <label className="field__label" htmlFor="new-bot-desc">
-                      Description
-                    </label>
-                    <Textarea
-                      id="new-bot-desc"
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Short note about what this bot focuses on"
-                    />
-                  </div>
-
-                  <div className="field">
-                    <span className="field__label" id="new-bot-target-label">
-                      Execution Mode
+            {showAdvanced && (
+              <div className="creator-drawer" role="region" aria-label="Folder and execution options">
+                <div className="field">
+                  <label className="field__label" htmlFor="new-bot-id">
+                    Folder ID
+                  </label>
+                  <Input
+                    id="new-bot-id"
+                    value={customId}
+                    onChange={(e) => setCustomId(e.target.value)}
+                    placeholder={derivedSlug || "my-bot"}
+                  />
+                  {explicitIdError ? (
+                    <span className="field__hint field__hint--error">{explicitIdError}</span>
+                  ) : (
+                    <span className="field__hint">
+                      Stored on disk at <code>bots/{previewId}/</code>
                     </span>
-                    <SegmentedControl<ExecutionTarget>
-                      aria-labelledby="new-bot-target-label"
-                      variant="tray"
-                      size="sm"
-                      fullWidth
-                      value={executionTarget}
-                      onChange={setExecutionTarget}
-                      options={[
-                        { value: "local", label: "Local", icon: <Laptop size={14} strokeWidth={1.5} /> },
-                        { value: "remote", label: "24/7 Daemon", icon: <Server size={14} strokeWidth={1.5} /> },
-                      ]}
-                    />
-                  </div>
+                  )}
                 </div>
-              )}
-            </div>
+
+                <div className="field">
+                  <label className="field__label" htmlFor="new-bot-desc">
+                    Description
+                  </label>
+                  <Textarea
+                    id="new-bot-desc"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Short note about what this bot focuses on"
+                  />
+                </div>
+
+                <div className="field">
+                  <span className="field__label" id="new-bot-target-label">
+                    Execution Mode
+                  </span>
+                  <SegmentedControl<ExecutionTarget>
+                    aria-labelledby="new-bot-target-label"
+                    variant="tray"
+                    size="sm"
+                    fullWidth
+                    value={executionTarget}
+                    onChange={setExecutionTarget}
+                    options={[
+                      { value: "local", label: "Local", icon: <Laptop size={14} strokeWidth={1.5} /> },
+                      { value: "remote", label: "24/7 Daemon", icon: <Server size={14} strokeWidth={1.5} /> },
+                    ]}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
-          <footer className="modal__footer">
-            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={!name.trim() || busy || Boolean(explicitIdError)}
+          <footer className="creator-footer">
+            <button
+              type="button"
+              className={`creator-footer__options ${showAdvanced ? "creator-footer__options--open" : ""} ${explicitIdError ? "creator-footer__options--error" : ""}`}
+              aria-expanded={showAdvanced}
+              onClick={() => setShowAdvanced((v) => !v)}
+              title="Customize folder ID, description, and Local vs. 24/7 mode"
             >
-              {busy ? "Creating" : "Create Bot"}
-            </Button>
+              <span className="creator-footer__path">
+                bots/{previewId}/ · {executionTarget === "remote" ? "24/7" : "Local"}
+              </span>
+              {showAdvanced ? (
+                <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
+              )}
+            </button>
+
+            <div className="creator-footer__actions">
+              <button
+                type="button"
+                className="creator-btn creator-btn--ghost"
+                onClick={onClose}
+                disabled={busy}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="creator-btn creator-btn--primary"
+                disabled={!canCreate}
+              >
+                {busy ? "Creating..." : "Create"}
+              </button>
+            </div>
           </footer>
         </form>
       </DialogContent>

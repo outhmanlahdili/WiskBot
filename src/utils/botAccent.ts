@@ -65,15 +65,15 @@ const COLOR_ACCENT_MAP: Record<BotColorId, BotAccent> = {
     bubbleBgDark: "#21446b",
     bubbleFgDark: "#eff6ff",
   },
-  sage: {
-    accentLight: "#265928",
-    accentDark: "#70c46b",
-    softLight: "rgba(38, 89, 40, 0.12)",
-    softDark: "rgba(112, 196, 107, 0.15)",
-    bubbleBgLight: "#265928",
+  rose: {
+    accentLight: "#9d2b58",
+    accentDark: "#eb7da6",
+    softLight: "rgba(214, 69, 122, 0.12)",
+    softDark: "rgba(235, 125, 166, 0.16)",
+    bubbleBgLight: "#9d2b58",
     bubbleFgLight: "#ffffff",
-    bubbleBgDark: "#245726",
-    bubbleFgDark: "#f1fbf1",
+    bubbleBgDark: "#7a2144",
+    bubbleFgDark: "#fff1f6",
   },
   coral: {
     accentLight: "#8b3a2b",

@@ -1034,7 +1034,7 @@ export function RightInspector({
                     </div>
 
                     <div className="field">
-                      <AvatarPicker value={avatarId} onChange={setAvatarId} compact />
+                      <AvatarPicker value={avatarId} onChange={setAvatarId} compact showLabels />
                     </div>
                   </div>
                 </div>
