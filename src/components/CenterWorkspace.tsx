@@ -39,6 +39,13 @@ import {
   type GlassOptics,
 } from "@/components/liquid-glass/glass-layer";
 import {
+  GlassMenu,
+  GlassMenuContent,
+  GlassMenuItem,
+  GlassMenuSeparator,
+  GlassMenuTrigger,
+} from "@/components/liquid-glass/glass-menu";
+import {
   GlassPopover,
   GlassPopoverContent,
   GlassPopoverTrigger,
@@ -46,13 +53,6 @@ import {
 import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { MessageActions } from "@/components/ui/message-actions-clean";
 import { ThinkingLoader } from "@/components/ui/thinking-loader-clean";
@@ -800,38 +800,36 @@ export function CenterWorkspace({
           )}
 
           {!confirmClear && (
-            <DropdownMenu>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Chat actions"
-                    >
-                      <MoreHorizontal aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                </TooltipTrigger>
-                <TooltipContent>Chat actions</TooltipContent>
-              </Tooltip>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={onRefresh}>
-                  <RefreshCw aria-hidden="true" />
-                  Reload from disk
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
+            <GlassMenu tempo="quick">
+              <GlassMenuTrigger
+                className="wisk-glass-trigger wisk-glass-trigger--sm"
+                aria-label="Chat actions"
+                title="Chat actions"
+              >
+                <MoreHorizontal size={16} strokeWidth={1.5} aria-hidden="true" />
+              </GlassMenuTrigger>
+              <GlassMenuContent
+                side="bottom"
+                align="end"
+                sideOffset={8}
+                className="wisk-glass-menu"
+              >
+                <GlassMenuItem className="wisk-glass-menu__item" onSelect={onRefresh}>
+                  <RefreshCw size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span>Reload from disk</span>
+                </GlassMenuItem>
+                <GlassMenuSeparator className="wisk-glass-menu__sep" />
+                <GlassMenuItem
+                  className="wisk-glass-menu__item"
+                  destructive
                   disabled={isStreaming || messages.length === 0}
                   onSelect={() => setConfirmClear(true)}
                 >
-                  <Trash2 aria-hidden="true" />
-                  Clear chat history
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                  <Trash2 size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span>Clear chat history</span>
+                </GlassMenuItem>
+              </GlassMenuContent>
+            </GlassMenu>
           )}
 
           {confirmClear && (
@@ -1065,45 +1063,48 @@ export function CenterWorkspace({
                                 </span>
                               </>
                             )}
-                            <DropdownMenu>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <DropdownMenuTrigger asChild>
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      className="chat-msg__copy text-muted-foreground hover:text-foreground"
-                                      aria-label="Message actions"
-                                    >
-                                      {copiedId === msg.id ? (
-                                        <Check aria-hidden="true" />
-                                      ) : (
-                                        <MoreHorizontal aria-hidden="true" />
-                                      )}
-                                    </Button>
-                                  </DropdownMenuTrigger>
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  {copiedId === msg.id ? "Copied" : "Message actions"}
-                                </TooltipContent>
-                              </Tooltip>
-                              <DropdownMenuContent align="start">
-                                <DropdownMenuItem onSelect={() => void handleCopyMessage(msg)}>
-                                  <Copy aria-hidden="true" />
+                            <GlassMenu tempo="quick">
+                              <GlassMenuTrigger
+                                className="wisk-glass-trigger wisk-glass-trigger--xs chat-msg__copy"
+                                aria-label="Message actions"
+                                title={copiedId === msg.id ? "Copied" : "Message actions"}
+                              >
+                                {copiedId === msg.id ? (
+                                  <Check size={14} strokeWidth={1.5} aria-hidden="true" />
+                                ) : (
+                                  <MoreHorizontal size={14} strokeWidth={1.5} aria-hidden="true" />
+                                )}
+                              </GlassMenuTrigger>
+                              <GlassMenuContent
+                                side="bottom"
+                                align="start"
+                                sideOffset={6}
+                                className="wisk-glass-menu"
+                              >
+                                <GlassMenuItem
+                                  className="wisk-glass-menu__item"
+                                  onSelect={() => void handleCopyMessage(msg)}
+                                >
+                                  <Copy size={15} strokeWidth={1.5} aria-hidden="true" />
                                   <span>Copy response</span>
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem onSelect={() => onOpenInspectorTab("skill")}>
-                                  <FileText aria-hidden="true" />
+                                </GlassMenuItem>
+                                <GlassMenuSeparator className="wisk-glass-menu__sep" />
+                                <GlassMenuItem
+                                  className="wisk-glass-menu__item"
+                                  onSelect={() => onOpenInspectorTab("skill")}
+                                >
+                                  <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
                                   <span>Edit SKILL.md</span>
-                                </DropdownMenuItem>
-                                <DropdownMenuItem onSelect={() => onOpenInspectorTab("memory")}>
-                                  <Brain aria-hidden="true" />
+                                </GlassMenuItem>
+                                <GlassMenuItem
+                                  className="wisk-glass-menu__item"
+                                  onSelect={() => onOpenInspectorTab("memory")}
+                                >
+                                  <Brain size={15} strokeWidth={1.5} aria-hidden="true" />
                                   <span>Edit MEMORY.md</span>
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                                </GlassMenuItem>
+                              </GlassMenuContent>
+                            </GlassMenu>
                           </div>
                         )}
 
@@ -1348,43 +1349,53 @@ export function CenterWorkspace({
               optics={COMPOSER_GLASS_OPTICS}
             />
 
-            <DropdownMenu>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      className="composer-pill__plus"
-                      disabled={hasConfigError}
-                      aria-label="Workspace shortcuts"
-                    >
-                      <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
-                    </button>
-                  </DropdownMenuTrigger>
-                </TooltipTrigger>
-                <TooltipContent>Model &amp; bot files</TooltipContent>
-              </Tooltip>
-              <DropdownMenuContent align="start" side="top" className="w-48">
-                <DropdownMenuItem onSelect={() => setModelPopoverOpen(true)}>
-                  <SlidersHorizontal size={14} strokeWidth={1.5} aria-hidden="true" />
+            <GlassMenu tempo="quick">
+              <GlassMenuTrigger
+                className="wisk-glass-trigger wisk-glass-trigger--composer"
+                disabled={hasConfigError}
+                aria-label="Workspace shortcuts"
+                title="Model & bot files"
+              >
+                <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+              </GlassMenuTrigger>
+              <GlassMenuContent
+                side="top"
+                align="start"
+                sideOffset={10}
+                className="wisk-glass-menu"
+              >
+                <GlassMenuItem
+                  className="wisk-glass-menu__item"
+                  onSelect={() => setModelPopoverOpen(true)}
+                >
+                  <SlidersHorizontal size={15} strokeWidth={1.5} aria-hidden="true" />
                   <span>Switch model</span>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => onOpenInspectorTab("skill")}>
-                  <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
+                </GlassMenuItem>
+                <GlassMenuSeparator className="wisk-glass-menu__sep" />
+                <GlassMenuItem
+                  className="wisk-glass-menu__item"
+                  onSelect={() => onOpenInspectorTab("skill")}
+                >
+                  <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
                   <span>Edit SKILL.md</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onOpenInspectorTab("memory")}>
-                  <Brain size={14} strokeWidth={1.5} aria-hidden="true" />
+                </GlassMenuItem>
+                <GlassMenuItem
+                  className="wisk-glass-menu__item"
+                  onSelect={() => onOpenInspectorTab("memory")}
+                >
+                  <Brain size={15} strokeWidth={1.5} aria-hidden="true" />
                   <span>Edit MEMORY.md</span>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={onOpenProviderSettings}>
-                  <SlidersHorizontal size={14} strokeWidth={1.5} aria-hidden="true" />
+                </GlassMenuItem>
+                <GlassMenuSeparator className="wisk-glass-menu__sep" />
+                <GlassMenuItem
+                  className="wisk-glass-menu__item"
+                  onSelect={onOpenProviderSettings}
+                >
+                  <SlidersHorizontal size={15} strokeWidth={1.5} aria-hidden="true" />
                   <span>Providers &amp; Keys</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                </GlassMenuItem>
+              </GlassMenuContent>
+            </GlassMenu>
 
             <textarea
               ref={composerRef}

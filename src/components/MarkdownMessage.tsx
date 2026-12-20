@@ -1,14 +1,13 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, FileSpreadsheet, FileText } from "@/components/icons";
 import BeautifulCodeBlock from "@/components/primitives/CodeBlock";
-import { Button } from "@/components/ui/button";
-import { StreamingCaret } from "@/components/ui/chatcn/streaming-caret";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  GlassMenu,
+  GlassMenuContent,
+  GlassMenuItem,
+  GlassMenuTrigger,
+} from "@/components/liquid-glass/glass-menu";
+import { StreamingCaret } from "@/components/ui/chatcn/streaming-caret";
 
 interface MarkdownMessageProps {
   content: string;
@@ -289,37 +288,47 @@ function TableBlock({
         </table>
       </div>
       <div className="md-table-card__actions">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="text-muted-foreground hover:text-foreground"
-              aria-label="Table actions"
+        <GlassMenu tempo="quick">
+          <GlassMenuTrigger
+            className="wisk-glass-trigger wisk-glass-trigger--pill"
+            aria-label="Table actions"
+          >
+            {copiedMode ? (
+              <Check size={13} strokeWidth={1.5} aria-hidden="true" />
+            ) : (
+              <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
+            )}
+            <span>
+              {copiedMode === "csv"
+                ? "Copied CSV"
+                : copiedMode === "md"
+                  ? "Copied Markdown"
+                  : "Copy table"}
+            </span>
+            <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+          </GlassMenuTrigger>
+          <GlassMenuContent
+            side="bottom"
+            align="end"
+            sideOffset={6}
+            className="wisk-glass-menu"
+          >
+            <GlassMenuItem
+              className="wisk-glass-menu__item"
+              onSelect={() => void copyTable("md")}
             >
-              {copiedMode ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-              <span>
-                {copiedMode === "csv"
-                  ? "Copied CSV"
-                  : copiedMode === "md"
-                    ? "Copied Markdown"
-                    : "Copy table"}
-              </span>
-              <ChevronDown aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => void copyTable("md")}>
-              <FileText aria-hidden="true" />
+              <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
               <span>Copy as Markdown</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void copyTable("csv")}>
-              <FileSpreadsheet aria-hidden="true" />
+            </GlassMenuItem>
+            <GlassMenuItem
+              className="wisk-glass-menu__item"
+              onSelect={() => void copyTable("csv")}
+            >
+              <FileSpreadsheet size={15} strokeWidth={1.5} aria-hidden="true" />
               <span>Copy as CSV</span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            </GlassMenuItem>
+          </GlassMenuContent>
+        </GlassMenu>
       </div>
     </div>
   );

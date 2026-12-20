@@ -5508,3 +5508,92 @@ textarea.composer-pill__input:focus-visible {
   gap: 12px;
 }
 
+/* Liquid Glass Popup Menus (GlassMenu) — WiskBot compact desktop sizing */
+.wisk-glass-trigger {
+  position: relative;
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+.wisk-glass-trigger:hover:not(:disabled) {
+  background: var(--bg-surface-hover) !important;
+  color: var(--text-primary) !important;
+}
+
+:root[data-theme="dark"] .wisk-glass-trigger:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.wisk-glass-trigger--sm {
+  width: 32px !important;
+  height: 32px !important;
+  padding: 0 !important;
+}
+
+.wisk-glass-trigger--xs {
+  width: 24px !important;
+  height: 24px !important;
+  padding: 0 !important;
+}
+
+.wisk-glass-trigger--composer {
+  width: 34px !important;
+  height: 34px !important;
+  padding: 0 !important;
+  margin-bottom: 1px;
+  border: 1px solid var(--border-subtle) !important;
+}
+
+.wisk-glass-trigger--pill {
+  height: 26px !important;
+  padding: 0 10px !important;
+  font-size: 12px !important;
+  gap: 5px !important;
+}
+
+.wisk-glass-menu {
+  min-width: 204px !important;
+  border-radius: 20px !important;
+  padding: 6px !important;
+  font-family: var(--font-sans);
+  font-size: 13px !important;
+  z-index: 60;
+}
+
+.wisk-glass-menu--wide {
+  min-width: 228px !important;
+}
+
+.wisk-glass-menu__item {
+  height: 34px !important;
+  padding: 0 12px !important;
+  border-radius: 13px !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  gap: 10px !important;
+}
+
+.wisk-glass-menu__item svg {
+  opacity: 0.72;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.wisk-glass-menu__item[data-highlighted] svg {
+  opacity: 1;
+}
+
+.wisk-glass-menu__shortcut {
+  font-size: 11.5px !important;
+  padding-left: 20px !important;
+  letter-spacing: 0.01em;
+}
+
+.wisk-glass-menu__sep {
+  margin: 4px 10px !important;
+}
+
