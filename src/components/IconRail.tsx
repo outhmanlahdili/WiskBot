@@ -10,7 +10,6 @@ import {
 } from "@/components/icons";
 import type { SettingsSection } from "./SettingsModal";
 import { BotAvatar } from "./BotAvatar";
-import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface IconRailProps {
@@ -147,7 +146,6 @@ export function IconRail({
       </div>
 
       <div className="icon-rail__bottom">
-        <Separator className="mb-1 w-5" />
         <Tooltip>
           <TooltipTrigger asChild>
             <button

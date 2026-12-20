@@ -26,7 +26,6 @@ import {
 import { Kbd } from "@/components/ui/kbd-clean";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
-import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type SidebarFilter = "all" | "remote";
@@ -201,7 +200,7 @@ export function Sidebar({
         <SegmentedControl<SidebarFilter>
           aria-label="Filter bots"
           kind="tabs"
-          variant="underline"
+          variant="tray"
           size="sm"
           fullWidth
           value={filter}
@@ -308,8 +307,6 @@ export function Sidebar({
           </div>
         </nav>
       </ScrollArea>
-
-      <Separator />
 
       <div className="sidebar__daemon-bar">
         <div className="sidebar__daemon-status">

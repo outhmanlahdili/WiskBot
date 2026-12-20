@@ -11,11 +11,11 @@
   --brand-emerald: #4d9f46;
   --brand-emerald-soft: rgba(77, 159, 70, 0.12);
 
-  /* Light Neutral Ramp — Crisp Paper & Graphite */
-  --bg-rail: #f4f4f5;
-  --bg-sidebar: #fafafa;
+  /* Light Neutral Ramp — Borderless Tonal Separation */
+  --bg-rail: #f0f0f2;
+  --bg-sidebar: #f6f6f7;
   --bg-canvas: #ffffff;
-  --bg-inspector: #fafafa;
+  --bg-inspector: #f6f6f7;
   --bg-surface: #ffffff;
   --bg-bubble: #f4f4f5;
   --bg-surface-hover: #efefef;
@@ -66,11 +66,11 @@
   --brand-emerald: #4cc38a;
   --brand-emerald-soft: rgba(76, 195, 138, 0.14);
 
-  /* Dark Neutral Ramp — True Graphite (OpenBot / AppuBot / DuskBot calm) */
-  --bg-rail: #0f0f10;
-  --bg-sidebar: #121213;
-  --bg-canvas: #141415;
-  --bg-inspector: #121213;
+  /* Dark Neutral Ramp — Borderless Tonal Graphite */
+  --bg-rail: #0d0d0e;
+  --bg-sidebar: #111112;
+  --bg-canvas: #161618;
+  --bg-inspector: #111112;
   --bg-surface: #19191b;
   --bg-bubble: #1e1e20;
   --bg-surface-hover: #232325;

@@ -47,7 +47,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -160,7 +159,7 @@ export function RightInspector({
 }: RightInspectorProps) {
   const [routinesActive, setRoutinesActive] = useState(false);
   const [lastFileTab, setLastFileTab] = useState<FileSubTab>("skill");
-  const [expandedGroup, setExpandedGroup] = useState<EditGroup>("workspace");
+  const [expandedGroup, setExpandedGroup] = useState<EditGroup>(null);
 
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
@@ -574,7 +573,7 @@ export function RightInspector({
         <SegmentedControl<PrimarySection>
           aria-label="Inspector sections"
           kind="tabs"
-          variant="underline"
+          variant="tray"
           size="sm"
           fullWidth
           value={primarySection}
@@ -1064,8 +1063,6 @@ export function RightInspector({
             </>
           )}
 
-          <Separator className="my-1" />
-
           <div className="inspector-section inspector-section--danger">
             <button
               type="button"
@@ -1488,8 +1485,9 @@ export function RightInspector({
             <SegmentedControl<FileSubTab>
               aria-label="Bot disk files"
               kind="tabs"
-              variant="underline"
+              variant="tray"
               size="sm"
+              fullWidth
               value={activeFileTab}
               onChange={(next) => {
                 setLastFileTab(next);
