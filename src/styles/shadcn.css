@@ -180,6 +180,7 @@
   --aui-on-primary: var(--primary-foreground);
   --aui-focus: var(--border-focus);
   --aui-danger: var(--danger-text);
+  --aui-red: var(--danger-text);
   --aui-warning: var(--warning-text);
   --aui-success: var(--success-text);
   --aui-green: var(--brand-emerald);
@@ -189,6 +190,8 @@
 }
 
 :root[data-theme="dark"] {
+  --aui-primary: #ededed;
+  --aui-on-primary: #0f0f10;
   --aui-blue: var(--brand-emerald);
   --aui-info: var(--brand-emerald);
 }

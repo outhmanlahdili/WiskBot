@@ -24,11 +24,13 @@ body,
   color: var(--text-primary);
 }
 
-/* shadcn primitives ([data-slot]) own their typography via Tailwind utilities. */
-button:not([data-slot]),
-input:not([data-slot]),
-textarea:not([data-slot]),
-select:not([data-slot]) {
+/* Zero-specificity base reset so shadcn ([data-slot]) and affectUI (.ui-*) win cleanly. */
+:where(
+  button:not([data-slot]),
+  input:not([data-slot]),
+  textarea:not([data-slot]),
+  select:not([data-slot])
+) {
   font-family: inherit;
   font-size: inherit;
   color: inherit;
@@ -69,11 +71,13 @@ h4,
   font-family: var(--font-display);
 }
 
-button:not([data-slot]):focus-visible,
-input:not([data-slot]):focus-visible,
-textarea:not([data-slot]):focus-visible,
-select:not([data-slot]):focus-visible,
-summary:focus-visible {
+:where(
+  button:not([data-slot]):not([class*="ui-"]),
+  input:not([data-slot]):not([class*="ui-"]),
+  textarea:not([data-slot]):not([class*="ui-"]),
+  select:not([data-slot]):not([class*="ui-"]),
+  summary
+):focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
@@ -1393,20 +1397,33 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
 
 .starter-prompt-btn {
   width: 100%;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: rgba(15, 23, 17, 0.032);
   color: var(--text-primary);
   font-size: 13px;
   text-align: left;
   cursor: pointer;
-  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+  transition:
+    background-color 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
 }
 
-.starter-prompt-btn:hover {
-  border-color: var(--border-strong);
+:root[data-theme="dark"] .starter-prompt-btn {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.starter-prompt-btn:hover:not(:disabled) {
   background: var(--bg-surface-hover);
+}
+
+:root[data-theme="dark"] .starter-prompt-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.starter-prompt-btn:active:not(:disabled) {
+  transform: scale(0.99);
 }
 
 .chat-thread {
@@ -2283,7 +2300,41 @@ button.daemon-pill__btn:not([data-slot]):focus-visible {
 .schedule-toggles {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  background: rgba(15, 23, 17, 0.028);
+}
+
+:root[data-theme="dark"] .schedule-toggles {
+  background: rgba(255, 255, 255, 0.032);
+}
+
+.schedule-toggle-row {
+  padding: 8px 10px;
+  border-radius: 10px;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.schedule-toggle-row:hover {
+  background: var(--bg-surface-hover);
+}
+
+:root[data-theme="dark"] .schedule-toggle-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.routine-item__switch {
+  flex: 1;
+  min-width: 0;
+}
+
+.routine-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 6px 4px;
 }
 
 .checkbox-row {
@@ -4025,8 +4076,6 @@ button.inspector-section__toggle--danger {
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--text-muted);
-  border: 1px dashed var(--border-subtle);
-  border-radius: var(--radius-md);
 }
 
 .routine-item__cron {

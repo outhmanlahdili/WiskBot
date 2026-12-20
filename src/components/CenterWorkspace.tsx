@@ -45,6 +45,7 @@ import {
 } from "@/components/liquid-glass/glass-popover";
 import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { Button } from "@/components/ui/button";
+import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -477,10 +478,15 @@ export function CenterWorkspace({
               </p>
               {!loading && (
                 <div className="stage-center__cta">
-                  <Button type="button" onClick={onOpenNewBot}>
-                    <Plus size={15} aria-hidden="true" />
-                    <span>Create Bot</span>
-                  </Button>
+                  <ActionButton
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    icon={<Plus size={15} strokeWidth={1.5} />}
+                    onClick={onOpenNewBot}
+                  >
+                    Create bot
+                  </ActionButton>
                 </div>
               )}
             </div>
@@ -830,9 +836,10 @@ export function CenterWorkspace({
 
           {confirmClear && (
             <div className="inline-confirm">
-              <Button
+              <ActionButton
                 type="button"
-                variant="outline" size="sm" className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                variant="destructive"
+                size="md"
                 disabled={isStreaming}
                 onClick={() => {
                   setConfirmClear(false);
@@ -840,14 +847,15 @@ export function CenterWorkspace({
                 }}
               >
                 Clear
-              </Button>
-              <Button
+              </ActionButton>
+              <ActionButton
                 type="button"
-                variant="outline" size="sm"
+                variant="ghost"
+                size="md"
                 onClick={() => setConfirmClear(false)}
               >
                 Cancel
-              </Button>
+              </ActionButton>
             </div>
           )}
 
@@ -898,13 +906,14 @@ export function CenterWorkspace({
                   <p className="banner__text">{configErrorMessage}</p>
                 </div>
               </div>
-              <Button
+              <ActionButton
                 type="button"
-                variant="outline" size="sm"
+                variant="secondary"
+                size="md"
                 onClick={() => onOpenInspectorTab("config")}
               >
                 Fix config.json
-              </Button>
+              </ActionButton>
             </div>
           )}
 
@@ -1218,14 +1227,15 @@ export function CenterWorkspace({
                       onSwitchModel={() => setModelPopoverOpen(true)}
                       className="bg-chatcn-card max-w-none pr-10"
                     />
-                    <button
+                    <ActionButton
                       type="button"
-                      className="btn btn--ghost-icon absolute top-3 right-3"
+                      variant="ghost"
+                      size="sm"
+                      className="absolute top-3 right-3"
+                      icon={<X size={14} strokeWidth={1.5} />}
                       onClick={onDismissStreamError}
                       aria-label="Dismiss error"
-                    >
-                      <X size={13} aria-hidden="true" />
-                    </button>
+                    />
                   </div>
 
                   <div className="flex flex-wrap items-end gap-2">
@@ -1246,16 +1256,15 @@ export function CenterWorkspace({
                         }))}
                       />
                     </div>
-                    <Button
+                    <ActionButton
                       type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-10"
+                      variant="secondary"
+                      size="lg"
+                      icon={<SlidersHorizontal size={14} strokeWidth={1.5} />}
                       onClick={onOpenProviderSettings}
                     >
-                      <SlidersHorizontal size={13} aria-hidden="true" />
-                      <span>Providers &amp; Keys</span>
-                    </Button>
+                      Providers &amp; keys
+                    </ActionButton>
                   </div>
                 </div>
               )}

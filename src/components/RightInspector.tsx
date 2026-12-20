@@ -36,7 +36,9 @@ import { BotAvatar } from "./BotAvatar";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
+import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import {
   Select,
   SelectContent,
@@ -44,7 +46,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/ui/switch-clean";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -637,16 +639,17 @@ export function RightInspector({
                   </p>
                 </div>
               </div>
-              <Button
+              <ActionButton
                 type="button"
-                variant="outline" size="sm"
+                variant="secondary"
+                size="md"
                 onClick={() => {
                   setLastFileTab("config");
                   onTabChange("config");
                 }}
               >
                 Open config.json
-              </Button>
+              </ActionButton>
             </div>
           ) : (
             <>
@@ -824,10 +827,13 @@ export function RightInspector({
                           }}
                           placeholder="e.g. C:\Users\you\Projects\my-app"
                         />
-                        <Button
+                        <ActionButton
                           type="button"
-                          variant="outline" size="sm"
-                          disabled={checkingDir || !allowedRoot.trim()}
+                          variant="secondary"
+                          size="lg"
+                          loading={checkingDir}
+                          disabled={!allowedRoot.trim()}
+                          icon={<FolderOpen size={14} strokeWidth={1.5} />}
                           onClick={async () => {
                             if (!isTauriRuntime()) {
                               setDirCheck({
@@ -861,9 +867,8 @@ export function RightInspector({
                             }
                           }}
                         >
-                          <FolderOpen size={12} aria-hidden="true" />
-                          <span>{checkingDir ? "..." : "Verify"}</span>
-                        </Button>
+                          {checkingDir ? "Checking" : "Verify"}
+                        </ActionButton>
                       </div>
                       {dirCheck ? (
                         <span
@@ -1070,23 +1075,27 @@ export function RightInspector({
 
               {detailsDirty && (
                 <div className="inspector__footer-bar inspector__footer-bar--sticky">
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant="outline"
+                    variant="ghost"
+                    size="lg"
                     disabled={busy}
+                    icon={<RotateCcw size={14} strokeWidth={1.5} />}
                     onClick={() => syncDetailsFromBot(bot)}
                   >
-                    <RotateCcw size={13} aria-hidden="true" />
-                    <span>Reset</span>
-                  </Button>
+                    Reset
+                  </ActionButton>
 
-                  <Button
+                  <ActionButton
                     type="submit"
-                    disabled={busy || !name.trim()}
+                    variant="primary"
+                    size="lg"
+                    loading={busy}
+                    disabled={!name.trim()}
+                    icon={<Save size={14} strokeWidth={1.5} />}
                   >
-                    <Save size={13} aria-hidden="true" />
-                    <span>{busy ? "Saving..." : "Save Changes"}</span>
-                  </Button>
+                    {busy ? "Saving" : "Save changes"}
+                  </ActionButton>
                 </div>
               )}
             </>
@@ -1109,34 +1118,37 @@ export function RightInspector({
                   <code>config.json</code>, <code>SKILL.md</code>, and <code>MEMORY.md</code>.
                 </p>
                 {!confirmDelete ? (
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant="outline" size="sm" className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    variant="destructive"
+                    size="md"
                     disabled={busy}
+                    icon={<Trash2 size={14} strokeWidth={1.5} />}
                     onClick={() => setConfirmDelete(true)}
                   >
-                    <Trash2 size={13} aria-hidden="true" />
-                    <span>Delete Bot Folder</span>
-                  </Button>
+                    Delete bot folder
+                  </ActionButton>
                 ) : (
                   <div className="danger-zone__actions">
-                    <Button
+                    <ActionButton
                       type="button"
-                      variant="outline" size="sm" className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                      disabled={busy}
+                      variant="destructive"
+                      size="md"
+                      loading={busy}
+                      icon={<Trash2 size={14} strokeWidth={1.5} />}
                       onClick={() => void onDeleteBot(bot.id)}
                     >
-                      <Trash2 size={13} aria-hidden="true" />
-                      <span>{busy ? "Deleting..." : `Confirm Delete "${displayName}"`}</span>
-                    </Button>
-                    <Button
+                      {busy ? "Deleting" : `Delete "${displayName}"`}
+                    </ActionButton>
+                    <ActionButton
                       type="button"
-                      variant="outline" size="sm"
+                      variant="ghost"
+                      size="md"
                       disabled={busy}
                       onClick={() => setConfirmDelete(false)}
                     >
                       Cancel
-                    </Button>
+                    </ActionButton>
                   </div>
                 )}
               </div>
@@ -1173,61 +1185,64 @@ export function RightInspector({
                     <span>{daemonStatus?.online ? "Daemon Online" : "Daemon Offline"}</span>
                   </span>
                 </div>
-                <div className="segmented" role="group" aria-labelledby="inspector-target-label">
-                  <button
-                    type="button"
-                    aria-pressed={executionTarget === "local"}
-                    className={`segmented__btn ${
-                      executionTarget === "local" ? "segmented__btn--active" : ""
-                    }`}
-                    onClick={() => setExecutionTarget("local")}
-                  >
-                    <Laptop size={13} aria-hidden="true" />
-                    <span>Local</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={executionTarget === "remote"}
-                    className={`segmented__btn ${
-                      executionTarget === "remote" ? "segmented__btn--active" : ""
-                    }`}
-                    onClick={() => setExecutionTarget("remote")}
-                  >
-                    <Server size={13} aria-hidden="true" />
-                    <span>24/7 Daemon</span>
-                  </button>
-                </div>
+                <SegmentedControl<ExecutionTarget>
+                  aria-labelledby="inspector-target-label"
+                  variant="tray"
+                  size="md"
+                  fullWidth
+                  value={executionTarget}
+                  onChange={setExecutionTarget}
+                  options={[
+                    {
+                      value: "local",
+                      label: "Local",
+                      icon: <Laptop size={14} strokeWidth={1.5} aria-hidden="true" />,
+                    },
+                    {
+                      value: "remote",
+                      label: "24/7 Daemon",
+                      icon: <Server size={14} strokeWidth={1.5} aria-hidden="true" />,
+                    },
+                  ]}
+                />
               </div>
 
               {routines.length > 0 && executionTarget === "local" && (
                 <div className="local-schedule-notice" role="status">
                   <span>Switch to 24/7 Daemon mode so schedules run automatically.</span>
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant="outline" size="sm"
+                    variant="secondary"
+                    size="sm"
                     onClick={() => setExecutionTarget("remote")}
                   >
                     Switch to 24/7
-                  </Button>
+                  </ActionButton>
                 </div>
               )}
 
               <div className="schedule-toggles">
-                <label className="checkbox-row">
+                <div className="schedule-toggle-row">
                   <Switch
+                    placement="end"
+                    size="sm"
+                    label="Enable scheduled runs"
+                    description="Run recurring tasks on a schedule"
                     checked={scheduleEnabled}
-                    onCheckedChange={setScheduleEnabled}
+                    onChange={(e) => setScheduleEnabled(e.target.checked)}
                   />
-                  <span>Enable scheduled runs</span>
-                </label>
-                <label className={`checkbox-row ${!scheduleEnabled ? "checkbox-row--muted" : ""}`}>
+                </div>
+                <div className="schedule-toggle-row">
                   <Switch
+                    placement="end"
+                    size="sm"
+                    label="Catch up missed runs"
+                    description="Queue skipped tasks when your PC wakes"
                     checked={catchUpMissed}
                     disabled={!scheduleEnabled}
-                    onCheckedChange={setCatchUpMissed}
+                    onChange={(e) => setCatchUpMissed(e.target.checked)}
                   />
-                  <span>Catch up missed runs on wake</span>
-                </label>
+                </div>
               </div>
 
               <div className="routine-list">
@@ -1265,10 +1280,13 @@ export function RightInspector({
                     return (
                       <div key={routine.id} className="routine-item">
                         <div className="routine-item__top">
-                          <label className="routine-item__title" title={routine.name}>
+                          <div className="routine-item__switch" title={routine.name}>
                             <Switch
+                              size="sm"
+                              label={routine.name}
                               checked={routine.enabled}
-                              onCheckedChange={(checked) => {
+                              onChange={(e) => {
+                                const checked = e.target.checked;
                                 setRoutines((prev) =>
                                   prev.map((r) =>
                                     r.id === routine.id ? { ...r, enabled: checked } : r,
@@ -1276,8 +1294,7 @@ export function RightInspector({
                                 );
                               }}
                             />
-                            <span className="routine-item__name">{routine.name}</span>
-                          </label>
+                          </div>
                           <div className="routine-item__badges">
                             {!isSavedUnchanged && <span className="badge badge--warn">Unsaved</span>}
                             <code className="routine-item__cron">{routine.cron}</code>
@@ -1294,11 +1311,13 @@ export function RightInspector({
 
                           <div className="routine-item__actions">
                             {daemonStatus?.online && isSavedUnchanged && (
-                              <Button
+                              <ActionButton
                                 type="button"
-                                variant="outline" size="sm"
-                                disabled={busy || detailsDirty || botHasActiveRun}
-                                aria-busy={isRunning}
+                                variant="secondary"
+                                size="sm"
+                                loading={isRunning}
+                                disabled={busy || detailsDirty || (botHasActiveRun && !isRunning)}
+                                icon={<Play size={12} strokeWidth={1.5} />}
                                 title={
                                   detailsDirty
                                     ? "Save pending changes before triggering"
@@ -1308,21 +1327,20 @@ export function RightInspector({
                                 }
                                 onClick={() => void onTriggerRoutine(bot.id, routine.id)}
                               >
-                                <Play size={11} aria-hidden="true" />
-                                <span>{isRunning ? "Running..." : "Run"}</span>
-                              </Button>
+                                {isRunning ? "Running" : "Run"}
+                              </ActionButton>
                             )}
-                            <button
+                            <ActionButton
                               type="button"
-                              className="btn btn--ghost-icon"
+                              variant="ghost"
+                              size="sm"
+                              icon={<Trash2 size={13} strokeWidth={1.5} />}
                               aria-label={`Remove schedule ${routine.name}`}
                               title="Remove schedule"
                               onClick={() =>
                                 setRoutines((prev) => prev.filter((r) => r.id !== routine.id))
                               }
-                            >
-                              <Trash2 size={12} aria-hidden="true" />
-                            </button>
+                            />
                           </div>
                         </div>
                       </div>
@@ -1331,14 +1349,16 @@ export function RightInspector({
                 )}
 
                 {!addingRoutine ? (
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant="outline" size="sm"
+                    variant="secondary"
+                    size="lg"
+                    className="w-full"
+                    icon={<Plus size={14} strokeWidth={1.5} />}
                     onClick={() => setAddingRoutine(true)}
                   >
-                    <Plus size={12} aria-hidden="true" />
-                    <span>New Routine</span>
-                  </Button>
+                    New routine
+                  </ActionButton>
                 ) : (
                   <div
                     className="routine-builder"
@@ -1443,9 +1463,10 @@ export function RightInspector({
                     </div>
 
                     <div className="routine-builder__actions">
-                      <Button
+                      <ActionButton
                         type="button"
-                        variant="outline" size="sm"
+                        variant="ghost"
+                        size="md"
                         onClick={() => {
                           scheduleCheckSeqRef.current += 1;
                           setAddingRoutine(false);
@@ -1454,12 +1475,13 @@ export function RightInspector({
                         }}
                       >
                         Cancel
-                      </Button>
-                      <Button
+                      </ActionButton>
+                      <ActionButton
                         type="button"
-                        size="sm"
+                        variant="primary"
+                        size="md"
+                        loading={validatingSchedule}
                         disabled={
-                          validatingSchedule ||
                           !newRoutineName.trim() ||
                           !newRoutineCron.trim() ||
                           !newRoutinePrompt.trim() ||
@@ -1467,8 +1489,8 @@ export function RightInspector({
                         }
                         onClick={handleAddRoutine}
                       >
-                        Add to Draft
-                      </Button>
+                        Add to draft
+                      </ActionButton>
                     </div>
                   </div>
                 )}
@@ -1476,22 +1498,26 @@ export function RightInspector({
 
               {detailsDirty && (
                 <div className="inspector__footer-bar inspector__footer-bar--sticky">
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant="outline"
+                    variant="ghost"
+                    size="lg"
                     disabled={busy}
+                    icon={<RotateCcw size={14} strokeWidth={1.5} />}
                     onClick={() => syncDetailsFromBot(bot)}
                   >
-                    <RotateCcw size={13} aria-hidden="true" />
-                    <span>Reset</span>
-                  </Button>
-                  <Button
+                    Reset
+                  </ActionButton>
+                  <ActionButton
                     type="submit"
-                    disabled={busy || !name.trim()}
+                    variant="primary"
+                    size="lg"
+                    loading={busy}
+                    disabled={!name.trim()}
+                    icon={<Save size={14} strokeWidth={1.5} />}
                   >
-                    <Save size={13} aria-hidden="true" />
-                    <span>{busy ? "Saving..." : "Save Schedules"}</span>
-                  </Button>
+                    {busy ? "Saving" : "Save schedules"}
+                  </ActionButton>
                 </div>
               )}
             </>
@@ -1565,23 +1591,27 @@ export function RightInspector({
                 spellCheck={false}
               />
               <div className="inspector__footer-bar">
-                <Button
+                <ActionButton
                   type="button"
-                  variant="outline"
+                  variant="ghost"
+                  size="lg"
                   disabled={!skillDirty || busy}
+                  icon={<RotateCcw size={14} strokeWidth={1.5} />}
                   onClick={() => setSkillDraft(normalizeEol(bot.skill_md))}
                 >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  <span>Revert</span>
-                </Button>
-                <Button
+                  Revert
+                </ActionButton>
+                <ActionButton
                   type="button"
-                  disabled={(!skillDirty && bot.has_skill_md) || busy}
+                  variant="primary"
+                  size="lg"
+                  loading={busy}
+                  disabled={!skillDirty && bot.has_skill_md}
+                  icon={<Save size={14} strokeWidth={1.5} />}
                   onClick={() => void onSaveSkill(bot.id, skillDraft)}
                 >
-                  <Save size={13} aria-hidden="true" />
-                  <span>{busy ? "Saving..." : "Save SKILL.md"}</span>
-                </Button>
+                  {busy ? "Saving" : "Save SKILL.md"}
+                </ActionButton>
               </div>
             </div>
           )}
@@ -1617,23 +1647,27 @@ export function RightInspector({
                 spellCheck={false}
               />
               <div className="inspector__footer-bar">
-                <Button
+                <ActionButton
                   type="button"
-                  variant="outline"
+                  variant="ghost"
+                  size="lg"
                   disabled={!memoryDirty || busy}
+                  icon={<RotateCcw size={14} strokeWidth={1.5} />}
                   onClick={() => setMemoryDraft(normalizeEol(bot.memory_md))}
                 >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  <span>Revert</span>
-                </Button>
-                <Button
+                  Revert
+                </ActionButton>
+                <ActionButton
                   type="button"
-                  disabled={(!memoryDirty && bot.has_memory_md) || busy}
+                  variant="primary"
+                  size="lg"
+                  loading={busy}
+                  disabled={!memoryDirty && bot.has_memory_md}
+                  icon={<Save size={14} strokeWidth={1.5} />}
                   onClick={() => void onSaveMemory(bot.id, memoryDraft)}
                 >
-                  <Save size={13} aria-hidden="true" />
-                  <span>{busy ? "Saving..." : "Save MEMORY.md"}</span>
-                </Button>
+                  {busy ? "Saving" : "Save MEMORY.md"}
+                </ActionButton>
               </div>
             </div>
           )}
@@ -1665,23 +1699,27 @@ export function RightInspector({
                 spellCheck={false}
               />
               <div className="inspector__footer-bar">
-                <Button
+                <ActionButton
                   type="button"
-                  variant="outline"
+                  variant="ghost"
+                  size="lg"
                   disabled={!rawConfigDirty || busy}
+                  icon={<RotateCcw size={14} strokeWidth={1.5} />}
                   onClick={() => setRawConfigDraft(normalizeEol(bot.raw_config))}
                 >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  <span>Revert</span>
-                </Button>
-                <Button
+                  Revert
+                </ActionButton>
+                <ActionButton
                   type="button"
-                  disabled={!rawConfigDirty || busy}
+                  variant="primary"
+                  size="lg"
+                  loading={busy}
+                  disabled={!rawConfigDirty}
+                  icon={<Save size={14} strokeWidth={1.5} />}
                   onClick={() => void onSaveRawConfig(bot.id, rawConfigDraft)}
                 >
-                  <Save size={13} aria-hidden="true" />
-                  <span>{busy ? "Validating..." : "Validate & Save JSON"}</span>
-                </Button>
+                  {busy ? "Validating" : "Validate & save"}
+                </ActionButton>
               </div>
             </div>
           )}

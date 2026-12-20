@@ -8,9 +8,8 @@ import {
   Terminal,
   X,
 } from "@/components/icons";
-import { Button } from "@/components/ui/chatcn/button";
+import { Button } from "@/components/ui/button-clean";
 import { CopyButton } from "@/components/ui/chatcn/copy-button";
-import { Spinner } from "@/components/ui/chatcn/spinner";
 import { ToolCall } from "@/components/ui/chatcn/tool-call";
 import type { ApprovalDecision, ToolApprovalRequest } from "../types/bot";
 
@@ -125,8 +124,8 @@ export function ApprovalCard({
             {request.allow_session_option && (
               <Button
                 type="button"
-                size="sm"
-                variant="outline"
+                size="md"
+                variant="ghost"
                 disabled={submitting}
                 className="mr-auto"
                 onClick={() => void onDecide(request.request_id, request.bot_id, "allow_session")}
@@ -137,30 +136,24 @@ export function ApprovalCard({
 
             <Button
               type="button"
-              size="sm"
-              variant="outline"
+              size="md"
+              variant="destructive"
               disabled={submitting}
-              className="text-chatcn-red hover:bg-chatcn-red-bg"
+              icon={<X size={14} strokeWidth={1.5} />}
               onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
             >
-              <X size={15} strokeWidth={1.5} aria-hidden="true" />
-              <span>Deny</span>
+              Deny
             </Button>
 
             <Button
               type="button"
-              size="sm"
-              variant="solid"
-              disabled={submitting}
-              aria-busy={submitting}
+              size="md"
+              variant="primary"
+              loading={submitting}
+              icon={<Check size={14} strokeWidth={1.5} />}
               onClick={() => void onDecide(request.request_id, request.bot_id, "approve_once")}
             >
-              {submitting ? (
-                <Spinner label="Running" />
-              ) : (
-                <Check size={15} strokeWidth={1.5} aria-hidden="true" />
-              )}
-              <span>{submitting ? "Running" : "Approve once"}</span>
+              {submitting ? "Running" : "Approve once"}
             </Button>
           </div>
         </div>

@@ -26,6 +26,7 @@ import type {
 } from "../types/bot";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
+import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
   Dialog,
   DialogContent,
@@ -480,37 +481,36 @@ export function SettingsModal({
                   }
                 />
                 {item.key_source === "keyring" && !confirmingRemove && (
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant="outline"
-                    size="sm"
-                    className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    variant="destructive"
+                    size="md"
                     disabled={busy}
                     onClick={() => setConfirmRemoveProvider(item.provider)}
                   >
                     Remove
-                  </Button>
+                  </ActionButton>
                 )}
                 {item.key_source === "keyring" && confirmingRemove && (
                   <div className="inline-confirm">
-                    <Button
+                    <ActionButton
                       type="button"
                       variant="destructive"
-                      size="sm"
-                      disabled={busy}
+                      size="md"
+                      loading={busy}
                       onClick={() => void handleClearKey(item.provider)}
                     >
                       Confirm
-                    </Button>
-                    <Button
+                    </ActionButton>
+                    <ActionButton
                       type="button"
-                      variant="outline"
-                      size="sm"
+                      variant="ghost"
+                      size="md"
                       disabled={busy}
                       onClick={() => setConfirmRemoveProvider(null)}
                     >
                       Cancel
-                    </Button>
+                    </ActionButton>
                   </div>
                 )}
               </div>
@@ -535,22 +535,26 @@ export function SettingsModal({
           )}
 
           <div className="provider-row__actions">
-            <Button
+            <ActionButton
               type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy || isTesting}
+              variant="secondary"
+              size="md"
+              loading={isTesting}
+              disabled={busy}
+              icon={<RefreshCw size={13} strokeWidth={1.5} />}
               onClick={() => void handleTestRow(item.provider)}
             >
-              <RefreshCw aria-hidden="true" />
-              <span>
-                {isTesting ? "Checking..." : hasPendingKey ? "Save & Test" : "Test"}
-              </span>
-            </Button>
-            <Button type="submit" size="sm" disabled={busy}>
-              <Check aria-hidden="true" />
-              <span>Save</span>
-            </Button>
+              {isTesting ? "Checking" : hasPendingKey ? "Save & test" : "Test"}
+            </ActionButton>
+            <ActionButton
+              type="submit"
+              variant="primary"
+              size="md"
+              loading={busy}
+              icon={<Check size={13} strokeWidth={1.5} />}
+            >
+              Save
+            </ActionButton>
           </div>
         </div>
       </form>
@@ -843,25 +847,22 @@ export function SettingsModal({
                         : "Start locally to run scheduled routines for bots in 24/7 Daemon mode."}
                     </span>
                   </div>
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant={daemonOnline ? "destructive" : "default"}
-                    size="sm"
-                    disabled={daemonBusy}
-                    aria-busy={daemonBusy}
+                    variant={daemonOnline ? "destructive" : "primary"}
+                    size="md"
+                    loading={daemonBusy}
+                    icon={<Power size={14} strokeWidth={1.5} />}
                     onClick={onToggleDaemon}
                   >
-                    <Power aria-hidden="true" />
-                    <span>
-                      {daemonBusy
-                        ? daemonOnline
-                          ? "Stopping..."
-                          : "Starting..."
-                        : daemonOnline
-                          ? "Stop Daemon"
-                          : "Start Daemon"}
-                    </span>
-                  </Button>
+                    {daemonBusy
+                      ? daemonOnline
+                        ? "Stopping"
+                        : "Starting"
+                      : daemonOnline
+                        ? "Stop daemon"
+                        : "Start daemon"}
+                  </ActionButton>
                 </div>
 
                 {daemonStatus && (
@@ -908,17 +909,17 @@ export function SettingsModal({
                               : ""}
                           </span>
                         </div>
-                        <Button
+                        <ActionButton
                           type="button"
-                          variant="outline"
-                          size="sm"
+                          variant="secondary"
+                          size="md"
                           onClick={() => {
                             onSelectBot(bot.id);
                             onClose();
                           }}
                         >
                           Open bot
-                        </Button>
+                        </ActionButton>
                       </div>
                     ))}
                   </div>
@@ -934,19 +935,21 @@ export function SettingsModal({
                 <h4 className="settings-group__heading">Headless / VPS command</h4>
                 <div className="settings-copy-box">
                   <code className="settings-copy-box__code">{daemonCliCommand}</code>
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant="outline"
-                    size="sm"
+                    variant="secondary"
+                    size="md"
+                    icon={
+                      copiedKey === "daemon-cmd" ? (
+                        <Check size={13} strokeWidth={1.5} />
+                      ) : (
+                        <Copy size={13} strokeWidth={1.5} />
+                      )
+                    }
                     onClick={() => void copyText("daemon-cmd", daemonCliCommand)}
                   >
-                    {copiedKey === "daemon-cmd" ? (
-                      <Check aria-hidden="true" />
-                    ) : (
-                      <Copy aria-hidden="true" />
-                    )}
-                    <span>{copiedKey === "daemon-cmd" ? "Copied" : "Copy"}</span>
-                  </Button>
+                    {copiedKey === "daemon-cmd" ? "Copied" : "Copy"}
+                  </ActionButton>
                 </div>
                 <p className="field__hint">
                   Write and shell actions triggered headlessly pause in{" "}
@@ -1025,19 +1028,21 @@ export function SettingsModal({
                       {workspaceInfo?.bots_dir ?? "Not available in browser preview"}
                     </code>
                     {workspaceInfo && (
-                      <Button
+                      <ActionButton
                         type="button"
-                        variant="outline"
-                        size="sm"
+                        variant="secondary"
+                        size="md"
+                        icon={
+                          copiedKey === "bots-dir" ? (
+                            <Check size={13} strokeWidth={1.5} />
+                          ) : (
+                            <Copy size={13} strokeWidth={1.5} />
+                          )
+                        }
                         onClick={() => void copyText("bots-dir", workspaceInfo.bots_dir)}
                       >
-                        {copiedKey === "bots-dir" ? (
-                          <Check aria-hidden="true" />
-                        ) : (
-                          <Copy aria-hidden="true" />
-                        )}
-                        <span>{copiedKey === "bots-dir" ? "Copied" : "Copy"}</span>
-                      </Button>
+                        {copiedKey === "bots-dir" ? "Copied" : "Copy"}
+                      </ActionButton>
                     )}
                   </div>
                 </div>
@@ -1056,19 +1061,21 @@ export function SettingsModal({
                       {workspaceInfo?.data_dir ?? "Not available in browser preview"}
                     </code>
                     {workspaceInfo && (
-                      <Button
+                      <ActionButton
                         type="button"
-                        variant="outline"
-                        size="sm"
+                        variant="secondary"
+                        size="md"
+                        icon={
+                          copiedKey === "data-dir" ? (
+                            <Check size={13} strokeWidth={1.5} />
+                          ) : (
+                            <Copy size={13} strokeWidth={1.5} />
+                          )
+                        }
                         onClick={() => void copyText("data-dir", workspaceInfo.data_dir)}
                       >
-                        {copiedKey === "data-dir" ? (
-                          <Check aria-hidden="true" />
-                        ) : (
-                          <Copy aria-hidden="true" />
-                        )}
-                        <span>{copiedKey === "data-dir" ? "Copied" : "Copy"}</span>
-                      </Button>
+                        {copiedKey === "data-dir" ? "Copied" : "Copy"}
+                      </ActionButton>
                     )}
                   </div>
                 </div>
@@ -1080,19 +1087,19 @@ export function SettingsModal({
                       Reload files after editing Markdown or JSON externally.
                     </span>
                   </div>
-                  <Button
+                  <ActionButton
                     type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
+                    variant="secondary"
+                    size="md"
+                    loading={busy}
+                    icon={<RefreshCw size={13} strokeWidth={1.5} />}
                     onClick={() => {
                       onRefreshWorkspace();
                       onClose();
                     }}
                   >
-                    <RefreshCw aria-hidden="true" />
-                    <span>Rescan now</span>
-                  </Button>
+                    Rescan now
+                  </ActionButton>
                 </div>
               </div>
             </section>
