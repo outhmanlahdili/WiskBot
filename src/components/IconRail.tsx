@@ -1,7 +1,8 @@
 import {
-  KeyRound,
-  MessageSquare,
+  Inbox,
   Moon,
+  PanelLeft,
+  Plug,
   Server,
   Settings,
   ShieldCheck,
@@ -66,7 +67,11 @@ export function IconRail({
                 onClick={onToggleSidebar}
                 aria-label="Bots and chats"
               >
-                <MessageSquare size={16} strokeWidth={1.5} aria-hidden="true" />
+                {pendingCount > 0 ? (
+                  <Inbox size={16} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+                )}
                 {pendingCount > 0 && (
                   <span className="rail-btn__badge" aria-label={`${pendingCount} awaiting approval`}>
                     {pendingCount > 9 ? "9+" : pendingCount}
@@ -87,7 +92,7 @@ export function IconRail({
                 onClick={() => onOpenSettings("providers")}
                 aria-label="Providers and API keys"
               >
-                <KeyRound size={16} strokeWidth={1.5} aria-hidden="true" />
+                <Plug size={16} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">Providers &amp; API Keys</TooltipContent>

@@ -7,6 +7,7 @@ import {
   Keyboard,
   Laptop,
   Moon,
+  Plug,
   Power,
   RefreshCw,
   Search,
@@ -90,7 +91,7 @@ export const NAV_ITEMS: Array<{
     id: "providers",
     label: "Providers & Keys",
     keywords: "ollama lm studio openrouter groq gemini google ai studio api key keyring url models",
-    icon: KeyRound,
+    icon: Plug,
   },
   {
     id: "daemon",

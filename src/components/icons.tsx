@@ -18,16 +18,18 @@ import {
   Csv02Icon,
   Delete02Icon,
   File02Icon,
-  FileEditIcon,
   FloppyDiskIcon,
   FolderOpenIcon,
+  InboxIcon,
   Key01Icon,
   KeyboardIcon,
   LaptopIcon,
   Message01Icon,
   Moon02Icon,
   MoreHorizontalIcon,
+  PencilEdit02Icon,
   PlayIcon,
+  Plug01Icon,
   PreferenceHorizontalIcon,
   RefreshIcon,
   Search01Icon,
@@ -36,6 +38,7 @@ import {
   Settings02Icon,
   Shield01Icon,
   ShutDownIcon,
+  SidebarLeftIcon,
   SidebarRightIcon,
   StopIcon,
   Sun03Icon,
@@ -77,18 +80,22 @@ export const CircleIcon = makeIcon(HugeCircleIcon, "CircleIcon");
 export const Clock = makeIcon(Clock01Icon, "Clock");
 export const Command = makeIcon(CommandIcon, "Command");
 export const Copy = makeIcon(Copy01Icon, "Copy");
-export const FileEdit = makeIcon(FileEditIcon, "FileEdit");
+export const FileEdit = makeIcon(PencilEdit02Icon, "FileEdit");
 export const FileSpreadsheet = makeIcon(Csv02Icon, "FileSpreadsheet");
 export const FileText = makeIcon(File02Icon, "FileText");
 export const FolderOpen = makeIcon(FolderOpenIcon, "FolderOpen");
+export const Inbox = makeIcon(InboxIcon, "Inbox");
 export const KeyRound = makeIcon(Key01Icon, "KeyRound");
 export const Keyboard = makeIcon(KeyboardIcon, "Keyboard");
 export const Laptop = makeIcon(LaptopIcon, "Laptop");
 export const MessageSquare = makeIcon(Message01Icon, "MessageSquare");
 export const Moon = makeIcon(Moon02Icon, "Moon");
 export const MoreHorizontal = makeIcon(MoreHorizontalIcon, "MoreHorizontal");
+export const PanelLeft = makeIcon(SidebarLeftIcon, "PanelLeft");
 export const PanelRight = makeIcon(SidebarRightIcon, "PanelRight");
+export const PencilEdit = makeIcon(PencilEdit02Icon, "PencilEdit");
 export const Play = makeIcon(PlayIcon, "Play");
+export const Plug = makeIcon(Plug01Icon, "Plug");
 export const Plus = makeIcon(Add01Icon, "Plus");
 export const Power = makeIcon(ShutDownIcon, "Power");
 export const RefreshCw = makeIcon(RefreshIcon, "RefreshCw");

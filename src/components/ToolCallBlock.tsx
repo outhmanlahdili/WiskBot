@@ -178,7 +178,7 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
         name="list_dir"
         title="Listed folder"
         detail={dir}
-        icon={<FolderOpen size={15} strokeWidth={1.6} aria-hidden="true" />}
+        icon={<FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />}
         state={state}
         statusLabel={statusLabel}
         errorText={errorText}

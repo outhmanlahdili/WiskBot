@@ -1,10 +1,10 @@
 import { useState, type KeyboardEvent, type RefObject } from "react";
 import {
   AlertTriangle,
-  Bot,
   Command as CommandIcon,
-  KeyRound,
   Laptop,
+  PencilEdit,
+  Plug,
   Plus,
   Power,
   Search,
@@ -129,7 +129,7 @@ export function Sidebar({
       <div className="sidebar__top-bar">
         <div className="sidebar__search-box">
           <Search
-            size={14}
+            size={15}
             strokeWidth={1.5}
             className="text-muted-foreground shrink-0"
             aria-hidden="true"
@@ -165,18 +165,18 @@ export function Sidebar({
           </Tooltip>
           <DropdownMenuContent align="end" className="w-48">
             <DropdownMenuItem onSelect={onOpenNewBot}>
-              <Bot aria-hidden="true" />
+              <PencilEdit size={16} strokeWidth={1.5} aria-hidden="true" />
               <span>New local bot</span>
               <DropdownMenuShortcut>Ctrl+N</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={onOpenCommandPalette}>
-              <CommandIcon aria-hidden="true" />
+              <CommandIcon size={16} strokeWidth={1.5} aria-hidden="true" />
               <span>Quick switcher</span>
               <DropdownMenuShortcut>Ctrl+K</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={onOpenProviderSettings}>
-              <KeyRound aria-hidden="true" />
+              <Plug size={16} strokeWidth={1.5} aria-hidden="true" />
               <span>Providers &amp; Keys</span>
             </DropdownMenuItem>
           </DropdownMenuContent>

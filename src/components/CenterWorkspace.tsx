@@ -1372,9 +1372,9 @@ export function CenterWorkspace({
                   <span className="composer-pill__action-icon">
                     <GlassSwap>
                       {isStreaming ? (
-                        <Square size={15} strokeWidth={1.75} aria-hidden="true" />
+                        <Square size={15} strokeWidth={1.5} aria-hidden="true" />
                       ) : (
-                        <ArrowUp size={18} strokeWidth={1.85} aria-hidden="true" />
+                        <ArrowUp size={16} strokeWidth={1.5} aria-hidden="true" />
                       )}
                     </GlassSwap>
                   </span>

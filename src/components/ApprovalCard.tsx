@@ -86,7 +86,7 @@ export function ApprovalCard({
         name={request.tool}
         title={label}
         detail={firstLine || undefined}
-        icon={<Icon size={15} strokeWidth={1.6} aria-hidden="true" />}
+        icon={<Icon size={16} strokeWidth={1.5} aria-hidden="true" />}
         state="approval-requested"
         statusLabel={submitting ? "Running" : "Needs approval"}
         meta={
@@ -143,7 +143,7 @@ export function ApprovalCard({
               className="text-chatcn-red hover:bg-chatcn-red-bg"
               onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
             >
-              <X size={14} strokeWidth={1.6} aria-hidden="true" />
+              <X size={15} strokeWidth={1.5} aria-hidden="true" />
               <span>Deny</span>
             </Button>
 
@@ -158,7 +158,7 @@ export function ApprovalCard({
               {submitting ? (
                 <Spinner label="Running" />
               ) : (
-                <Check size={14} strokeWidth={1.7} aria-hidden="true" />
+                <Check size={15} strokeWidth={1.5} aria-hidden="true" />
               )}
               <span>{submitting ? "Running" : "Approve once"}</span>
             </Button>

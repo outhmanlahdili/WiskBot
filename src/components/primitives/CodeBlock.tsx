@@ -106,7 +106,7 @@ function Pieces({ pieces }: { pieces: Piece[] }) {
 }
 
 function FileIcon() {
-  return <FileText size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-ink-3" />;
+  return <FileText size={16} strokeWidth={1.5} aria-hidden="true" className="shrink-0 text-ink-3" />;
 }
 
 const DEFAULT_LABELS: CodeBlockLabels = { copy: "Copy", copied: "Copied" };
@@ -177,9 +177,9 @@ export default function CodeBlock({
               ${copied ? "text-green" : "text-ink-3 hover:text-ink"}`}
           >
             {copied ? (
-              <Check size={12} strokeWidth={2} aria-hidden="true" />
+              <Check size={14} strokeWidth={1.5} aria-hidden="true" />
             ) : (
-              <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
+              <Copy size={14} strokeWidth={1.5} aria-hidden="true" />
             )}
             {copied ? text.copied : text.copy}
           </button>
