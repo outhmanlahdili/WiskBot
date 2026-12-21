@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   FolderOpen,
   KeyRound,
@@ -25,7 +27,6 @@ import type {
   WorkspaceInfo,
 } from "../types/bot";
 import { Badge } from "@/components/ui/badge-clean";
-import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
   Dialog,
@@ -37,7 +38,6 @@ import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd-clean";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
-import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export type SettingsSection =
@@ -150,17 +150,29 @@ const PROVIDER_META: Record<
   },
 };
 
-const SHORTCUTS: Array<{ action: string; keys: string[] }> = [
-  { action: "Open or close Settings", keys: ["Ctrl", ","] },
-  { action: "Search inside Settings", keys: ["Ctrl", "F"] },
-  { action: "Quick switcher (bots, settings, actions)", keys: ["Ctrl", "K"] },
-  { action: "Focus bot search", keys: ["Ctrl", "F"] },
-  { action: "Toggle right inspector", keys: ["Ctrl", "\\"] },
-  { action: "Create a new bot", keys: ["Ctrl", "N"] },
-  { action: "Save active inspector tab", keys: ["Ctrl", "S"] },
-  { action: "Send chat message", keys: ["Enter"] },
-  { action: "Insert newline in composer", keys: ["Shift", "Enter"] },
-  { action: "Close active modal", keys: ["Esc"] },
+const SHORTCUT_GROUPS: Array<{
+  heading: string;
+  items: Array<{ action: string; keys: string[] }>;
+}> = [
+  {
+    heading: "Workspace",
+    items: [
+      { action: "Quick switcher (bots, settings, actions)", keys: ["Ctrl", "K"] },
+      { action: "Focus search (bots or settings)", keys: ["Ctrl", "F"] },
+      { action: "Open or close Settings", keys: ["Ctrl", ","] },
+      { action: "Toggle right inspector", keys: ["Ctrl", "\\"] },
+      { action: "Create a new bot", keys: ["Ctrl", "N"] },
+    ],
+  },
+  {
+    heading: "Chat & editor",
+    items: [
+      { action: "Save active inspector file or config", keys: ["Ctrl", "S"] },
+      { action: "Send message", keys: ["Enter"] },
+      { action: "Insert newline in composer", keys: ["Shift", "Enter"] },
+      { action: "Close active modal", keys: ["Esc"] },
+    ],
+  },
 ];
 
 function formatUptime(secs: number): string {
@@ -205,6 +217,7 @@ export function SettingsModal({
   const [navSearch, setNavSearch] = useState("");
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
   const [confirmRemoveProvider, setConfirmRemoveProvider] = useState<string | null>(null);
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -250,6 +263,7 @@ export function SettingsModal({
       }
       setUrlDrafts(urls);
       setKeyDrafts({});
+      setExpandedEndpoints({});
       setConfirmRemoveProvider(null);
       setCopiedKey(null);
       return;
@@ -390,6 +404,11 @@ export function SettingsModal({
     const isTesting = testingProvider === item.provider;
     const hasPendingKey = (keyDrafts[item.provider]?.trim().length ?? 0) > 0;
     const confirmingRemove = confirmRemoveProvider === item.provider;
+    const currentUrl = urlDrafts[item.provider] ?? item.base_url;
+    const hasCustomEndpoint =
+      currentUrl.trim().length > 0 && currentUrl.trim() !== meta.placeholderUrl;
+    const showEndpointField =
+      !item.requires_api_key || Boolean(expandedEndpoints[item.provider]) || hasCustomEndpoint;
 
     const statusText = health
       ? health.available
@@ -425,11 +444,16 @@ export function SettingsModal({
         <div className="provider-row__top">
           <div className="provider-row__heading">
             {meta.tier === "local" ? (
-              <Laptop size={14} className="provider-row__icon" aria-hidden="true" />
+              <Laptop size={15} strokeWidth={1.5} className="provider-row__icon" aria-hidden="true" />
             ) : (
-              <KeyRound size={14} className="provider-row__icon" aria-hidden="true" />
+              <KeyRound size={15} strokeWidth={1.5} className="provider-row__icon" aria-hidden="true" />
             )}
-            <strong>{meta.label}</strong>
+            <div className="provider-row__title-group">
+              <strong className="provider-row__title">{meta.label}</strong>
+              <span className="provider-row__sub">
+                {meta.envHint || meta.placeholderUrl}
+              </span>
+            </div>
           </div>
           <Badge
             tone={statusTone === "ok" ? "success" : statusTone === "error" ? "danger" : "neutral"}
@@ -440,23 +464,6 @@ export function SettingsModal({
         </div>
 
         <div className="provider-row__fields">
-          <div className="field">
-            <label className="field__label" htmlFor={`settings-url-${item.provider}`}>
-              Endpoint URL
-            </label>
-            <Input
-              id={`settings-url-${item.provider}`}
-              value={urlDrafts[item.provider] ?? item.base_url}
-              onChange={(e) =>
-                setUrlDrafts((prev) => ({
-                  ...prev,
-                  [item.provider]: e.target.value,
-                }))
-              }
-              placeholder={meta.placeholderUrl}
-            />
-          </div>
-
           {item.requires_api_key && (
             <div className="field">
               <label className="field__label" htmlFor={`settings-key-${item.provider}`}>
@@ -476,7 +483,7 @@ export function SettingsModal({
                   }
                   placeholder={
                     item.has_api_key
-                      ? "•••••••• (leave blank to keep current)"
+                      ? "Saved in Windows Keyring — paste to replace"
                       : "Paste API key..."
                   }
                 />
@@ -516,23 +523,84 @@ export function SettingsModal({
               </div>
             </div>
           )}
+
+          {showEndpointField && (
+            <div className="field">
+              <label className="field__label" htmlFor={`settings-url-${item.provider}`}>
+                Endpoint URL
+              </label>
+              <Input
+                id={`settings-url-${item.provider}`}
+                value={currentUrl}
+                onChange={(e) =>
+                  setUrlDrafts((prev) => ({
+                    ...prev,
+                    [item.provider]: e.target.value,
+                  }))
+                }
+                placeholder={meta.placeholderUrl}
+              />
+            </div>
+          )}
         </div>
 
         <div className="provider-row__footer">
-          {health ? (
-            <p className="provider-row__status">
-              {health.status_message}
-              {health.models.length > 0 && (
-                <>
-                  {" — "}
-                  <code>{health.models.slice(0, 3).join(", ")}</code>
-                  {health.models.length > 3 && ` +${health.models.length - 3} more`}
-                </>
-              )}
-            </p>
-          ) : (
-            <span className="field__hint">{meta.envHint}</span>
-          )}
+          <div className="provider-row__footer-meta">
+            {health ? (
+              <p className="provider-row__status">
+                {health.status_message}
+                {health.models.length > 0 && (
+                  <>
+                    {" — "}
+                    <code>{health.models.slice(0, 3).join(", ")}</code>
+                    {health.models.length > 3 && ` +${health.models.length - 3} more`}
+                  </>
+                )}
+              </p>
+            ) : item.requires_api_key ? (
+              <button
+                type="button"
+                className="provider-endpoint-toggle"
+                aria-expanded={showEndpointField}
+                onClick={() =>
+                  setExpandedEndpoints((prev) => ({
+                    ...prev,
+                    [item.provider]: !showEndpointField,
+                  }))
+                }
+              >
+                {showEndpointField ? (
+                  <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span>Custom endpoint</span>
+              </button>
+            ) : (
+              <span className="field__hint">Default {meta.placeholderUrl}</span>
+            )}
+
+            {health && item.requires_api_key && (
+              <button
+                type="button"
+                className="provider-endpoint-toggle"
+                aria-expanded={showEndpointField}
+                onClick={() =>
+                  setExpandedEndpoints((prev) => ({
+                    ...prev,
+                    [item.provider]: !showEndpointField,
+                  }))
+                }
+              >
+                {showEndpointField ? (
+                  <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span>Endpoint</span>
+              </button>
+            )}
+          </div>
 
           <div className="provider-row__actions">
             <ActionButton
@@ -586,27 +654,35 @@ export function SettingsModal({
             <h2 id="settings-modal-title" className="settings-modal__title">
               Settings
             </h2>
-            <Kbd keys={["mod", ","]} size="sm" />
           </div>
 
-          <div className="relative mx-2.5 mb-2">
+          <div className="settings-search-box">
             <Search
               size={14}
               strokeWidth={1.5}
-              className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
+              className="settings-search-box__icon"
               aria-hidden="true"
             />
-            <Input
+            <input
               ref={searchRef}
               type="search"
-              className="h-8 rounded-lg bg-transparent pr-14 pl-8 text-xs shadow-none"
+              className="settings-search-box__input"
               placeholder="Search"
               aria-label="Search settings"
               value={navSearch}
               onChange={(e) => setNavSearch(e.target.value)}
             />
-            {!navSearch && (
-              <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
+            {navSearch ? (
+              <button
+                type="button"
+                className="settings-search-box__clear"
+                onClick={() => setNavSearch("")}
+                aria-label="Clear search"
+              >
+                <X size={12} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="pointer-events-none shrink-0">
                 <Kbd keys={["mod", "F"]} size="sm" />
               </span>
             )}
@@ -656,7 +732,6 @@ export function SettingsModal({
             )}
           </div>
 
-          <Separator />
           <div className="settings-modal__nav-footer">
             <span>WiskBot v0.1.0</span>
             <span>Local-first</span>
@@ -666,24 +741,23 @@ export function SettingsModal({
         <div className="settings-modal__main overflow-hidden p-0">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
+              <ActionButton
                 ref={closeBtnRef}
                 type="button"
                 variant="ghost"
-                size="icon-sm"
+                size="lg"
                 className="settings-modal__close z-10"
                 disabled={busy}
                 onClick={onClose}
+                icon={<X size={15} strokeWidth={1.5} />}
                 aria-label="Close Settings"
-              >
-                <X aria-hidden="true" />
-              </Button>
+              />
             </TooltipTrigger>
             <TooltipContent>Close (Esc)</TooltipContent>
           </Tooltip>
 
           <ScrollArea className="min-h-0 flex-1">
-            <div className="px-7 pt-6 pb-7">
+            <div className="settings-modal__scroll-inner">
 
           {section === "general" && (
             <section
@@ -747,23 +821,27 @@ export function SettingsModal({
 
               <div className="settings-group">
                 <h4 className="settings-group__heading">Workspace snapshot</h4>
-                <div className="settings-meta-grid">
-                  <div className="settings-meta-item">
-                    <span className="settings-meta-item__label">Bots</span>
-                    <span className="settings-meta-item__value">{bots.length}</span>
+                <div className="settings-snapshot-bar">
+                  <div className="settings-snapshot-cell">
+                    <span className="settings-snapshot-cell__label">Local bots</span>
+                    <span className="settings-snapshot-cell__value">{bots.length}</span>
                   </div>
-                  <div className="settings-meta-item">
-                    <span className="settings-meta-item__label">24/7 bots</span>
-                    <span className="settings-meta-item__value">{remoteBotsCount}</span>
+                  <div className="settings-snapshot-cell">
+                    <span className="settings-snapshot-cell__label">24/7 active</span>
+                    <span className="settings-snapshot-cell__value">{remoteBotsCount}</span>
                   </div>
-                  <div className="settings-meta-item">
-                    <span className="settings-meta-item__label">Saved keys</span>
-                    <span className="settings-meta-item__value">{configuredKeysCount}</span>
+                  <div className="settings-snapshot-cell">
+                    <span className="settings-snapshot-cell__label">Saved keys</span>
+                    <span className="settings-snapshot-cell__value">{configuredKeysCount}</span>
                   </div>
-                  <div className="settings-meta-item">
-                    <span className="settings-meta-item__label">Daemon</span>
-                    <span className="settings-meta-item__value">
-                      {daemonOnline ? "Online" : "Offline"}
+                  <div className="settings-snapshot-cell">
+                    <span className="settings-snapshot-cell__label">Daemon</span>
+                    <span className="settings-snapshot-cell__value">
+                      <span
+                        className={`status-dot ${daemonOnline ? "" : "status-dot--muted"}`}
+                        aria-hidden="true"
+                      />
+                      <span>{daemonOnline ? "Online" : "Offline"}</span>
                     </span>
                   </div>
                 </div>
@@ -787,14 +865,19 @@ export function SettingsModal({
               </header>
 
               {providers.length === 0 ? (
-                <p className="field__hint">
-                  Provider settings require the Tauri desktop app (<code>npm run tauri dev</code>).
-                </p>
+                <div className="settings-empty-card">
+                  <p className="settings-empty-card__text">
+                    Provider settings require the Tauri desktop app (<code>npm run tauri dev</code>).
+                  </p>
+                </div>
               ) : (
                 <>
                   {localProviders.length > 0 && (
                     <div className="settings-group">
-                      <h4 className="settings-group__heading">Local runners (no key required)</h4>
+                      <div className="settings-group__head">
+                        <h4 className="settings-group__heading">Local runners</h4>
+                        <span className="settings-group__meta">No key required</span>
+                      </div>
                       <div className="provider-list">
                         {localProviders.map(renderProviderRow)}
                       </div>
@@ -803,9 +886,10 @@ export function SettingsModal({
 
                   {cloudProviders.length > 0 && (
                     <div className="settings-group">
-                      <h4 className="settings-group__heading">
-                        Cloud &amp; free-tier BYOK (OS Keyring)
-                      </h4>
+                      <div className="settings-group__head">
+                        <h4 className="settings-group__heading">Cloud &amp; free-tier BYOK</h4>
+                        <span className="settings-group__meta">Stored in OS Keyring</span>
+                      </div>
                       <div className="provider-list">
                         {cloudProviders.map(renderProviderRow)}
                       </div>
@@ -831,7 +915,7 @@ export function SettingsModal({
                 </p>
               </header>
 
-              <div className="settings-group">
+              <div className="settings-group settings-group--card">
                 <div className="settings-row">
                   <div className="settings-row__info">
                     <span className="settings-row__label">
@@ -866,28 +950,28 @@ export function SettingsModal({
                 </div>
 
                 {daemonStatus && (
-                  <div className="settings-meta-grid">
-                    <div className="settings-meta-item">
-                      <span className="settings-meta-item__label">Endpoint</span>
-                      <span className="settings-meta-item__value settings-meta-item__value--mono">
+                  <div className="settings-snapshot-bar settings-snapshot-bar--inset">
+                    <div className="settings-snapshot-cell">
+                      <span className="settings-snapshot-cell__label">Endpoint</span>
+                      <span className="settings-snapshot-cell__value settings-snapshot-cell__value--mono">
                         127.0.0.1:{daemonStatus.port}
                       </span>
                     </div>
-                    <div className="settings-meta-item">
-                      <span className="settings-meta-item__label">Active 24/7</span>
-                      <span className="settings-meta-item__value">
+                    <div className="settings-snapshot-cell">
+                      <span className="settings-snapshot-cell__label">Active 24/7</span>
+                      <span className="settings-snapshot-cell__value">
                         {daemonStatus.active_bots.length}
                       </span>
                     </div>
-                    <div className="settings-meta-item">
-                      <span className="settings-meta-item__label">Queued</span>
-                      <span className="settings-meta-item__value">
+                    <div className="settings-snapshot-cell">
+                      <span className="settings-snapshot-cell__label">Queued</span>
+                      <span className="settings-snapshot-cell__value">
                         {daemonStatus.total_pending_approvals}
                       </span>
                     </div>
-                    <div className="settings-meta-item">
-                      <span className="settings-meta-item__label">Auth</span>
-                      <span className="settings-meta-item__value">Bearer</span>
+                    <div className="settings-snapshot-cell">
+                      <span className="settings-snapshot-cell__label">Auth</span>
+                      <span className="settings-snapshot-cell__value">Bearer</span>
                     </div>
                   </div>
                 )}
@@ -896,9 +980,9 @@ export function SettingsModal({
               <div className="settings-group">
                 <h4 className="settings-group__heading">Active 24/7 bots</h4>
                 {daemonStatus && daemonStatus.active_bots.length > 0 ? (
-                  <div className="settings-bot-list">
+                  <div className="settings-group--card">
                     {daemonStatus.active_bots.map((bot) => (
-                      <div key={bot.id} className="settings-bot-row">
+                      <div key={bot.id} className="settings-row">
                         <div className="settings-row__info">
                           <span className="settings-row__label">{bot.name}</span>
                           <span className="settings-row__hint">
@@ -924,7 +1008,7 @@ export function SettingsModal({
                     ))}
                   </div>
                 ) : (
-                  <p className="field__hint">
+                  <p className="settings-empty-note">
                     No active 24/7 bots yet. Open any bot&apos;s inspector →{" "}
                     <strong>Routines</strong> and switch execution to <strong>24/7 Daemon</strong>.
                   </p>
@@ -975,8 +1059,8 @@ export function SettingsModal({
 
               <div className="settings-group">
                 <h4 className="settings-group__heading">Protection status</h4>
-                <div className="settings-bot-list">
-                  <div className="settings-bot-row">
+                <div className="settings-group--card">
+                  <div className="settings-row">
                     <div className="settings-row__info">
                       <span className="settings-row__label">OS Keyring credentials</span>
                       <span className="settings-row__hint">
@@ -987,7 +1071,7 @@ export function SettingsModal({
                       Active
                     </Badge>
                   </div>
-                  <div className="settings-bot-row">
+                  <div className="settings-row">
                     <div className="settings-row__info">
                       <span className="settings-row__label">Write &amp; shell approval gate</span>
                       <span className="settings-row__hint">
@@ -998,7 +1082,7 @@ export function SettingsModal({
                       Enforced
                     </Badge>
                   </div>
-                  <div className="settings-bot-row">
+                  <div className="settings-row">
                     <div className="settings-row__info">
                       <span className="settings-row__label">24/7 localhost API</span>
                       <span className="settings-row__hint">
@@ -1013,93 +1097,96 @@ export function SettingsModal({
               </div>
 
               <div className="settings-group">
-                <div className="settings-row settings-row--stack">
-                  <div className="settings-row__info">
-                    <span className="settings-row__label">Bots directory</span>
-                    <span className="settings-row__hint">
-                      Holds each bot&apos;s <code>config.json</code>, <code>SKILL.md</code>,{" "}
-                      <code>MEMORY.md</code>, <code>history.jsonl</code>, and{" "}
-                      <code>audit.jsonl</code>.
-                    </span>
+                <h4 className="settings-group__heading">Local directories</h4>
+                <div className="settings-group--card">
+                  <div className="settings-row settings-row--stack">
+                    <div className="settings-row__info">
+                      <span className="settings-row__label">Bots directory</span>
+                      <span className="settings-row__hint">
+                        Holds each bot&apos;s <code>config.json</code>, <code>SKILL.md</code>,{" "}
+                        <code>MEMORY.md</code>, <code>history.jsonl</code>, and{" "}
+                        <code>audit.jsonl</code>.
+                      </span>
+                    </div>
+                    <div className="settings-copy-box">
+                      <FolderOpen size={14} strokeWidth={1.5} aria-hidden="true" className="settings-copy-box__icon" />
+                      <code className="settings-copy-box__code">
+                        {workspaceInfo?.bots_dir ?? "Not available in browser preview"}
+                      </code>
+                      {workspaceInfo && (
+                        <ActionButton
+                          type="button"
+                          variant="secondary"
+                          size="md"
+                          icon={
+                            copiedKey === "bots-dir" ? (
+                              <Check size={13} strokeWidth={1.5} />
+                            ) : (
+                              <Copy size={13} strokeWidth={1.5} />
+                            )
+                          }
+                          onClick={() => void copyText("bots-dir", workspaceInfo.bots_dir)}
+                        >
+                          {copiedKey === "bots-dir" ? "Copied" : "Copy"}
+                        </ActionButton>
+                      )}
+                    </div>
                   </div>
-                  <div className="settings-copy-box">
-                    <FolderOpen size={14} aria-hidden="true" className="settings-copy-box__icon" />
-                    <code className="settings-copy-box__code">
-                      {workspaceInfo?.bots_dir ?? "Not available in browser preview"}
-                    </code>
-                    {workspaceInfo && (
-                      <ActionButton
-                        type="button"
-                        variant="secondary"
-                        size="md"
-                        icon={
-                          copiedKey === "bots-dir" ? (
-                            <Check size={13} strokeWidth={1.5} />
-                          ) : (
-                            <Copy size={13} strokeWidth={1.5} />
-                          )
-                        }
-                        onClick={() => void copyText("bots-dir", workspaceInfo.bots_dir)}
-                      >
-                        {copiedKey === "bots-dir" ? "Copied" : "Copy"}
-                      </ActionButton>
-                    )}
-                  </div>
-                </div>
 
-                <div className="settings-row settings-row--stack">
-                  <div className="settings-row__info">
-                    <span className="settings-row__label">App data directory</span>
-                    <span className="settings-row__hint">
-                      Stores workspace state, <code>pending_approvals.json</code>, and daemon
-                      runtime info.
-                    </span>
+                  <div className="settings-row settings-row--stack">
+                    <div className="settings-row__info">
+                      <span className="settings-row__label">App data directory</span>
+                      <span className="settings-row__hint">
+                        Stores workspace state, <code>pending_approvals.json</code>, and daemon
+                        runtime info.
+                      </span>
+                    </div>
+                    <div className="settings-copy-box">
+                      <FolderOpen size={14} strokeWidth={1.5} aria-hidden="true" className="settings-copy-box__icon" />
+                      <code className="settings-copy-box__code">
+                        {workspaceInfo?.data_dir ?? "Not available in browser preview"}
+                      </code>
+                      {workspaceInfo && (
+                        <ActionButton
+                          type="button"
+                          variant="secondary"
+                          size="md"
+                          icon={
+                            copiedKey === "data-dir" ? (
+                              <Check size={13} strokeWidth={1.5} />
+                            ) : (
+                              <Copy size={13} strokeWidth={1.5} />
+                            )
+                          }
+                          onClick={() => void copyText("data-dir", workspaceInfo.data_dir)}
+                        >
+                          {copiedKey === "data-dir" ? "Copied" : "Copy"}
+                        </ActionButton>
+                      )}
+                    </div>
                   </div>
-                  <div className="settings-copy-box">
-                    <FolderOpen size={14} aria-hidden="true" className="settings-copy-box__icon" />
-                    <code className="settings-copy-box__code">
-                      {workspaceInfo?.data_dir ?? "Not available in browser preview"}
-                    </code>
-                    {workspaceInfo && (
-                      <ActionButton
-                        type="button"
-                        variant="secondary"
-                        size="md"
-                        icon={
-                          copiedKey === "data-dir" ? (
-                            <Check size={13} strokeWidth={1.5} />
-                          ) : (
-                            <Copy size={13} strokeWidth={1.5} />
-                          )
-                        }
-                        onClick={() => void copyText("data-dir", workspaceInfo.data_dir)}
-                      >
-                        {copiedKey === "data-dir" ? "Copied" : "Copy"}
-                      </ActionButton>
-                    )}
-                  </div>
-                </div>
 
-                <div className="settings-row">
-                  <div className="settings-row__info">
-                    <span className="settings-row__label">Rescan local bot folders</span>
-                    <span className="settings-row__hint">
-                      Reload files after editing Markdown or JSON externally.
-                    </span>
+                  <div className="settings-row">
+                    <div className="settings-row__info">
+                      <span className="settings-row__label">Rescan local bot folders</span>
+                      <span className="settings-row__hint">
+                        Reload files after editing Markdown or JSON externally.
+                      </span>
+                    </div>
+                    <ActionButton
+                      type="button"
+                      variant="secondary"
+                      size="md"
+                      loading={busy}
+                      icon={<RefreshCw size={13} strokeWidth={1.5} />}
+                      onClick={() => {
+                        onRefreshWorkspace();
+                        onClose();
+                      }}
+                    >
+                      Rescan now
+                    </ActionButton>
                   </div>
-                  <ActionButton
-                    type="button"
-                    variant="secondary"
-                    size="md"
-                    loading={busy}
-                    icon={<RefreshCw size={13} strokeWidth={1.5} />}
-                    onClick={() => {
-                      onRefreshWorkspace();
-                      onClose();
-                    }}
-                  >
-                    Rescan now
-                  </ActionButton>
                 </div>
               </div>
             </section>
@@ -1119,21 +1206,24 @@ export function SettingsModal({
                 </p>
               </header>
 
-              <div className="settings-group">
-                <div className="shortcut-list">
-                  {SHORTCUTS.map((item) => (
-                    <div key={item.action} className="shortcut-row">
-                      <span className="shortcut-row__label">{item.action}</span>
-                      <span className="shortcut-row__keys">
-                        <Kbd
-                          keys={item.keys.map((k) => (k === "Ctrl" ? "mod" : k))}
-                          size="md"
-                        />
-                      </span>
-                    </div>
-                  ))}
+              {SHORTCUT_GROUPS.map((group) => (
+                <div key={group.heading} className="settings-group">
+                  <h4 className="settings-group__heading">{group.heading}</h4>
+                  <div className="shortcut-list">
+                    {group.items.map((item) => (
+                      <div key={item.action} className="shortcut-row">
+                        <span className="shortcut-row__label">{item.action}</span>
+                        <span className="shortcut-row__keys">
+                          <Kbd
+                            keys={item.keys.map((k) => (k === "Ctrl" ? "mod" : k))}
+                            size="md"
+                          />
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ))}
             </section>
           )}
             </div>
