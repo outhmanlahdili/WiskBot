@@ -1782,63 +1782,142 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   gap: 12px;
 }
 
-.provider-row {
-  padding: 16px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--bg-surface);
+/* Collapsible Minimal Provider Rows (Cursor / AppuBot / Unslop style) */
+.provider-acc-item + .provider-acc-item {
+  border-top: 1px solid var(--border-subtle);
+}
+
+button.provider-acc-trigger {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  transition: border-color 140ms var(--ease-out);
-}
-
-:root[data-theme="dark"] .provider-row {
-  background: rgba(255, 255, 255, 0.028);
-  border-color: rgba(255, 255, 255, 0.075);
-}
-
-.provider-row:hover {
-  border-color: var(--border-strong);
-}
-
-.provider-row__top {
-  display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 16px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out);
 }
 
-.provider-row__heading {
+button.provider-acc-trigger:hover {
+  background: var(--bg-surface-hover);
+}
+
+:root[data-theme="dark"] button.provider-acc-trigger:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.provider-acc-trigger__left {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
+  flex: 1;
 }
 
-.provider-row__heading .provider-row__icon {
-  margin-top: 2px;
-}
-
-.provider-row__title-group {
+.provider-acc-trigger__text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-.provider-row__title {
+.provider-acc-trigger__name {
   font-size: 13.5px;
   font-weight: 500;
   color: var(--text-primary);
   line-height: 1.3;
 }
 
-.provider-row__sub {
+.provider-acc-trigger__sub {
   font-size: 12px;
   color: var(--text-muted);
   line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.provider-acc-trigger__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.provider-acc-trigger__chev {
+  color: var(--text-muted);
+  transition: color 140ms var(--ease-out);
+}
+
+button.provider-acc-trigger:hover .provider-acc-trigger__chev {
+  color: var(--text-primary);
+}
+
+.provider-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.provider-state__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.provider-state--ok {
+  color: var(--success-text);
+}
+
+.provider-state--ok .provider-state__dot {
+  background: var(--brand-emerald);
+}
+
+.provider-state--error {
+  color: var(--danger-text);
+}
+
+.provider-state--error .provider-state__dot {
+  background: var(--danger-text);
+}
+
+.provider-state--muted {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.provider-state--muted .provider-state__dot {
+  background: var(--text-muted);
+  opacity: 0.45;
+}
+
+.provider-acc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 16px 16px 44px;
+  animation: settingsPaneIn 140ms var(--ease-out);
+}
+
+.provider-acc-message {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .provider-acc-body {
+    animation: none;
+  }
 }
 
 .provider-row__actions {
@@ -1848,24 +1927,10 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   flex-shrink: 0;
 }
 
-.provider-row__fields {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 10px;
-}
-
 .key-input-row {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.provider-row__status {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
-  word-break: break-word;
-  min-width: 0;
 }
 
 .provider-row__footer {
@@ -3126,7 +3191,8 @@ button.settings-nav-item--active:hover {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 16px;
+  min-height: 40px;
+  padding: 8px 16px;
 }
 
 .shortcut-row + .shortcut-row {

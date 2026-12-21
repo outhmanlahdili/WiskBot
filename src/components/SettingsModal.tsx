@@ -116,35 +116,35 @@ export const NAV_ITEMS: Array<{
 
 const PROVIDER_META: Record<
   string,
-  { label: string; envHint: string; placeholderUrl: string; tier: "local" | "cloud" }
+  { label: string; hint: string; placeholderUrl: string; tier: "local" | "cloud" }
 > = {
   ollama: {
     label: "Ollama",
-    envHint: "Runs locally · No API key",
+    hint: "http://localhost:11434",
     placeholderUrl: "http://localhost:11434",
     tier: "local",
   },
   lmstudio: {
     label: "LM Studio",
-    envHint: "Runs locally · No API key",
+    hint: "http://localhost:1234/v1",
     placeholderUrl: "http://localhost:1234/v1",
     tier: "local",
   },
-  openrouter: {
-    label: "OpenRouter",
-    envHint: "Free & BYOK · Env: OPENROUTER_API_KEY",
-    placeholderUrl: "https://openrouter.ai/api/v1",
+  google_ai_studio: {
+    label: "Google AI Studio",
+    hint: "Free tier & BYOK · GEMINI_API_KEY",
+    placeholderUrl: "https://generativelanguage.googleapis.com/v1beta",
     tier: "cloud",
   },
-  google_ai_studio: {
-    label: "Google AI Studio (Gemini)",
-    envHint: "Free tier & BYOK · Env: GEMINI_API_KEY",
-    placeholderUrl: "https://generativelanguage.googleapis.com/v1beta",
+  openrouter: {
+    label: "OpenRouter",
+    hint: "Free & BYOK · OPENROUTER_API_KEY",
+    placeholderUrl: "https://openrouter.ai/api/v1",
     tier: "cloud",
   },
   groq: {
     label: "Groq",
-    envHint: "Free tier & BYOK · Env: GROQ_API_KEY",
+    hint: "Free tier & BYOK · GROQ_API_KEY",
     placeholderUrl: "https://api.groq.com/openai/v1",
     tier: "cloud",
   },
@@ -157,20 +157,20 @@ const SHORTCUT_GROUPS: Array<{
   {
     heading: "Workspace",
     items: [
-      { action: "Quick switcher (bots, settings, actions)", keys: ["Ctrl", "K"] },
-      { action: "Focus search (bots or settings)", keys: ["Ctrl", "F"] },
-      { action: "Open or close Settings", keys: ["Ctrl", ","] },
-      { action: "Toggle right inspector", keys: ["Ctrl", "\\"] },
-      { action: "Create a new bot", keys: ["Ctrl", "N"] },
+      { action: "Quick switcher", keys: ["Ctrl", "K"] },
+      { action: "Focus search", keys: ["Ctrl", "F"] },
+      { action: "Settings", keys: ["Ctrl", ","] },
+      { action: "Toggle inspector", keys: ["Ctrl", "\\"] },
+      { action: "New bot", keys: ["Ctrl", "N"] },
     ],
   },
   {
     heading: "Chat & editor",
     items: [
-      { action: "Save active inspector file or config", keys: ["Ctrl", "S"] },
+      { action: "Save active file", keys: ["Ctrl", "S"] },
       { action: "Send message", keys: ["Enter"] },
-      { action: "Insert newline in composer", keys: ["Shift", "Enter"] },
-      { action: "Close active modal", keys: ["Esc"] },
+      { action: "New line", keys: ["Shift", "Enter"] },
+      { action: "Close dialog", keys: ["Esc"] },
     ],
   },
 ];
@@ -217,6 +217,7 @@ export function SettingsModal({
   const [navSearch, setNavSearch] = useState("");
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
   const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
   const [confirmRemoveProvider, setConfirmRemoveProvider] = useState<string | null>(null);
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
@@ -263,6 +264,7 @@ export function SettingsModal({
       }
       setUrlDrafts(urls);
       setKeyDrafts({});
+      setExpandedProvider(null);
       setExpandedEndpoints({});
       setConfirmRemoveProvider(null);
       setCopiedKey(null);
@@ -396,12 +398,13 @@ export function SettingsModal({
   function renderProviderRow(item: ProviderSettingsSummary) {
     const meta = PROVIDER_META[item.provider] ?? {
       label: item.provider,
-      envHint: "",
+      hint: item.base_url,
       placeholderUrl: item.base_url,
       tier: item.requires_api_key ? "cloud" : "local",
     };
     const health = healthByProvider[item.provider];
     const isTesting = testingProvider === item.provider;
+    const isExpanded = expandedProvider === item.provider;
     const hasPendingKey = (keyDrafts[item.provider]?.trim().length ?? 0) > 0;
     const confirmingRemove = confirmRemoveProvider === item.provider;
     const currentUrl = urlDrafts[item.provider] ?? item.base_url;
@@ -410,222 +413,220 @@ export function SettingsModal({
     const showEndpointField =
       !item.requires_api_key || Boolean(expandedEndpoints[item.provider]) || hasCustomEndpoint;
 
+    // Local runners that are stopped stay neutral (not an error); real auth errors stay red.
     const statusText = health
       ? health.available
-        ? "Online"
+        ? health.models.length > 0
+          ? `${health.models.length} model${health.models.length === 1 ? "" : "s"}`
+          : "Online"
         : health.auth_error
           ? "Auth error"
-          : "Offline"
+          : item.requires_api_key
+            ? "Offline"
+            : "Not running"
       : item.requires_api_key
         ? item.key_source === "keyring"
-          ? "In OS Keyring"
+          ? "Keyring"
           : item.key_source === "env"
-            ? "From env"
+            ? "Env key"
             : "Not set"
         : "Not checked";
 
-    const statusTone = health
+    const statusKind: "ok" | "error" | "muted" = health
       ? health.available
         ? "ok"
-        : "error"
+        : health.auth_error || item.requires_api_key
+          ? "error"
+          : "muted"
       : item.has_api_key
         ? "ok"
         : "muted";
 
-    return (
-      <form
-        key={item.provider}
-        className="provider-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void handleSaveRow(item.provider);
-        }}
-      >
-        <div className="provider-row__top">
-          <div className="provider-row__heading">
-            {meta.tier === "local" ? (
-              <Laptop size={15} strokeWidth={1.5} className="provider-row__icon" aria-hidden="true" />
-            ) : (
-              <KeyRound size={15} strokeWidth={1.5} className="provider-row__icon" aria-hidden="true" />
-            )}
-            <div className="provider-row__title-group">
-              <strong className="provider-row__title">{meta.label}</strong>
-              <span className="provider-row__sub">
-                {meta.envHint || meta.placeholderUrl}
-              </span>
-            </div>
-          </div>
-          <Badge
-            tone={statusTone === "ok" ? "success" : statusTone === "error" ? "danger" : "neutral"}
-            dot
-          >
-            {statusText}
-          </Badge>
-        </div>
+    const subSummary = health?.available && health.models.length > 0
+      ? health.models.slice(0, 2).join(", ") + (health.models.length > 2 ? ` +${health.models.length - 2}` : "")
+      : item.requires_api_key
+        ? meta.hint
+        : currentUrl || meta.placeholderUrl;
 
-        <div className="provider-row__fields">
-          {item.requires_api_key && (
-            <div className="field">
-              <label className="field__label" htmlFor={`settings-key-${item.provider}`}>
-                API Key
-              </label>
-              <div className="key-input-row">
-                <Input
-                  id={`settings-key-${item.provider}`}
-                  type="password"
-                  autoComplete="off"
-                  value={keyDrafts[item.provider] ?? ""}
-                  onChange={(e) =>
-                    setKeyDrafts((prev) => ({
-                      ...prev,
-                      [item.provider]: e.target.value,
-                    }))
-                  }
-                  placeholder={
-                    item.has_api_key
-                      ? "Saved in Windows Keyring — paste to replace"
-                      : "Paste API key..."
-                  }
-                />
-                {item.key_source === "keyring" && !confirmingRemove && (
-                  <ActionButton
-                    type="button"
-                    variant="destructive"
-                    size="md"
-                    disabled={busy}
-                    onClick={() => setConfirmRemoveProvider(item.provider)}
-                  >
-                    Remove
-                  </ActionButton>
-                )}
-                {item.key_source === "keyring" && confirmingRemove && (
-                  <div className="inline-confirm">
+    return (
+      <div
+        key={item.provider}
+        className={`provider-acc-item ${isExpanded ? "provider-acc-item--open" : ""}`}
+      >
+        <button
+          type="button"
+          className="provider-acc-trigger"
+          aria-expanded={isExpanded}
+          onClick={() => setExpandedProvider(isExpanded ? null : item.provider)}
+        >
+          <span className="provider-acc-trigger__left">
+            {meta.tier === "local" ? (
+              <Laptop size={16} strokeWidth={1.5} className="provider-row__icon" aria-hidden="true" />
+            ) : (
+              <KeyRound size={16} strokeWidth={1.5} className="provider-row__icon" aria-hidden="true" />
+            )}
+            <span className="provider-acc-trigger__text">
+              <span className="provider-acc-trigger__name">{meta.label}</span>
+              <span className="provider-acc-trigger__sub">{subSummary}</span>
+            </span>
+          </span>
+
+          <span className="provider-acc-trigger__right">
+            <span className={`provider-state provider-state--${statusKind}`}>
+              <span className="provider-state__dot" aria-hidden="true" />
+              <span>{statusText}</span>
+            </span>
+            {isExpanded ? (
+              <ChevronDown size={14} strokeWidth={1.5} className="provider-acc-trigger__chev" aria-hidden="true" />
+            ) : (
+              <ChevronRight size={14} strokeWidth={1.5} className="provider-acc-trigger__chev" aria-hidden="true" />
+            )}
+          </span>
+        </button>
+
+        {isExpanded && (
+          <form
+            className="provider-acc-body"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveRow(item.provider);
+            }}
+          >
+            {item.requires_api_key && (
+              <div className="field">
+                <label className="field__label" htmlFor={`settings-key-${item.provider}`}>
+                  API key
+                </label>
+                <div className="key-input-row">
+                  <Input
+                    id={`settings-key-${item.provider}`}
+                    type="password"
+                    autoComplete="off"
+                    value={keyDrafts[item.provider] ?? ""}
+                    onChange={(e) =>
+                      setKeyDrafts((prev) => ({
+                        ...prev,
+                        [item.provider]: e.target.value,
+                      }))
+                    }
+                    placeholder={
+                      item.has_api_key
+                        ? "Saved in Windows Keyring · paste to replace"
+                        : "Paste API key"
+                    }
+                  />
+                  {item.key_source === "keyring" && !confirmingRemove && (
                     <ActionButton
                       type="button"
                       variant="destructive"
                       size="md"
-                      loading={busy}
-                      onClick={() => void handleClearKey(item.provider)}
-                    >
-                      Confirm
-                    </ActionButton>
-                    <ActionButton
-                      type="button"
-                      variant="ghost"
-                      size="md"
                       disabled={busy}
-                      onClick={() => setConfirmRemoveProvider(null)}
+                      onClick={() => setConfirmRemoveProvider(item.provider)}
                     >
-                      Cancel
+                      Remove
                     </ActionButton>
-                  </div>
+                  )}
+                  {item.key_source === "keyring" && confirmingRemove && (
+                    <div className="inline-confirm">
+                      <ActionButton
+                        type="button"
+                        variant="destructive"
+                        size="md"
+                        loading={busy}
+                        onClick={() => void handleClearKey(item.provider)}
+                      >
+                        Confirm
+                      </ActionButton>
+                      <ActionButton
+                        type="button"
+                        variant="ghost"
+                        size="md"
+                        disabled={busy}
+                        onClick={() => setConfirmRemoveProvider(null)}
+                      >
+                        Cancel
+                      </ActionButton>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {showEndpointField && (
+              <div className="field">
+                <label className="field__label" htmlFor={`settings-url-${item.provider}`}>
+                  Endpoint URL
+                </label>
+                <Input
+                  id={`settings-url-${item.provider}`}
+                  value={currentUrl}
+                  onChange={(e) =>
+                    setUrlDrafts((prev) => ({
+                      ...prev,
+                      [item.provider]: e.target.value,
+                    }))
+                  }
+                  placeholder={meta.placeholderUrl}
+                />
+              </div>
+            )}
+
+            {health && !health.available && (
+              <p className="provider-acc-message">{health.status_message}</p>
+            )}
+
+            <div className="provider-row__footer">
+              <div className="provider-row__footer-meta">
+                {item.requires_api_key ? (
+                  <button
+                    type="button"
+                    className="provider-endpoint-toggle"
+                    aria-expanded={showEndpointField}
+                    onClick={() =>
+                      setExpandedEndpoints((prev) => ({
+                        ...prev,
+                        [item.provider]: !showEndpointField,
+                      }))
+                    }
+                  >
+                    {showEndpointField ? (
+                      <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                    <span>Custom endpoint</span>
+                  </button>
+                ) : (
+                  <span className="field__hint">Default {meta.placeholderUrl}</span>
                 )}
               </div>
+
+              <div className="provider-row__actions">
+                <ActionButton
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  loading={isTesting}
+                  disabled={busy}
+                  icon={<RefreshCw size={13} strokeWidth={1.5} />}
+                  onClick={() => void handleTestRow(item.provider)}
+                >
+                  {isTesting ? "Checking" : hasPendingKey ? "Save & test" : "Test"}
+                </ActionButton>
+                <ActionButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  loading={busy}
+                  icon={<Check size={13} strokeWidth={1.5} />}
+                >
+                  Save
+                </ActionButton>
+              </div>
             </div>
-          )}
-
-          {showEndpointField && (
-            <div className="field">
-              <label className="field__label" htmlFor={`settings-url-${item.provider}`}>
-                Endpoint URL
-              </label>
-              <Input
-                id={`settings-url-${item.provider}`}
-                value={currentUrl}
-                onChange={(e) =>
-                  setUrlDrafts((prev) => ({
-                    ...prev,
-                    [item.provider]: e.target.value,
-                  }))
-                }
-                placeholder={meta.placeholderUrl}
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="provider-row__footer">
-          <div className="provider-row__footer-meta">
-            {health ? (
-              <p className="provider-row__status">
-                {health.status_message}
-                {health.models.length > 0 && (
-                  <>
-                    {" — "}
-                    <code>{health.models.slice(0, 3).join(", ")}</code>
-                    {health.models.length > 3 && ` +${health.models.length - 3} more`}
-                  </>
-                )}
-              </p>
-            ) : item.requires_api_key ? (
-              <button
-                type="button"
-                className="provider-endpoint-toggle"
-                aria-expanded={showEndpointField}
-                onClick={() =>
-                  setExpandedEndpoints((prev) => ({
-                    ...prev,
-                    [item.provider]: !showEndpointField,
-                  }))
-                }
-              >
-                {showEndpointField ? (
-                  <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
-                )}
-                <span>Custom endpoint</span>
-              </button>
-            ) : (
-              <span className="field__hint">Default {meta.placeholderUrl}</span>
-            )}
-
-            {health && item.requires_api_key && (
-              <button
-                type="button"
-                className="provider-endpoint-toggle"
-                aria-expanded={showEndpointField}
-                onClick={() =>
-                  setExpandedEndpoints((prev) => ({
-                    ...prev,
-                    [item.provider]: !showEndpointField,
-                  }))
-                }
-              >
-                {showEndpointField ? (
-                  <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
-                )}
-                <span>Endpoint</span>
-              </button>
-            )}
-          </div>
-
-          <div className="provider-row__actions">
-            <ActionButton
-              type="button"
-              variant="secondary"
-              size="md"
-              loading={isTesting}
-              disabled={busy}
-              icon={<RefreshCw size={13} strokeWidth={1.5} />}
-              onClick={() => void handleTestRow(item.provider)}
-            >
-              {isTesting ? "Checking" : hasPendingKey ? "Save & test" : "Test"}
-            </ActionButton>
-            <ActionButton
-              type="submit"
-              variant="primary"
-              size="md"
-              loading={busy}
-              icon={<Check size={13} strokeWidth={1.5} />}
-            >
-              Save
-            </ActionButton>
-          </div>
-        </div>
-      </form>
+          </form>
+        )}
+      </div>
     );
   }
 
@@ -859,15 +860,14 @@ export function SettingsModal({
               <header className="settings-pane__header">
                 <h3 className="settings-pane__title">Providers &amp; Keys</h3>
                 <p className="settings-pane__desc">
-                  Run models locally for free, or bring your own API keys stored strictly in
-                  Windows Credential Manager.
+                  Local model runners or free-tier BYOK keys stored in Windows Credential Manager
                 </p>
               </header>
 
               {providers.length === 0 ? (
                 <div className="settings-empty-card">
                   <p className="settings-empty-card__text">
-                    Provider settings require the Tauri desktop app (<code>npm run tauri dev</code>).
+                    Provider settings require the Tauri desktop app (<code>npm run tauri dev</code>)
                   </p>
                 </div>
               ) : (
@@ -875,10 +875,10 @@ export function SettingsModal({
                   {localProviders.length > 0 && (
                     <div className="settings-group">
                       <div className="settings-group__head">
-                        <h4 className="settings-group__heading">Local runners</h4>
-                        <span className="settings-group__meta">No key required</span>
+                        <h4 className="settings-group__heading">Local</h4>
+                        <span className="settings-group__meta">No key needed</span>
                       </div>
-                      <div className="provider-list">
+                      <div className="settings-group--card">
                         {localProviders.map(renderProviderRow)}
                       </div>
                     </div>
@@ -887,10 +887,10 @@ export function SettingsModal({
                   {cloudProviders.length > 0 && (
                     <div className="settings-group">
                       <div className="settings-group__head">
-                        <h4 className="settings-group__heading">Cloud &amp; free-tier BYOK</h4>
-                        <span className="settings-group__meta">Stored in OS Keyring</span>
+                        <h4 className="settings-group__heading">Cloud &amp; BYOK</h4>
+                        <span className="settings-group__meta">OS Keyring</span>
                       </div>
-                      <div className="provider-list">
+                      <div className="settings-group--card">
                         {cloudProviders.map(renderProviderRow)}
                       </div>
                     </div>
@@ -910,8 +910,7 @@ export function SettingsModal({
               <header className="settings-pane__header">
                 <h3 className="settings-pane__title">24/7 Daemon</h3>
                 <p className="settings-pane__desc">
-                  Manage the local headless <code>wiskbot-daemon</code> worker and inspect
-                  scheduled bots.
+                  Background worker for scheduled routines and queued approvals
                 </p>
               </header>
 
@@ -1053,44 +1052,46 @@ export function SettingsModal({
               <header className="settings-pane__header">
                 <h3 className="settings-pane__title">Workspace &amp; Safety</h3>
                 <p className="settings-pane__desc">
-                  Every bot lives as plain files on disk you own, inspect, and back up freely.
+                  Every bot lives as plain Markdown and JSON files on your disk
                 </p>
               </header>
 
               <div className="settings-group">
-                <h4 className="settings-group__heading">Protection status</h4>
+                <h4 className="settings-group__heading">Protection</h4>
                 <div className="settings-group--card">
                   <div className="settings-row">
                     <div className="settings-row__info">
                       <span className="settings-row__label">OS Keyring credentials</span>
                       <span className="settings-row__hint">
-                        API keys stay in Windows Credential Manager, never in JSON or localStorage.
+                        Keys stay in Windows Credential Manager, never in JSON
                       </span>
                     </div>
-                    <Badge tone="success" dot>
-                      Active
-                    </Badge>
+                    <span className="provider-state provider-state--ok">
+                      <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Active</span>
+                    </span>
                   </div>
                   <div className="settings-row">
                     <div className="settings-row__info">
                       <span className="settings-row__label">Write &amp; shell approval gate</span>
                       <span className="settings-row__hint">
-                        File edits, commands, and sensitive reads always ask before running.
+                        File edits and shell commands always ask first
                       </span>
                     </div>
-                    <Badge tone="success" dot>
-                      Enforced
-                    </Badge>
+                    <span className="provider-state provider-state--ok">
+                      <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Enforced</span>
+                    </span>
                   </div>
                   <div className="settings-row">
                     <div className="settings-row__info">
                       <span className="settings-row__label">24/7 localhost API</span>
                       <span className="settings-row__hint">
-                        Bound strictly to 127.0.0.1 with constant-time Bearer token auth.
+                        Bound to 127.0.0.1 with Bearer token auth
                       </span>
                     </div>
                     <Badge tone={daemonOnline ? "success" : "neutral"} dot live={daemonOnline}>
-                      {daemonOnline ? "Working" : "Offline"}
+                      {daemonOnline ? "Online" : "Offline"}
                     </Badge>
                   </div>
                 </div>
@@ -1200,9 +1201,9 @@ export function SettingsModal({
               className="settings-pane"
             >
               <header className="settings-pane__header">
-                <h3 className="settings-pane__title">Keyboard shortcuts</h3>
+                <h3 className="settings-pane__title">Shortcuts</h3>
                 <p className="settings-pane__desc">
-                  Move between bots, panels, and settings without reaching for the mouse.
+                  Navigate bots, panels, and settings from the keyboard
                 </p>
               </header>
 
