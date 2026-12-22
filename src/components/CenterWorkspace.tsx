@@ -1127,8 +1127,10 @@ export function CenterWorkspace({
                             )}
                             {msg.content && (
                               <>
-                                <div className="chat-prose">
-                                  <MarkdownMessage content={msg.content} />
+                                <div className="chat-bubble chat-bubble--assistant">
+                                  <div className="chat-prose">
+                                    <MarkdownMessage content={msg.content} />
+                                  </div>
                                 </div>
                                 <MessageActions
                                   text={msg.content}
@@ -1201,11 +1203,13 @@ export function CenterWorkspace({
                         </div>
                       )}
                       {visibleStreamText.length > 0 && (
-                        <div className="chat-prose streaming-body">
-                          <MarkdownMessage
-                            content={visibleStreamText}
-                            streaming={!pendingApproval}
-                          />
+                        <div className="chat-bubble chat-bubble--assistant">
+                          <div className="chat-prose streaming-body">
+                            <MarkdownMessage
+                              content={visibleStreamText}
+                              streaming={!pendingApproval}
+                            />
+                          </div>
                         </div>
                       )}
                     </div>
