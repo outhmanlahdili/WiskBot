@@ -154,11 +154,34 @@
   --chatcn-shadow-input-focus: 0 0 0 1px var(--chatcn-gray-900), 0 0 0 4px var(--chatcn-alpha-300);
 }
 
+/*
+ * Dark theme (WiskBot's default) — shadcn / Radix semantics on the graphite ramp:
+ *   canvas #0D0E10 · sidebar #121416 · cards/popovers #1E2024 · inputs #17191C
+ *   borders #22262A · text #F3F4F6 / #8E95A0 / #6E7681
+ *   primary #2F8F5B · focus/active #34C77B
+ * Explicit values keep popovers, dialogs, command, dropdown, select, tooltip and
+ * tabs on the dark palette even where the light ramp is mapped through variables.
+ */
 :root[data-theme="dark"] {
-  --primary: #ededed;
-  --primary-foreground: #0f0f10;
+  --background: #0d0e10;
+  --foreground: #f3f4f6;
+  --card: #1e2024;
+  --card-foreground: #f3f4f6;
+  --popover: #1e2024;
+  --popover-foreground: #f3f4f6;
+  --primary: #2f8f5b;
+  --primary-foreground: #f3f4f6;
+  --secondary: #1e2024;
+  --secondary-foreground: #f3f4f6;
+  --muted: #17191c;
+  --muted-foreground: #8e95a0;
+  --accent: #23272c;
+  --accent-foreground: #f3f4f6;
   --destructive: #e5484d;
-  --destructive-foreground: #ffffff;
+  --destructive-foreground: #f3f4f6;
+  --border: #22262a;
+  --input: #2b3036;
+  --ring: #34c77b;
 }
 
 /* affectUI design tokens — follow WiskBot light/dark ramp automatically */
@@ -189,11 +212,36 @@
   --aui-ease: var(--ease-out);
 }
 
+/*
+ * affectUI dark layer — the -clean components (button, badge, segmented control,
+ * switch, tool-call card, message actions, thinking loader, kbd, scroll areas)
+ * read only these tokens, so the whole dark palette is settled here.
+ */
 :root[data-theme="dark"] {
-  --aui-primary: #ededed;
-  --aui-on-primary: #0f0f10;
-  --aui-blue: var(--brand-emerald);
-  --aui-info: var(--brand-emerald);
+  --aui-ink: #f3f4f6;
+  --aui-muted: #8e95a0;
+  --aui-placeholder: #6e7681;
+  --aui-surface: #1e2024;
+  --aui-subtle: #23272c;
+  --aui-overlay: #1e2024;
+  --aui-border: #22262a;
+  --aui-border-strong: #2b3036;
+  --aui-primary: #2f8f5b;
+  --aui-on-primary: #f3f4f6;
+  --aui-focus: #34c77b;
+  --aui-danger: #f87171;
+  --aui-red: #f87171;
+  --aui-warning: #fbbf24;
+  --aui-success: #34c77b;
+  --aui-green: #34c77b;
+  --aui-blue: #34c77b;
+  --aui-info: #34c77b;
+  --aui-info-soft: rgba(52, 199, 123, 0.14);
+  --aui-success-soft: rgba(52, 199, 123, 0.14);
+  --aui-warning-soft: rgba(251, 191, 36, 0.16);
+  --aui-danger-soft: rgba(248, 113, 113, 0.16);
+  --aui-shadow-card: 0 0 0 1px #22262a, 0 1px 2px rgba(0, 0, 0, 0.4);
+  --aui-shadow-popover: 0 0 0 1px #22262a, 0 12px 28px -10px rgba(0, 0, 0, 0.6);
 }
 
 /* Beautiful UI semantic tokens — mapped to WiskBot graphite + forest ramp */
@@ -219,7 +267,7 @@
 }
 
 :root[data-theme="dark"] {
-  --accent-ink: var(--brand-emerald);
+  --accent-ink: #34c77b;
 }
 
 @theme inline {
@@ -563,17 +611,17 @@
  */
 .dark,
 :root[data-theme="dark"] {
-  --chatcn-bg: var(--bg-canvas);
-  --chatcn-bg-subtle: var(--bg-sidebar);
-  --chatcn-surface: var(--bg-surface);
-  --chatcn-card: var(--bg-surface);
-  --chatcn-inset: var(--bg-bubble);
+  --chatcn-bg: #0d0e10;
+  --chatcn-bg-subtle: #121416;
+  --chatcn-surface: #1e2024;
+  --chatcn-card: #1e2024;
+  --chatcn-inset: #17191c;
   --chatcn-on-media: oklch(1 0 0);
   --chatcn-on-media-shadow: oklch(0 0 0 / 0.55);
   --chatcn-scrim: oklch(0 0 0 / 0.6);
   --chatcn-red: oklch(0.700 0.175 22);
   --chatcn-amber: oklch(0.800 0.140 74);
-  --chatcn-green: oklch(0.760 0.150 152);
+  --chatcn-green: #34c77b;
   --chatcn-blue: oklch(0.710 0.140 252);
   --chatcn-purple: oklch(0.740 0.140 305);
   --chatcn-teal: oklch(0.770 0.100 190);
@@ -581,8 +629,8 @@
   --chatcn-red-border: oklch(0.660 0.190 22 / 0.34);
   --chatcn-amber-bg: oklch(0.780 0.150 74 / 0.12);
   --chatcn-amber-border: oklch(0.780 0.150 74 / 0.32);
-  --chatcn-green-bg: oklch(0.740 0.160 152 / 0.12);
-  --chatcn-green-border: oklch(0.740 0.160 152 / 0.32);
+  --chatcn-green-bg: rgba(52, 199, 123, 0.12);
+  --chatcn-green-border: rgba(52, 199, 123, 0.32);
   --chatcn-blue-bg: oklch(0.690 0.150 252 / 0.14);
   --chatcn-blue-border: oklch(0.690 0.150 252 / 0.36);
   --chatcn-purple-bg: oklch(0.700 0.160 305 / 0.14);
@@ -614,16 +662,16 @@
   --chatcn-syntax-plain: var(--chatcn-fg);
   --chatcn-syntax-punctuation: var(--chatcn-fg-muted);
   --chatcn-syntax-attribute: var(--chatcn-syntax-constant);
-  --chatcn-gray-100: oklch(0.195 0 0);
-  --chatcn-gray-200: oklch(0.225 0 0);
-  --chatcn-gray-300: oklch(0.255 0 0);
-  --chatcn-gray-400: oklch(0.285 0 0);
-  --chatcn-gray-500: oklch(0.340 0 0);
-  --chatcn-gray-600: oklch(0.410 0 0);
-  --chatcn-gray-700: oklch(0.500 0 0);
-  --chatcn-gray-800: oklch(0.620 0 0);
-  --chatcn-gray-900: oklch(0.720 0 0);
-  --chatcn-gray-1000: oklch(0.970 0 0);
+  --chatcn-gray-100: #17191c;
+  --chatcn-gray-200: #1e2024;
+  --chatcn-gray-300: #252a2f;
+  --chatcn-gray-400: #22262a;
+  --chatcn-gray-500: #2b3036;
+  --chatcn-gray-600: #343a41;
+  --chatcn-gray-700: #545b64;
+  --chatcn-gray-800: #6e7681;
+  --chatcn-gray-900: #8e95a0;
+  --chatcn-gray-1000: #f3f4f6;
   --chatcn-alpha-100: oklch(1 0 0 / 0.04);
   --chatcn-alpha-200: oklch(1 0 0 / 0.06);
   --chatcn-alpha-300: oklch(1 0 0 / 0.09);
@@ -642,19 +690,19 @@
   --chatcn-fill-active: var(--chatcn-gray-300);
   --chatcn-scrollbar: var(--chatcn-alpha-500);
   --chatcn-scrollbar-hover: var(--chatcn-alpha-600);
-  --chatcn-accent: var(--brand-emerald);
-  --chatcn-accent-fg: #0f0f10;
-  --chatcn-primary: #ededed;
-  --chatcn-primary-fg: #0f0f10;
-  --chatcn-primary-hover: #dcdcdc;
-  --chatcn-shadow-border: 0 0 0 1px oklch(1 0 0 / 0.08);
-  --chatcn-shadow-xs: 0 0 0 1px oklch(1 0 0 / 0.08), 0 1px 2px oklch(0 0 0 / 0.4);
-  --chatcn-shadow-sm: 0 0 0 1px oklch(1 0 0 / 0.08), inset 0 1px 0 oklch(1 0 0 / 0.03), 0 2px 4px oklch(0 0 0 / 0.4);
-  --chatcn-shadow-sm-hover: 0 0 0 1px oklch(1 0 0 / 0.12), inset 0 1px 0 oklch(1 0 0 / 0.04), 0 2px 4px oklch(0 0 0 / 0.4);
-  --chatcn-shadow-md: 0 0 0 1px oklch(1 0 0 / 0.09), inset 0 1px 0 oklch(1 0 0 / 0.04), 0 8px 16px -4px oklch(0 0 0 / 0.5);
-  --chatcn-shadow-lg: 0 0 0 1px oklch(1 0 0 / 0.1), inset 0 1px 0 oklch(1 0 0 / 0.05), 0 16px 32px -8px oklch(0 0 0 / 0.6);
-  --chatcn-shadow-xl: 0 0 0 1px oklch(1 0 0 / 0.1), inset 0 1px 0 oklch(1 0 0 / 0.05), 0 32px 64px -12px oklch(0 0 0 / 0.7);
-  --chatcn-shadow-input-focus: 0 0 0 1px var(--chatcn-gray-800), 0 0 0 4px var(--chatcn-alpha-300);
+  --chatcn-accent: #34c77b;
+  --chatcn-accent-fg: #0d0e10;
+  --chatcn-primary: #2f8f5b;
+  --chatcn-primary-fg: #f3f4f6;
+  --chatcn-primary-hover: #277a4b;
+  --chatcn-shadow-border: 0 0 0 1px #22262a;
+  --chatcn-shadow-xs: 0 0 0 1px #22262a, 0 1px 2px oklch(0 0 0 / 0.4);
+  --chatcn-shadow-sm: 0 0 0 1px #22262a, inset 0 1px 0 oklch(1 0 0 / 0.03), 0 2px 4px oklch(0 0 0 / 0.4);
+  --chatcn-shadow-sm-hover: 0 0 0 1px #2b3036, inset 0 1px 0 oklch(1 0 0 / 0.04), 0 2px 4px oklch(0 0 0 / 0.4);
+  --chatcn-shadow-md: 0 0 0 1px #22262a, inset 0 1px 0 oklch(1 0 0 / 0.04), 0 8px 16px -4px oklch(0 0 0 / 0.5);
+  --chatcn-shadow-lg: 0 0 0 1px #22262a, inset 0 1px 0 oklch(1 0 0 / 0.05), 0 16px 32px -8px oklch(0 0 0 / 0.6);
+  --chatcn-shadow-xl: 0 0 0 1px #22262a, inset 0 1px 0 oklch(1 0 0 / 0.05), 0 32px 64px -12px oklch(0 0 0 / 0.7);
+  --chatcn-shadow-input-focus: 0 0 0 1px #34c77b, 0 0 0 4px rgba(52, 199, 123, 0.2);
 }
 /*
  ---break---

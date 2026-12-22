@@ -83,9 +83,9 @@ const COMPOSER_GLASS_OPTICS: GlassOptics = {
   shadowOffset: 1.2,
   dark: {
     tint: 0.56,
-    tintColor: "#1a1a1d",
-    outlineColor: "#ffffff",
-    outlineAlpha: 0.1,
+    tintColor: "#17191c",
+    outlineColor: "#22262a",
+    outlineAlpha: 1,
   },
 };
 
