@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   ContextBudget,
   CreateBotRequest,
+  CreateRoomRequest,
   DaemonStatusResponse,
   DirectoryCheckResult,
   ErrorPayload,
@@ -14,10 +15,15 @@ import type {
   ProviderSettingsSummary,
   QueuedApproval,
   ResolveQueuedApprovalResponse,
+  RoomDetails,
+  RoomMessage,
+  RoomMessageKind,
+  RoomSummary,
   ScheduleValidationResult,
   SendMessageAck,
   TriggerRunResponse,
   UpdateBotConfigRequest,
+  UpdateRoomRequest,
   WorkspaceInfo,
 } from "../types/bot";
 
@@ -206,4 +212,45 @@ export async function validateScheduleExpression(
   expr: string,
 ): Promise<ScheduleValidationResult> {
   return invoke<ScheduleValidationResult>("validate_schedule_expression", { expr });
+}
+
+export async function listRooms(): Promise<RoomSummary[]> {
+  return invoke<RoomSummary[]>("list_rooms");
+}
+
+export async function getRoom(roomId: string): Promise<RoomDetails> {
+  return invoke<RoomDetails>("get_room", { roomId });
+}
+
+export async function createRoom(request: CreateRoomRequest): Promise<RoomDetails> {
+  return invoke<RoomDetails>("create_room", { request });
+}
+
+export async function updateRoom(
+  roomId: string,
+  update: UpdateRoomRequest,
+): Promise<RoomDetails> {
+  return invoke<RoomDetails>("update_room", { roomId, update });
+}
+
+export async function deleteRoom(roomId: string): Promise<void> {
+  return invoke<void>("delete_room", { roomId });
+}
+
+export async function loadRoomHistory(roomId: string): Promise<RoomMessage[]> {
+  return invoke<RoomMessage[]>("load_room_history", { roomId });
+}
+
+export async function appendRoomMessage(
+  roomId: string,
+  kind: RoomMessageKind,
+  content: string,
+  botId?: string | null,
+): Promise<RoomMessage> {
+  return invoke<RoomMessage>("append_room_message", {
+    roomId,
+    kind,
+    botId: botId ?? null,
+    content,
+  });
 }

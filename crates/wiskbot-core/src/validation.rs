@@ -5,12 +5,15 @@ use std::path::{Path, PathBuf};
 use reqwest::Url;
 
 use crate::error::CoreError;
-use crate::models::{BotConfig, CURRENT_SCHEMA_VERSION};
+use crate::models::{BotConfig, RoomConfig, ToolPermissions, CURRENT_SCHEMA_VERSION};
 
 const MAX_BOT_ID_LEN: usize = 48;
+const MAX_ROOM_ID_LEN: usize = 48;
 pub const MAX_CONFIG_BYTES: usize = 256 * 1024;
+pub const MAX_ROOM_CONFIG_BYTES: usize = 128 * 1024;
 pub const MAX_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ROUTINES: usize = 100;
+const MAX_ROOM_MEMBERS: usize = 24;
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
@@ -19,15 +22,35 @@ const WINDOWS_RESERVED_NAMES: &[&str] = &[
 
 /// Converts user display text into a safe lowercase slug.
 pub fn sanitize_bot_id(input: &str) -> Result<String, CoreError> {
+    slugify_folder_id(input, "Bot", MAX_BOT_ID_LEN)
+        .map_err(|reason| CoreError::InvalidBotId { id: input.to_string(), reason })
+}
+
+/// Strictly validates an existing or explicitly requested `<bot_id>` to prevent path traversal or OS issues.
+pub fn validate_bot_id(id: &str) -> Result<(), CoreError> {
+    check_folder_id(id, "Bot", MAX_BOT_ID_LEN)
+        .map_err(|reason| CoreError::InvalidBotId { id: id.to_string(), reason })
+}
+
+/// Converts user display text into a safe lowercase room folder slug.
+pub fn sanitize_room_id(input: &str) -> Result<String, CoreError> {
+    slugify_folder_id(input, "Room", MAX_ROOM_ID_LEN)
+        .map_err(|reason| CoreError::InvalidRoomId { id: input.to_string(), reason })
+}
+
+/// Strictly validates a `<room_id>` folder name to prevent path traversal or OS issues.
+pub fn validate_room_id(id: &str) -> Result<(), CoreError> {
+    check_folder_id(id, "Room", MAX_ROOM_ID_LEN)
+        .map_err(|reason| CoreError::InvalidRoomId { id: id.to_string(), reason })
+}
+
+fn slugify_folder_id(input: &str, noun: &str, max_len: usize) -> Result<String, String> {
     let trimmed = input.trim().to_lowercase();
     if trimmed.is_empty() {
-        return Err(CoreError::InvalidBotId {
-            id: input.to_string(),
-            reason: "Bot ID cannot be empty".to_string(),
-        });
+        return Err(format!("{noun} ID cannot be empty"));
     }
 
-    let mut slug = String::with_capacity(trimmed.len().min(MAX_BOT_ID_LEN));
+    let mut slug = String::with_capacity(trimmed.len().min(max_len));
     let mut last_was_sep = false;
 
     for ch in trimmed.chars() {
@@ -40,82 +63,60 @@ pub fn sanitize_bot_id(input: &str) -> Result<String, CoreError> {
             last_was_sep = true;
         }
 
-        if slug.len() >= MAX_BOT_ID_LEN {
+        if slug.len() >= max_len {
             break;
         }
     }
 
     let cleaned = slug.trim_matches(|c| c == '-' || c == '_').to_string();
     if cleaned.is_empty() {
-        return Err(CoreError::InvalidBotId {
-            id: input.to_string(),
-            reason: "Bot name must include at least one ASCII letter or digit (or provide a custom Folder ID)".to_string(),
-        });
+        return Err(format!(
+            "{noun} name must include at least one ASCII letter or digit (or provide a custom Folder ID)"
+        ));
     }
 
-    validate_bot_id(&cleaned)?;
+    check_folder_id(&cleaned, noun, max_len)?;
     Ok(cleaned)
 }
 
-/// Strictly validates an existing or explicitly requested `<bot_id>` to prevent path traversal or OS issues.
-pub fn validate_bot_id(id: &str) -> Result<(), CoreError> {
+fn check_folder_id(id: &str, noun: &str, max_len: usize) -> Result<(), String> {
     if id.is_empty() {
-        return Err(CoreError::InvalidBotId {
-            id: id.to_string(),
-            reason: "Bot ID cannot be empty".to_string(),
-        });
+        return Err(format!("{noun} ID cannot be empty"));
     }
 
-    if id.len() > MAX_BOT_ID_LEN {
-        return Err(CoreError::InvalidBotId {
-            id: id.to_string(),
-            reason: format!("Bot ID must be at most {MAX_BOT_ID_LEN} characters"),
-        });
+    if id.len() > max_len {
+        return Err(format!("{noun} ID must be at most {max_len} characters"));
     }
 
     if id == "." || id == ".." || id.contains("..") || id.contains('/') || id.contains('\\') {
-        return Err(CoreError::InvalidBotId {
-            id: id.to_string(),
-            reason: "Bot ID cannot contain path separators or traversal segments".to_string(),
-        });
+        return Err(format!(
+            "{noun} ID cannot contain path separators or traversal segments"
+        ));
     }
 
     let Some(first) = id.chars().next() else {
-        return Err(CoreError::InvalidBotId {
-            id: id.to_string(),
-            reason: "Bot ID cannot be empty".to_string(),
-        });
+        return Err(format!("{noun} ID cannot be empty"));
     };
 
     if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return Err(CoreError::InvalidBotId {
-            id: id.to_string(),
-            reason: "Bot ID must start with a lowercase letter or digit".to_string(),
-        });
+        return Err(format!("{noun} ID must start with a lowercase letter or digit"));
     }
 
     if id.ends_with('-') || id.ends_with('_') {
-        return Err(CoreError::InvalidBotId {
-            id: id.to_string(),
-            reason: "Bot ID cannot end with '-' or '_'".to_string(),
-        });
+        return Err(format!("{noun} ID cannot end with '-' or '_'"));
     }
 
     if !id
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
     {
-        return Err(CoreError::InvalidBotId {
-            id: id.to_string(),
-            reason: "Bot ID may only contain lowercase letters, digits, '-', and '_'".to_string(),
-        });
+        return Err(format!(
+            "{noun} ID may only contain lowercase letters, digits, '-', and '_'"
+        ));
     }
 
     if WINDOWS_RESERVED_NAMES.contains(&id) {
-        return Err(CoreError::InvalidBotId {
-            id: id.to_string(),
-            reason: "Bot ID uses a reserved OS filename".to_string(),
-        });
+        return Err(format!("{noun} ID uses a reserved OS filename"));
     }
 
     Ok(())
@@ -125,6 +126,12 @@ pub fn validate_bot_id(id: &str) -> Result<(), CoreError> {
 pub fn safe_bot_dir(bots_dir: &Path, bot_id: &str) -> Result<PathBuf, CoreError> {
     validate_bot_id(bot_id)?;
     Ok(bots_dir.join(bot_id))
+}
+
+/// Resolves `rooms_dir/<room_id>` safely after validating the room ID.
+pub fn safe_room_dir(rooms_dir: &Path, room_id: &str) -> Result<PathBuf, CoreError> {
+    validate_room_id(room_id)?;
+    Ok(rooms_dir.join(room_id))
 }
 
 /// Checks whether metadata represents a symlink or (on Windows) an NTFS junction / reparse point.
@@ -171,39 +178,62 @@ pub fn ensure_contained_bot_dir(
     bot_dir: &Path,
     bot_id: &str,
 ) -> Result<(), CoreError> {
-    reject_symlink_or_reparse(bot_dir)?;
+    if !is_plain_child_dir(bot_dir)? {
+        return Err(CoreError::BotNotFound(bot_id.to_string()));
+    }
+    ensure_strictly_inside(
+        bots_dir,
+        bot_dir,
+        &format!("Bot directory '{bot_id}' resolves outside the workspace bots directory"),
+    )
+}
 
-    let meta = match fs::symlink_metadata(bot_dir) {
+/// Confirms an existing room directory is not a symlink/reparse point and resolves strictly inside `rooms_dir`.
+pub fn ensure_contained_room_dir(
+    rooms_dir: &Path,
+    room_dir: &Path,
+    room_id: &str,
+) -> Result<(), CoreError> {
+    if !is_plain_child_dir(room_dir)? {
+        return Err(CoreError::RoomNotFound(room_id.to_string()));
+    }
+    ensure_strictly_inside(
+        rooms_dir,
+        room_dir,
+        &format!("Room directory '{room_id}' resolves outside the workspace rooms directory"),
+    )
+}
+
+/// Returns whether `dir` exists as a plain directory (rejecting symlinks and NTFS junctions).
+fn is_plain_child_dir(dir: &Path) -> Result<bool, CoreError> {
+    reject_symlink_or_reparse(dir)?;
+
+    let meta = match fs::symlink_metadata(dir) {
         Ok(m) => m,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(CoreError::BotNotFound(bot_id.to_string()));
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(source) => {
             return Err(CoreError::Io {
-                path: bot_dir.to_string_lossy().to_string(),
+                path: dir.to_string_lossy().to_string(),
                 source,
             });
         }
     };
 
-    if !meta.file_type().is_dir() {
-        return Err(CoreError::BotNotFound(bot_id.to_string()));
-    }
+    Ok(meta.file_type().is_dir())
+}
 
-    let canonical_root = fs::canonicalize(bots_dir).map_err(|source| CoreError::Io {
-        path: bots_dir.to_string_lossy().to_string(),
+fn ensure_strictly_inside(root: &Path, dir: &Path, message: &str) -> Result<(), CoreError> {
+    let canonical_root = fs::canonicalize(root).map_err(|source| CoreError::Io {
+        path: root.to_string_lossy().to_string(),
         source,
     })?;
-    let canonical_bot = fs::canonicalize(bot_dir).map_err(|source| CoreError::Io {
-        path: bot_dir.to_string_lossy().to_string(),
+    let canonical_dir = fs::canonicalize(dir).map_err(|source| CoreError::Io {
+        path: dir.to_string_lossy().to_string(),
         source,
     })?;
 
-    if canonical_bot.parent() != Some(canonical_root.as_path()) {
-        return Err(CoreError::Validation(format!(
-            "Bot directory '{}' resolves outside the workspace bots directory",
-            bot_id
-        )));
+    if canonical_dir.parent() != Some(canonical_root.as_path()) {
+        return Err(CoreError::Validation(message.to_string()));
     }
 
     Ok(())
@@ -312,14 +342,7 @@ pub fn validate_bot_config(cfg: &BotConfig) -> Result<(), CoreError> {
         validate_base_url(url)?;
     }
 
-    if let Some(root) = cfg.permissions.allowed_root.as_deref() {
-        let trimmed = root.trim();
-        if trimmed.len() > 1024 || trimmed.chars().any(|c| c.is_control()) {
-            return Err(CoreError::Validation(
-                "Allowed workspace folder path is invalid or too long".to_string(),
-            ));
-        }
-    }
+    validate_tool_permissions(&cfg.permissions)?;
 
     if cfg.schedule.routines.len() > MAX_ROUTINES {
         return Err(CoreError::Validation(format!(
@@ -348,6 +371,71 @@ pub fn validate_markdown_size(content: &str, file: &str) -> Result<(), CoreError
             MAX_MARKDOWN_BYTES / 1024
         )));
     }
+    Ok(())
+}
+
+/// Validates the scoped tool-permission fields shared by bot configs and room overrides.
+pub fn validate_tool_permissions(permissions: &ToolPermissions) -> Result<(), CoreError> {
+    if let Some(root) = permissions.allowed_root.as_deref() {
+        let trimmed = root.trim();
+        if trimmed.len() > 1024 || trimmed.chars().any(|c| c.is_control()) {
+            return Err(CoreError::Validation(
+                "Allowed workspace folder path is invalid or too long".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_room_name(name: &str) -> Result<(), CoreError> {
+    validate_single_line_field("Room name", name, 1, 120)
+}
+
+/// Validates semantic, safety, and size constraints on a `RoomConfig`.
+///
+/// An empty `member_bot_ids` list is accepted here because deleting a member bot may leave a
+/// room with no members; `create_room` / `update_room` additionally require at least one member.
+pub fn validate_room_config(cfg: &RoomConfig) -> Result<(), CoreError> {
+    validate_room_id(&cfg.id)?;
+
+    if cfg.schema_version == 0 || cfg.schema_version > CURRENT_SCHEMA_VERSION {
+        return Err(CoreError::Validation(format!(
+            "Unsupported room schema_version {} (supported: 1..={CURRENT_SCHEMA_VERSION})",
+            cfg.schema_version
+        )));
+    }
+
+    validate_room_name(&cfg.name)?;
+
+    if cfg.member_bot_ids.len() > MAX_ROOM_MEMBERS {
+        return Err(CoreError::Validation(format!(
+            "A room may contain at most {MAX_ROOM_MEMBERS} member bots"
+        )));
+    }
+
+    let mut seen_members = std::collections::HashSet::new();
+    for member in &cfg.member_bot_ids {
+        validate_bot_id(member)?;
+        if !seen_members.insert(member.as_str()) {
+            return Err(CoreError::Validation(format!(
+                "Duplicate room member bot '{member}'"
+            )));
+        }
+    }
+
+    if let Some(permissions) = cfg.permissions.as_ref() {
+        validate_tool_permissions(permissions)?;
+    }
+
+    if let Some(speaker) = cfg.last_speaker_bot_id.as_deref() {
+        if !cfg.member_bot_ids.iter().any(|member| member == speaker) {
+            return Err(CoreError::Validation(format!(
+                "last_speaker_bot_id '{speaker}' is not a member of room '{}'",
+                cfg.id
+            )));
+        }
+    }
+
     Ok(())
 }
 

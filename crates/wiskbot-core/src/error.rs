@@ -12,6 +12,18 @@ pub enum CoreError {
     #[error("Bot '{0}' already exists")]
     BotAlreadyExists(String),
 
+    #[error("Invalid room ID '{id}': {reason}")]
+    InvalidRoomId { id: String, reason: String },
+
+    #[error("Room '{0}' was not found")]
+    RoomNotFound(String),
+
+    #[error("Room '{0}' already exists")]
+    RoomAlreadyExists(String),
+
+    #[error("Room '{room_id}' references member bot '{bot_id}', which does not exist")]
+    RoomMemberNotFound { room_id: String, bot_id: String },
+
     #[error("Validation error: {0}")]
     Validation(String),
 
@@ -50,6 +62,18 @@ impl From<CoreError> for ErrorPayload {
             CoreError::BotAlreadyExists(id) => {
                 ("BOT_ALREADY_EXISTS".to_string(), Some(id.clone()))
             }
+            CoreError::InvalidRoomId { id, reason } => (
+                "INVALID_ROOM_ID".to_string(),
+                Some(format!("id={id}; {reason}")),
+            ),
+            CoreError::RoomNotFound(id) => ("ROOM_NOT_FOUND".to_string(), Some(id.clone())),
+            CoreError::RoomAlreadyExists(id) => {
+                ("ROOM_ALREADY_EXISTS".to_string(), Some(id.clone()))
+            }
+            CoreError::RoomMemberNotFound { room_id, bot_id } => (
+                "ROOM_MEMBER_NOT_FOUND".to_string(),
+                Some(format!("room={room_id}; bot={bot_id}")),
+            ),
             CoreError::Validation(msg) => ("VALIDATION_ERROR".to_string(), Some(msg.clone())),
             CoreError::InvalidJson { file, message } => (
                 "INVALID_JSON".to_string(),

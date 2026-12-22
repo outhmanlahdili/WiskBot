@@ -25,11 +25,13 @@ pub struct ApprovalsQuery {
 
 fn core_error_response(err: CoreError) -> Response {
     let status = match &err {
-        CoreError::BotNotFound(_) => StatusCode::NOT_FOUND,
+        CoreError::BotNotFound(_) | CoreError::RoomNotFound(_) => StatusCode::NOT_FOUND,
         CoreError::InvalidBotId { .. }
+        | CoreError::InvalidRoomId { .. }
+        | CoreError::RoomMemberNotFound { .. }
         | CoreError::Validation(_)
         | CoreError::InvalidJson { .. } => StatusCode::BAD_REQUEST,
-        CoreError::BotAlreadyExists(_) => StatusCode::CONFLICT,
+        CoreError::BotAlreadyExists(_) | CoreError::RoomAlreadyExists(_) => StatusCode::CONFLICT,
         CoreError::Cancelled => StatusCode::REQUEST_TIMEOUT,
         CoreError::Provider { .. } => StatusCode::BAD_GATEWAY,
         CoreError::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,

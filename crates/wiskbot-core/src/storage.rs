@@ -62,6 +62,7 @@ impl BotStore {
     pub fn init_and_seed(&self) -> Result<SeedReport, CoreError> {
         ensure_dir(&self.data_dir)?;
         ensure_dir(&self.bots_dir)?;
+        crate::rooms::RoomStore::new(self.data_dir.clone()).init()?;
 
         let state = self.read_workspace_state()?;
         if state.starter_bots_seeded {
@@ -526,9 +527,15 @@ impl BotStore {
     }
 
     /// Deletes a bot folder cleanly after strict ID, symlink/junction, and canonical parent checks.
+    ///
+    /// Room membership is repaired first: every room that still lists this bot drops the
+    /// reference (keeping its folder and transcript), so a deleted bot never leaves a dangling
+    /// room member. If that repair fails, the bot is left untouched and the error is reported.
     pub fn delete_bot(&self, bot_id: &str) -> Result<(), CoreError> {
         let bot_dir = safe_bot_dir(&self.bots_dir, bot_id)?;
         ensure_contained_bot_dir(&self.bots_dir, &bot_dir, bot_id)?;
+
+        crate::rooms::RoomStore::new(self.data_dir.clone()).detach_bot_from_rooms(bot_id)?;
 
         fs::remove_dir_all(&bot_dir).map_err(|source| CoreError::Io {
             path: bot_dir.to_string_lossy().to_string(),
@@ -536,6 +543,11 @@ impl BotStore {
         })?;
         let _ = self.remove_queued_approvals_for_bot(bot_id);
         Ok(())
+    }
+
+    /// Room store rooted at the same workspace data directory.
+    pub fn rooms(&self) -> crate::rooms::RoomStore {
+        crate::rooms::RoomStore::new(self.data_dir.clone())
     }
 
     fn load_bot_summary(&self, bot_id: &str, bot_dir: &Path) -> BotSummary {
