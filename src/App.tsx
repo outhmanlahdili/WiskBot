@@ -93,7 +93,7 @@ type PendingNavigation =
 export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = window.localStorage.getItem("wiskbot-theme");
-    return saved === "light" ? "light" : "dark";
+    return saved === "dark" ? "dark" : "light";
   });
   const [chatDensity, setChatDensity] = useState<ChatDensity>(() => {
     const saved = window.localStorage.getItem("wiskbot-density");

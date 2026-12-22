@@ -8,8 +8,7 @@ import "./styles/app.css";
 import { App } from "./App";
 
 // Apply saved theme synchronously before mount to prevent light/dark flash under strict CSP.
-// Dark is the default; only an explicit saved "light" opts out of it.
-const initialTheme = window.localStorage.getItem("wiskbot-theme") === "light" ? "light" : "dark";
+const initialTheme = window.localStorage.getItem("wiskbot-theme") === "dark" ? "dark" : "light";
 document.documentElement.setAttribute("data-theme", initialTheme);
 
 const rootEl = document.getElementById("root");

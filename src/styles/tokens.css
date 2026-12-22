@@ -10,7 +10,6 @@
   --brand-forest-deep: #042900;
   --brand-emerald: #4d9f46;
   --brand-emerald-soft: rgba(77, 159, 70, 0.12);
-  --brand-badge-deep: #042900;
 
   /* Light Neutral Ramp — Borderless Tonal Separation */
   --bg-rail: #f0f0f2;
@@ -61,45 +60,42 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Brand in dark: #2f8f5b fills user bubbles + primary buttons,
-     #34c77b carries active/online dot duty, #174212 seats mascot badges. */
-  --brand-forest: #2f8f5b;
-  --brand-forest-hover: #379e66;
+  --brand-forest: #4d9f46;
+  --brand-forest-hover: #5cb254;
   --brand-forest-deep: #063d00;
-  --brand-emerald: #34c77b;
-  --brand-emerald-soft: rgba(52, 199, 123, 0.14);
-  --brand-badge-deep: #174212;
+  --brand-emerald: #4cc38a;
+  --brand-emerald-soft: rgba(76, 195, 138, 0.14);
 
-  /* Dark Neutral Ramp — Graphite planes, rail one step below the sidebar */
-  --bg-rail: #0b0c0e;
-  --bg-sidebar: #121416;
-  --bg-canvas: #0d0e10;
-  --bg-inspector: #121416;
-  --bg-surface: #1e2024;
-  --bg-bubble: #1e2024;
-  --bg-surface-hover: #26292e;
-  --bg-surface-active: #2c3036;
-  --bg-input: #17191c;
-  --bg-code: #15171a;
+  /* Dark Neutral Ramp — Borderless Tonal Graphite */
+  --bg-rail: #0d0d0e;
+  --bg-sidebar: #111112;
+  --bg-canvas: #161618;
+  --bg-inspector: #111112;
+  --bg-surface: #19191b;
+  --bg-bubble: #1e1e20;
+  --bg-surface-hover: #232325;
+  --bg-surface-active: #27272a;
+  --bg-input: #171719;
+  --bg-code: #101012;
 
-  --text-primary: #f3f4f6;
-  --text-secondary: #8e95a0;
-  --text-muted: #6e7681;
-  --text-on-brand: #ffffff;
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a6;
+  --text-muted: #85858b;
+  --text-on-brand: #0f0f10;
 
-  --border-subtle: #22262a;
-  --border-strong: #2c3136;
-  --border-focus: #34c77b;
+  --border-subtle: rgba(237, 237, 237, 0.08);
+  --border-strong: rgba(237, 237, 237, 0.15);
+  --border-focus: #4cc38a;
 
   --danger-text: #f87171;
   --danger-bg: rgba(229, 72, 77, 0.14);
-  --danger-border: rgba(229, 72, 77, 0.32);
+  --danger-border: rgba(229, 72, 77, 0.3);
   --warning-text: #fbbf24;
   --warning-bg: rgba(217, 119, 6, 0.14);
-  --warning-border: rgba(245, 158, 11, 0.3);
-  --success-text: #34c77b;
-  --success-bg: rgba(52, 199, 123, 0.12);
-  --success-border: rgba(52, 199, 123, 0.3);
+  --warning-border: rgba(245, 158, 11, 0.28);
+  --success-text: #4cc38a;
+  --success-bg: rgba(76, 195, 138, 0.12);
+  --success-border: rgba(76, 195, 138, 0.28);
 
   --toast-success-bg: #161d19;
   --toast-error-bg: #201516;
