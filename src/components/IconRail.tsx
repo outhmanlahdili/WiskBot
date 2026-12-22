@@ -73,9 +73,9 @@ export function IconRail({
                 aria-label="Bots and chats"
               >
                 {pendingCount > 0 ? (
-                  <Inbox size={18} strokeWidth={1.5} aria-hidden="true" />
+                  <Inbox size={22} strokeWidth={2} aria-hidden="true" />
                 ) : (
-                  <PanelLeft size={18} strokeWidth={1.5} aria-hidden="true" />
+                  <PanelLeft size={22} strokeWidth={2} aria-hidden="true" />
                 )}
                 {pendingCount > 0 && (
                   <span className="rail-btn__badge" aria-label={`${pendingCount} awaiting approval`}>
@@ -97,7 +97,7 @@ export function IconRail({
                 onClick={() => onOpenSettings("providers")}
                 aria-label="Providers and API keys"
               >
-                <Plug size={18} strokeWidth={1.5} aria-hidden="true" />
+                <Plug size={22} strokeWidth={2} aria-hidden="true" />
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">Providers &amp; API Keys</TooltipContent>
@@ -113,7 +113,7 @@ export function IconRail({
                 onClick={() => onOpenSettings("daemon")}
                 aria-label="24/7 Daemon settings"
               >
-                <Server size={18} strokeWidth={1.5} aria-hidden="true" />
+                <Server size={22} strokeWidth={2} aria-hidden="true" />
                 {daemonOnline && (
                   <span
                     className="rail-btn__dot rail-btn__dot--online"
@@ -137,7 +137,7 @@ export function IconRail({
                 onClick={() => onOpenSettings("workspace")}
                 aria-label="Workspace and safety"
               >
-                <ShieldCheck size={18} strokeWidth={1.5} aria-hidden="true" />
+                <ShieldCheck size={22} strokeWidth={2} aria-hidden="true" />
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">Workspace &amp; Safety</TooltipContent>
@@ -155,9 +155,9 @@ export function IconRail({
               aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
             >
               {theme === "light" ? (
-                <Moon size={18} strokeWidth={1.5} aria-hidden="true" />
+                <Moon size={22} strokeWidth={2} aria-hidden="true" />
               ) : (
-                <Sun size={18} strokeWidth={1.5} aria-hidden="true" />
+                <Sun size={22} strokeWidth={2} aria-hidden="true" />
               )}
             </button>
           </TooltipTrigger>
@@ -179,7 +179,7 @@ export function IconRail({
               onClick={() => onOpenSettings("general")}
               aria-label="Open Settings"
             >
-              <Settings size={18} strokeWidth={1.5} aria-hidden="true" />
+              <Settings size={22} strokeWidth={2} aria-hidden="true" />
             </button>
           </TooltipTrigger>
           <TooltipContent side="right">Settings (Ctrl+,)</TooltipContent>

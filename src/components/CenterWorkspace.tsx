@@ -4,9 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Brain,
-  Check,
   ChevronDown,
-  Copy,
   FileText,
   MoreHorizontal,
   PanelRight,
@@ -273,7 +271,6 @@ export function CenterWorkspace({
   const [draftByBot, setDraftByBot] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [editingCustomModel, setEditingCustomModel] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
@@ -286,7 +283,6 @@ export function CenterWorkspace({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const stickToBottomRef = useRef(true);
   const cancelCustomModelRef = useRef(false);
-  const copyTimerRef = useRef<number | null>(null);
   const doneTimerRef = useRef<number | null>(null);
   const prevStreamingRef = useRef(false);
 
@@ -301,7 +297,6 @@ export function CenterWorkspace({
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (doneTimerRef.current !== null) window.clearTimeout(doneTimerRef.current);
     };
   }, []);
@@ -386,17 +381,6 @@ export function CenterWorkspace({
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void submitMessage(draft, true);
-    }
-  }
-
-  async function handleCopyMessage(msg: ChatMessage) {
-    try {
-      await navigator.clipboard.writeText(msg.content);
-      setCopiedId(msg.id);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      // Clipboard may be unavailable.
     }
   }
 
@@ -1044,70 +1028,6 @@ export function CenterWorkspace({
                       )}
 
                       <div className="chat-msg__stack">
-                        {msg.role === "assistant" && (
-                          <div className="chat-msg__meta">
-                            <span className="chat-msg__author">{displayName}</span>
-                            {msg.model && (
-                              <>
-                                <span className="chat-msg__sep" aria-hidden="true">·</span>
-                                <span className="chat-msg__model" title={msg.model}>
-                                  {compactModelLabel(msg.model)}
-                                </span>
-                              </>
-                            )}
-                            {formatMessageTime(msg.created_at) && (
-                              <>
-                                <span className="chat-msg__sep" aria-hidden="true">·</span>
-                                <span className="chat-msg__time">
-                                  {formatMessageTime(msg.created_at)}
-                                </span>
-                              </>
-                            )}
-                            <GlassMenu tempo="quick">
-                              <GlassMenuTrigger
-                                className="wisk-glass-trigger wisk-glass-trigger--xs chat-msg__copy"
-                                aria-label="Message actions"
-                                title={copiedId === msg.id ? "Copied" : "Message actions"}
-                              >
-                                {copiedId === msg.id ? (
-                                  <Check size={14} strokeWidth={1.5} aria-hidden="true" />
-                                ) : (
-                                  <MoreHorizontal size={14} strokeWidth={1.5} aria-hidden="true" />
-                                )}
-                              </GlassMenuTrigger>
-                              <GlassMenuContent
-                                side="bottom"
-                                align="start"
-                                sideOffset={6}
-                                className="wisk-glass-menu"
-                              >
-                                <GlassMenuItem
-                                  className="wisk-glass-menu__item"
-                                  onSelect={() => void handleCopyMessage(msg)}
-                                >
-                                  <Copy size={15} strokeWidth={1.5} aria-hidden="true" />
-                                  <span>Copy response</span>
-                                </GlassMenuItem>
-                                <GlassMenuSeparator className="wisk-glass-menu__sep" />
-                                <GlassMenuItem
-                                  className="wisk-glass-menu__item"
-                                  onSelect={() => onOpenInspectorTab("skill")}
-                                >
-                                  <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
-                                  <span>Edit SKILL.md</span>
-                                </GlassMenuItem>
-                                <GlassMenuItem
-                                  className="wisk-glass-menu__item"
-                                  onSelect={() => onOpenInspectorTab("memory")}
-                                >
-                                  <Brain size={15} strokeWidth={1.5} aria-hidden="true" />
-                                  <span>Edit MEMORY.md</span>
-                                </GlassMenuItem>
-                              </GlassMenuContent>
-                            </GlassMenu>
-                          </div>
-                        )}
-
                         {msg.role === "user" ? (
                           <div className="chat-bubble chat-bubble--user">
                             <p className="chat-msg__plain">{msg.content}</p>
@@ -1127,7 +1047,7 @@ export function CenterWorkspace({
                             )}
                             {msg.content && (
                               <>
-                                <div className="chat-prose">
+                                <div className="chat-bubble chat-bubble--assistant">
                                   <MarkdownMessage content={msg.content} />
                                 </div>
                                 <MessageActions
@@ -1157,19 +1077,6 @@ export function CenterWorkspace({
                     />
                   </div>
                   <div className="chat-msg__stack">
-                    <div className="chat-msg__meta">
-                      <span className="chat-msg__author">{displayName}</span>
-                      <span className="chat-msg__sep" aria-hidden="true">·</span>
-                      <span className="chat-msg__model" title={activeModel}>
-                        {compactModelLabel(activeModel)}
-                      </span>
-                      {pendingApproval && (
-                        <>
-                          <span className="chat-msg__sep" aria-hidden="true">·</span>
-                          <span className="chat-msg__approval-tag">Needs approval</span>
-                        </>
-                      )}
-                    </div>
                     <div className="chat-msg__assistant-content">
                       {streamingTools.length > 0 && (
                         <div className="tool-block-list">
@@ -1201,7 +1108,7 @@ export function CenterWorkspace({
                         </div>
                       )}
                       {visibleStreamText.length > 0 && (
-                        <div className="chat-prose streaming-body">
+                        <div className="chat-bubble chat-bubble--assistant streaming-body">
                           <MarkdownMessage
                             content={visibleStreamText}
                             streaming={!pendingApproval}

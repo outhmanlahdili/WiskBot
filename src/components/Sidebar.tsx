@@ -127,9 +127,9 @@ export function Sidebar({
       <div className="sidebar__top-bar">
         <div className="sidebar__search-box">
           <Search
-            size={15}
-            strokeWidth={1.5}
-            className="text-muted-foreground shrink-0"
+            size={17}
+            strokeWidth={2}
+            className="sidebar__search-icon shrink-0"
             aria-hidden="true"
           />
           <input
@@ -164,7 +164,7 @@ export function Sidebar({
             aria-label="Create or quick actions"
             title="Create or jump"
           >
-            <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+            <Plus size={18} strokeWidth={2} aria-hidden="true" />
           </GlassMenuTrigger>
           <GlassMenuContent
             side="bottom"
@@ -267,22 +267,22 @@ export function Sidebar({
                         <span className="bot-row__name">{bot.name}</span>
                         {errorMessage ? (
                           <AlertTriangle
-                            size={14}
-                            strokeWidth={1.5}
+                            size={16}
+                            strokeWidth={2}
                             className="bot-row__mode bot-row__mode--error"
                             aria-label={errorMessage}
                           />
                         ) : bot.execution_target === "remote" ? (
                           <Server
-                            size={14}
-                            strokeWidth={1.5}
+                            size={16}
+                            strokeWidth={2}
                             className="bot-row__mode bot-row__mode--remote"
                             aria-label="24/7 Daemon"
                           />
                         ) : (
                           <Laptop
-                            size={14}
-                            strokeWidth={1.5}
+                            size={16}
+                            strokeWidth={2}
                             className="bot-row__mode"
                             aria-label="Local"
                           />
@@ -342,7 +342,7 @@ export function Sidebar({
                     : `Start local 24/7 daemon (${daemonTooltip})`
                 }
               >
-                <Power size={13} strokeWidth={1.5} aria-hidden="true" />
+                <Power size={16} strokeWidth={2} aria-hidden="true" />
                 <span>
                   {daemonBusy
                     ? daemonOnline

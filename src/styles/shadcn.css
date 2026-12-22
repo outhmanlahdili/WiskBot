@@ -155,8 +155,8 @@
 }
 
 :root[data-theme="dark"] {
-  --primary: #ededed;
-  --primary-foreground: #0f0f10;
+  --primary: #f0f0f2;
+  --primary-foreground: #050506;
   --destructive: #e5484d;
   --destructive-foreground: #ffffff;
 }
@@ -190,8 +190,8 @@
 }
 
 :root[data-theme="dark"] {
-  --aui-primary: #ededed;
-  --aui-on-primary: #0f0f10;
+  --aui-primary: #f0f0f2;
+  --aui-on-primary: #050506;
   --aui-blue: var(--brand-emerald);
   --aui-info: var(--brand-emerald);
 }
@@ -614,12 +614,12 @@
   --chatcn-syntax-plain: var(--chatcn-fg);
   --chatcn-syntax-punctuation: var(--chatcn-fg-muted);
   --chatcn-syntax-attribute: var(--chatcn-syntax-constant);
-  --chatcn-gray-100: oklch(0.195 0 0);
-  --chatcn-gray-200: oklch(0.225 0 0);
-  --chatcn-gray-300: oklch(0.255 0 0);
-  --chatcn-gray-400: oklch(0.285 0 0);
-  --chatcn-gray-500: oklch(0.340 0 0);
-  --chatcn-gray-600: oklch(0.410 0 0);
+  --chatcn-gray-100: oklch(0.145 0 0);
+  --chatcn-gray-200: oklch(0.175 0 0);
+  --chatcn-gray-300: oklch(0.205 0 0);
+  --chatcn-gray-400: oklch(0.240 0 0);
+  --chatcn-gray-500: oklch(0.300 0 0);
+  --chatcn-gray-600: oklch(0.380 0 0);
   --chatcn-gray-700: oklch(0.500 0 0);
   --chatcn-gray-800: oklch(0.620 0 0);
   --chatcn-gray-900: oklch(0.720 0 0);
@@ -643,10 +643,10 @@
   --chatcn-scrollbar: var(--chatcn-alpha-500);
   --chatcn-scrollbar-hover: var(--chatcn-alpha-600);
   --chatcn-accent: var(--brand-emerald);
-  --chatcn-accent-fg: #0f0f10;
-  --chatcn-primary: #ededed;
-  --chatcn-primary-fg: #0f0f10;
-  --chatcn-primary-hover: #dcdcdc;
+  --chatcn-accent-fg: #050506;
+  --chatcn-primary: #f0f0f2;
+  --chatcn-primary-fg: #050506;
+  --chatcn-primary-hover: #dcdce0;
   --chatcn-shadow-border: 0 0 0 1px oklch(1 0 0 / 0.08);
   --chatcn-shadow-xs: 0 0 0 1px oklch(1 0 0 / 0.08), 0 1px 2px oklch(0 0 0 / 0.4);
   --chatcn-shadow-sm: 0 0 0 1px oklch(1 0 0 / 0.08), inset 0 1px 0 oklch(1 0 0 / 0.03), 0 2px 4px oklch(0 0 0 / 0.4);

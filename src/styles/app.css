@@ -118,9 +118,16 @@ h4,
 .workspace-shell {
   display: grid;
   grid-template-columns: 56px 256px minmax(0, 1fr) 360px;
+  grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   width: 100vw;
+  overflow: hidden;
   background: var(--bg-canvas);
+}
+
+.workspace-shell > * {
+  min-width: 0;
+  min-height: 0;
 }
 
 .workspace-shell--inspector-closed {
@@ -545,6 +552,7 @@ h4,
   height: 100%;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--bg-canvas);
 }
 
@@ -2292,7 +2300,7 @@ button.provider-endpoint-toggle:hover {
 button.daemon-pill__btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   height: 26px;
   padding: 0 10px;
   border: none;
@@ -2301,18 +2309,21 @@ button.daemon-pill__btn {
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
-  color: var(--text-secondary);
+  color: var(--text-primary);
+  opacity: 0.9;
   cursor: pointer;
   flex-shrink: 0;
   transition:
     background-color 140ms var(--ease-out),
     color 140ms var(--ease-out),
+    opacity 140ms var(--ease-out),
     transform 120ms var(--ease-out);
 }
 
 button.daemon-pill__btn:hover:not(:disabled) {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
+  opacity: 1;
 }
 
 :root[data-theme="dark"] button.daemon-pill__btn:hover:not(:disabled) {
@@ -3977,6 +3988,17 @@ button.inspector-pill:not([data-slot]):focus-visible {
   border-color: var(--border-focus);
 }
 
+.sidebar__search-icon {
+  color: var(--text-primary);
+  opacity: 0.78;
+  transition: opacity 140ms var(--ease-out);
+}
+
+.sidebar__search-box:hover .sidebar__search-icon,
+.sidebar__search-box:focus-within .sidebar__search-icon {
+  opacity: 1;
+}
+
 .sidebar__search-input {
   flex: 1;
   min-width: 0;
@@ -4876,20 +4898,22 @@ button.creator-btn--primary:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-primary);
+  opacity: 0.82;
   cursor: pointer;
-  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 120ms var(--ease-out);
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), opacity 140ms var(--ease-out), transform 120ms var(--ease-out);
 }
 
 .rail-btn:hover {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
+  opacity: 1;
 }
 
 .rail-btn:active {
@@ -4899,6 +4923,7 @@ button.creator-btn--primary:disabled {
 .rail-btn--active {
   background: var(--bg-surface-active);
   color: var(--text-primary);
+  opacity: 1;
 }
 
 .rail-btn__badge {
@@ -5170,14 +5195,14 @@ button.creator-btn--primary:disabled {
 
 .bot-row__mode {
   flex-shrink: 0;
-  color: var(--text-muted);
-  opacity: 0.45;
+  color: var(--text-primary);
+  opacity: 0.78;
   transition: opacity 140ms var(--ease-out), color 140ms var(--ease-out);
 }
 
 .bot-row:hover .bot-row__mode,
 .bot-row--active .bot-row__mode {
-  opacity: 0.85;
+  opacity: 1;
 }
 
 .bot-row__mode--remote {
@@ -5446,7 +5471,7 @@ button.creator-btn--primary:disabled {
 }
 
 .chat-msg__avatar {
-  padding-top: 2px;
+  padding-top: 5px;
   flex-shrink: 0;
 }
 
@@ -5536,14 +5561,14 @@ button.creator-btn--primary:disabled {
 }
 
 .chat-bubble {
-  padding: 10px 16px;
+  padding: 11px 16px;
   font-size: 14.5px;
-  line-height: 1.58;
+  line-height: 1.55;
   word-break: break-word;
 }
 
 .chat-bubble--user {
-  border-radius: 18px 18px 6px 18px;
+  border-radius: 20px;
   background: var(--bot-bubble-bg, var(--brand-forest));
   color: var(--bot-bubble-fg, var(--text-on-brand));
   padding: 10px 16px;
@@ -5551,6 +5576,28 @@ button.creator-btn--primary:disabled {
 
 .chat-bubble--user .chat-msg__plain {
   color: inherit;
+}
+
+.chat-bubble--assistant {
+  width: fit-content;
+  max-width: min(68ch, 100%);
+  border-radius: 18px;
+  background: var(--bg-bubble);
+  color: var(--text-primary);
+  border: none;
+  padding: 11px 16px;
+}
+
+:root[data-theme="dark"] .chat-bubble--assistant {
+  background: #212121;
+}
+
+.chat-bubble--assistant .md-content > :first-child {
+  margin-top: 0;
+}
+
+.chat-bubble--assistant .md-content > :last-child {
+  margin-bottom: 0;
 }
 
 .workspace-shell[data-density="compact"] .chat-thread {
