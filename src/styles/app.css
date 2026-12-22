@@ -5543,7 +5543,7 @@ button.creator-btn--primary:disabled {
 }
 
 .chat-bubble--user {
-  border-radius: 20px;
+  border-radius: 18px 18px 6px 18px;
   background: var(--bot-bubble-bg, var(--brand-forest));
   color: var(--bot-bubble-fg, var(--text-on-brand));
   padding: 10px 16px;
@@ -5551,30 +5551,6 @@ button.creator-btn--primary:disabled {
 
 .chat-bubble--user .chat-msg__plain {
   color: inherit;
-}
-
-.chat-bubble--assistant {
-  align-self: flex-start;
-  width: fit-content;
-  max-width: min(68ch, 100%);
-  border-radius: 20px;
-  background: var(--bg-bubble);
-  color: var(--text-primary);
-  padding: 11px 16px;
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-}
-
-.chat-bubble--assistant .chat-prose {
-  width: auto;
-  max-width: 100%;
-}
-
-.chat-bubble--assistant .md-content > :first-child {
-  margin-top: 0;
-}
-
-.chat-bubble--assistant .md-content > :last-child {
-  margin-bottom: 0;
 }
 
 .workspace-shell[data-density="compact"] .chat-thread {
