@@ -17,11 +17,12 @@ use wiskbot_core::{
     stream_chat, strip_verbatim_prefix, validate_bot_id, validate_model_id, validate_request_id,
     verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, AuditEntry, BotDetails,
     BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
-    CreateBotRequest, DaemonBotStatus, DaemonRoutineStatus, DaemonStatusResponse, ErrorPayload,
-    ExecutionTarget, PolicyVerdict, ProviderHealth, ProviderMessage, ProviderRequestConfig,
-    QueuedApproval, QueuedApprovalStatus, ResolveQueuedApprovalResponse, ScheduleValidationResult,
-    ToolCallRecord, ToolRiskLevel, TriggerRunResponse, UpdateBotConfigRequest, WorkspaceInfo,
-    KNOWN_PROVIDERS,
+    CreateBotRequest, CreateRoomRequest, DaemonBotStatus, DaemonRoutineStatus,
+    DaemonStatusResponse, ErrorPayload, ExecutionTarget, PolicyVerdict, ProviderHealth,
+    ProviderMessage, ProviderRequestConfig, QueuedApproval, QueuedApprovalStatus, RoomDetails,
+    RoomMessage, RoomMessageKind, RoomSummary, ResolveQueuedApprovalResponse,
+    ScheduleValidationResult, ToolCallRecord, ToolRiskLevel, TriggerRunResponse,
+    UpdateBotConfigRequest, UpdateRoomRequest, WorkspaceInfo, KNOWN_PROVIDERS,
 };
 
 use crate::daemon_client::{
@@ -379,6 +380,90 @@ pub async fn load_audit_log(
 ) -> Result<Vec<AuditEntry>, ErrorPayload> {
     with_store(Arc::clone(&state.store), move |store| {
         store.load_audit_log(&bot_id).map_err(ErrorPayload::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_rooms(state: State<'_, AppState>) -> Result<Vec<RoomSummary>, ErrorPayload> {
+    with_store(Arc::clone(&state.store), |store| {
+        store.rooms().list_rooms().map_err(ErrorPayload::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_room(
+    room_id: String,
+    state: State<'_, AppState>,
+) -> Result<RoomDetails, ErrorPayload> {
+    with_store(Arc::clone(&state.store), move |store| {
+        store.rooms().get_room(&room_id).map_err(ErrorPayload::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_room(
+    request: CreateRoomRequest,
+    state: State<'_, AppState>,
+) -> Result<RoomDetails, ErrorPayload> {
+    with_store(Arc::clone(&state.store), move |store| {
+        store.rooms().create_room(request).map_err(ErrorPayload::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_room(
+    room_id: String,
+    update: UpdateRoomRequest,
+    state: State<'_, AppState>,
+) -> Result<RoomDetails, ErrorPayload> {
+    with_store(Arc::clone(&state.store), move |store| {
+        store
+            .rooms()
+            .update_room(&room_id, update)
+            .map_err(ErrorPayload::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_room(room_id: String, state: State<'_, AppState>) -> Result<(), ErrorPayload> {
+    with_store(Arc::clone(&state.store), move |store| {
+        store.rooms().delete_room(&room_id).map_err(ErrorPayload::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn load_room_history(
+    room_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<RoomMessage>, ErrorPayload> {
+    with_store(Arc::clone(&state.store), move |store| {
+        store
+            .rooms()
+            .load_room_history(&room_id)
+            .map_err(ErrorPayload::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn append_room_message(
+    room_id: String,
+    kind: RoomMessageKind,
+    bot_id: Option<String>,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<RoomMessage, ErrorPayload> {
+    with_store(Arc::clone(&state.store), move |store| {
+        store
+            .rooms()
+            .append_room_message(&room_id, kind, bot_id.as_deref(), &content)
+            .map_err(ErrorPayload::from)
     })
     .await
 }

@@ -103,6 +103,73 @@ export interface WorkspaceInfo {
   bots_dir: string;
 }
 
+export type HandoffMode = "sequential" | "manual";
+
+export interface RoomConfig {
+  schema_version: number;
+  id: string;
+  name: string;
+  member_bot_ids: string[];
+  handoff_mode: HandoffMode;
+  last_speaker_bot_id: string | null;
+  turn_index: number;
+  permissions: ToolPermissions | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type RoomLoadStatus =
+  | { kind: "ok" }
+  | { kind: "invalid_config"; message: string };
+
+export interface RoomSummary {
+  id: string;
+  name: string;
+  member_bot_ids: string[];
+  handoff_mode: HandoffMode;
+  last_speaker_bot_id: string | null;
+  turn_index: number;
+  status: RoomLoadStatus;
+  updated_at: string;
+  folder_path: string;
+}
+
+export interface RoomDetails {
+  id: string;
+  folder_path: string;
+  status: RoomLoadStatus;
+  config: RoomConfig | null;
+  raw_config: string;
+  missing_member_bot_ids: string[];
+  next_speaker_bot_id: string | null;
+}
+
+export type RoomMessageKind = "user" | "bot" | "system";
+
+export interface RoomMessage {
+  id: string;
+  at: string;
+  kind: RoomMessageKind;
+  bot_id?: string | null;
+  content: string;
+}
+
+export interface CreateRoomRequest {
+  name: string;
+  id?: string | null;
+  member_bot_ids?: string[];
+  handoff_mode?: HandoffMode | null;
+  permissions?: ToolPermissions | null;
+}
+
+export interface UpdateRoomRequest {
+  name?: string | null;
+  member_bot_ids?: string[] | null;
+  handoff_mode?: HandoffMode | null;
+  permissions?: ToolPermissions | null;
+  clear_permissions?: boolean;
+}
+
 export interface ErrorPayload {
   code: string;
   message: string;
