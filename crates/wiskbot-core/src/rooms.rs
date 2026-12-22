@@ -432,6 +432,8 @@ impl RoomStore {
                 });
             };
 
+            reject_newer_schema(&cfg)?;
+
             if let Some(speaker) = speaker.as_deref() {
                 if !cfg.member_bot_ids.iter().any(|m| m == speaker) {
                     return Err(CoreError::RoomMemberNotFound {
@@ -442,9 +444,10 @@ impl RoomStore {
             }
 
             let message = RoomMessage::new(kind, speaker.clone(), content.to_string());
+            let history_path = room_dir.join(ROOM_HISTORY_FILE);
 
-            append_json_line(
-                &room_dir.join(ROOM_HISTORY_FILE),
+            let previous_len = append_json_line(
+                &history_path,
                 &serde_json::to_string(&message).map_err(|e| CoreError::InvalidJson {
                     file: ROOM_HISTORY_FILE.to_string(),
                     message: e.to_string(),
@@ -453,32 +456,26 @@ impl RoomStore {
             )?;
 
             match kind {
-                RoomMessageKind::Bot => {
-                    let member_count = cfg.member_bot_ids.len() as u32;
-                    let position = cfg
-                        .member_bot_ids
-                        .iter()
-                        .position(|member| Some(member.as_str()) == speaker.as_deref());
-                    cfg.last_speaker_bot_id = speaker;
-                    if let Some(position) = position {
-                        cfg.turn_index = (position as u32 + 1) % member_count;
-                    }
-                }
-                RoomMessageKind::User => {
-                    cfg.last_speaker_bot_id = None;
-                    cfg.turn_index = 0;
-                }
+                RoomMessageKind::Bot => cfg.last_speaker_bot_id = speaker,
+                RoomMessageKind::User => cfg.last_speaker_bot_id = None,
                 RoomMessageKind::System => {}
             }
             normalize_handoff_state(&mut cfg);
             cfg.updated_at = now_rfc3339();
 
-            let serialized =
-                serde_json::to_string_pretty(&cfg).map_err(|e| CoreError::InvalidJson {
+            let bookkeeping = serde_json::to_string_pretty(&cfg)
+                .map_err(|e| CoreError::InvalidJson {
                     file: ROOM_FILE.to_string(),
                     message: e.to_string(),
-                })?;
-            write_string_safely(&room_dir.join(ROOM_FILE), &format!("{serialized}\n"))?;
+                })
+                .and_then(|serialized| {
+                    write_string_safely(&room_dir.join(ROOM_FILE), &format!("{serialized}\n"))
+                });
+
+            if let Err(err) = bookkeeping {
+                roll_back_history(&history_path, previous_len);
+                return Err(err);
+            }
 
             Ok(message)
         })
@@ -487,7 +484,8 @@ impl RoomStore {
     /// Removes a deleted bot from every room it belongs to and repairs handoff bookkeeping.
     ///
     /// Rooms and their transcripts are preserved: only the member reference (and a stale
-    /// `last_speaker_bot_id`) is cleared, so deleting a bot never corrupts a room.
+    /// `last_speaker_bot_id`) is cleared, so deleting a bot never corrupts a room. Rooms written
+    /// by a newer schema version are left untouched rather than rewritten by this version.
     /// Returns the IDs of the rooms that were changed.
     pub fn detach_bot_from_rooms(&self, bot_id: &str) -> Result<Vec<String>, CoreError> {
         validate_bot_id(bot_id)?;
@@ -496,20 +494,24 @@ impl RoomStore {
             return Ok(Vec::new());
         }
 
-        let affected: Vec<String> = self
+        let candidates: Vec<String> = self
             .list_rooms()?
             .into_iter()
             .filter(|room| room.member_bot_ids.iter().any(|m| m == bot_id))
             .map(|room| room.id)
             .collect();
 
-        for room_id in &affected {
+        let mut changed = Vec::new();
+        for room_id in &candidates {
             let room_dir = safe_room_dir(&self.rooms_dir, room_id)?;
-            with_file_lock(&room_dir.join(ROOM_LOCK_FILE), || {
+            let rewritten = with_file_lock(&room_dir.join(ROOM_LOCK_FILE), || {
                 let existing = self.get_room(room_id)?;
                 let Some(mut cfg) = existing.config else {
-                    return Ok(());
+                    return Ok(false);
                 };
+                if cfg.schema_version > CURRENT_SCHEMA_VERSION {
+                    return Ok(false);
+                }
 
                 cfg.member_bot_ids.retain(|member| member != bot_id);
                 normalize_handoff_state(&mut cfg);
@@ -520,11 +522,16 @@ impl RoomStore {
                         file: ROOM_FILE.to_string(),
                         message: e.to_string(),
                     })?;
-                write_string_safely(&room_dir.join(ROOM_FILE), &format!("{serialized}\n"))
+                write_string_safely(&room_dir.join(ROOM_FILE), &format!("{serialized}\n"))?;
+                Ok(true)
             })?;
+
+            if rewritten {
+                changed.push(room_id.clone());
+            }
         }
 
-        Ok(affected)
+        Ok(changed)
     }
 
     fn bot_exists(&self, bot_id: &str) -> bool {
@@ -626,28 +633,44 @@ fn next_speaker_of(cfg: &RoomConfig) -> Option<String> {
     Some(cfg.member_bot_ids[index].clone())
 }
 
-/// Drops a stale `last_speaker_bot_id` and keeps `turn_index` inside the current member list.
-fn normalize_handoff_state(cfg: &mut RoomConfig) {
-    if let Some(speaker) = cfg.last_speaker_bot_id.as_deref() {
-        if !cfg.member_bot_ids.iter().any(|m| m == speaker) {
-            cfg.last_speaker_bot_id = None;
-        }
+/// Rejects room files written by a newer WiskBot before rewriting them in this version's shape.
+fn reject_newer_schema(cfg: &RoomConfig) -> Result<(), CoreError> {
+    if cfg.schema_version > CURRENT_SCHEMA_VERSION {
+        return Err(CoreError::Validation(format!(
+            "room.json uses newer schema_version {} and will not be downgraded",
+            cfg.schema_version
+        )));
     }
+    Ok(())
+}
 
-    if cfg.member_bot_ids.is_empty() {
-        cfg.turn_index = 0;
-    } else {
-        let len = cfg.member_bot_ids.len() as u32;
-        cfg.turn_index %= len;
+/// Derives the sequential-handoff cursor from the last speaker, so it stays correct when the
+/// member list is reordered or trimmed: `turn_index` always points at the member after the last
+/// speaker, and a round whose speaker left the room restarts at the first member.
+fn normalize_handoff_state(cfg: &mut RoomConfig) {
+    let speaker_position = cfg
+        .last_speaker_bot_id
+        .as_deref()
+        .and_then(|speaker| cfg.member_bot_ids.iter().position(|m| m == speaker));
+
+    match (speaker_position, cfg.member_bot_ids.len()) {
+        (Some(position), member_count) if member_count > 0 => {
+            cfg.turn_index = ((position + 1) % member_count) as u32;
+        }
+        _ => {
+            cfg.last_speaker_bot_id = None;
+            cfg.turn_index = 0;
+        }
     }
 }
 
 /// Appends one serialized transcript entry to `history.jsonl`; callers hold the room lock.
+/// Returns the file's length before the append so a failed bookkeeping write can be rolled back.
 fn append_json_line(
     history_path: &Path,
     serialized: &str,
     max_bytes: u64,
-) -> Result<(), CoreError> {
+) -> Result<u64, CoreError> {
     reject_symlink_or_reparse(history_path)?;
 
     let mut file = OpenOptions::new()
@@ -700,7 +723,17 @@ fn append_json_line(
     file.sync_all().map_err(|source| CoreError::Io {
         path: history_path.to_string_lossy().to_string(),
         source,
-    })
+    })?;
+
+    Ok(current_len)
+}
+
+/// Truncates `history.jsonl` back to `len` after room.json failed to save, so a retried append
+/// cannot duplicate a transcript entry that never reached the room's handoff state.
+fn roll_back_history(history_path: &Path, len: u64) {
+    if let Ok(file) = OpenOptions::new().write(true).open(history_path) {
+        let _ = file.set_len(len);
+    }
 }
 
 #[cfg(test)]
@@ -1014,6 +1047,131 @@ mod tests {
             Err(CoreError::Validation(_))
         ));
         assert!(store.load_room_history("solo-room").expect("history").is_empty());
+    }
+
+    #[test]
+    fn membership_edits_keep_the_handoff_cursor_on_the_next_member() {
+        let (_dir, store) = seeded_workspace();
+        store
+            .create_room(room_request("Cursor Room", &["wisk", "code", "research"]))
+            .expect("create room");
+        store
+            .append_room_message("cursor-room", RoomMessageKind::Bot, Some("wisk"), "Drafted")
+            .expect("append bot");
+        let before = store.get_room("cursor-room").expect("room");
+        assert_eq!(before.next_speaker_bot_id.as_deref(), Some("code"));
+
+        // Reordering members must not park the cursor back on the last speaker.
+        let reordered = store
+            .update_room(
+                "cursor-room",
+                UpdateRoomRequest {
+                    member_bot_ids: Some(vec![
+                        "code".to_string(),
+                        "wisk".to_string(),
+                        "research".to_string(),
+                    ]),
+                    ..UpdateRoomRequest::default()
+                },
+            )
+            .expect("reorder members");
+        assert_eq!(reordered.next_speaker_bot_id.as_deref(), Some("research"));
+        assert_eq!(reordered.config.as_ref().expect("cfg").turn_index, 2);
+
+        // Dropping a member keeps pointing after the speaker.
+        let trimmed = store
+            .update_room(
+                "cursor-room",
+                UpdateRoomRequest {
+                    member_bot_ids: Some(vec!["wisk".to_string(), "research".to_string()]),
+                    ..UpdateRoomRequest::default()
+                },
+            )
+            .expect("trim members");
+        assert_eq!(trimmed.next_speaker_bot_id.as_deref(), Some("research"));
+
+        // Removing the last speaker restarts the round at the first surviving member.
+        let restarted = store
+            .update_room(
+                "cursor-room",
+                UpdateRoomRequest {
+                    member_bot_ids: Some(vec!["code".to_string(), "research".to_string()]),
+                    ..UpdateRoomRequest::default()
+                },
+            )
+            .expect("drop speaker");
+        let cfg = restarted.config.expect("cfg");
+        assert!(cfg.last_speaker_bot_id.is_none());
+        assert_eq!(cfg.turn_index, 0);
+        assert_eq!(restarted.next_speaker_bot_id.as_deref(), Some("code"));
+    }
+
+    #[test]
+    fn newer_schema_rooms_are_never_rewritten_by_appends_or_member_detaches() {
+        let (dir, store) = seeded_workspace();
+        store
+            .create_room(room_request("Future Room", &["wisk", "code"]))
+            .expect("create room");
+
+        let room_path = dir.path().join("rooms").join("future-room").join(ROOM_FILE);
+        let future = r#"{
+  "schema_version": 2,
+  "id": "future-room",
+  "name": "Future Room",
+  "member_bot_ids": ["wisk", "code"],
+  "handoff_mode": "sequential",
+  "turn_index": 0,
+  "future_field": { "keep": "me" }
+}
+"#;
+        fs::write(&room_path, future).expect("write future room");
+
+        assert!(matches!(
+            store.append_room_message("future-room", RoomMessageKind::User, None, "Hi"),
+            Err(CoreError::Validation(_))
+        ));
+        assert!(store
+            .load_room_history("future-room")
+            .expect("history")
+            .is_empty());
+        assert_eq!(fs::read_to_string(&room_path).expect("room"), future);
+
+        // Detaching a deleted bot skips (rather than rewrites) the newer-schema room.
+        BotStore::new(dir.path().to_path_buf())
+            .delete_bot("wisk")
+            .expect("delete bot still succeeds");
+        assert_eq!(fs::read_to_string(&room_path).expect("room"), future);
+        assert!(store.rooms_dir().join("future-room").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_room_json_save_rolls_back_the_transcript_append() {
+        let (dir, store) = seeded_workspace();
+        store
+            .create_room(room_request("Locked Room", &["wisk", "code"]))
+            .expect("create room");
+        store
+            .append_room_message("locked-room", RoomMessageKind::User, None, "First")
+            .expect("append first");
+
+        let room_path = dir.path().join("rooms").join("locked-room").join(ROOM_FILE);
+        let room_before = fs::read_to_string(&room_path).expect("read room");
+        let mut perms = fs::metadata(&room_path).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&room_path, perms).expect("make read-only");
+
+        let append = store.append_room_message("locked-room", RoomMessageKind::User, None, "Second");
+        let mut perms = fs::metadata(&room_path).expect("meta").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&room_path, perms).expect("make writable");
+
+        assert!(append.is_err(), "expected the blocked room.json save to fail");
+        assert_eq!(fs::read_to_string(&room_path).expect("room"), room_before);
+        let history = store.load_room_history("locked-room").expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].content, "First");
     }
 
     #[test]
