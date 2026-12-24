@@ -31,7 +31,6 @@ import type {
 import { getBotAccent } from "../utils/botAccent";
 import { defaultModelFor, providerLabel, providerOptions } from "../utils/providers";
 import { ContextMeter } from "@/components/ui/chatcn/context-meter";
-import { MessageError, type MessageErrorKind } from "@/components/ui/chatcn/message-error";
 import {
   GlassLayer,
   GlassSwap,
@@ -59,6 +58,7 @@ import { ThinkingLoader } from "@/components/ui/thinking-loader-clean";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ApprovalCard } from "./ApprovalCard";
 import { BotAvatar } from "./BotAvatar";
+import { InlineErrorCard } from "./InlineErrorCard";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { ProviderLogo } from "./ProviderLogo";
 import { ToolCallBlock } from "./ToolCallBlock";
@@ -109,16 +109,6 @@ function starterPromptsForBot(bot: BotDetails): string[] {
         "Suggest what preferences to record in MEMORY.md.",
       ];
   }
-}
-
-function classifyStreamError(message: string): MessageErrorKind {
-  const m = message.toLowerCase();
-  if (/429|rate.?limit|too many requests|quota/.test(m)) return "rate-limit";
-  if (/context|token.?limit|too long|maximum context/.test(m)) return "context";
-  if (/content.?filter|safety|blocked|policy|refus/.test(m)) return "filtered";
-  if (/network|connect|econnrefused|offline|timed?\s*out|unreachable|dns|fetch/.test(m))
-    return "network";
-  return "generic";
 }
 
 function formatMessageTime(iso: string): string {
@@ -1123,102 +1113,24 @@ export function CenterWorkspace({
               )}
 
               {streamError && !isStreaming && (
-                <div className="inline-error-card">
-                  <div className="inline-error-card__head">
-                    <MessageError
-                      kind={classifyStreamError(streamError.message)}
-                      title={`${displayName} couldn't finish`}
-                      description={streamError.message}
-                      onRetry={
-                        streamError.lastPrompt
-                          ? () => void submitMessage(streamError.lastPrompt, false)
-                          : undefined
-                      }
-                      onSwitchModel={() => setModelPopoverOpen(true)}
-                      className="max-w-none flex-1 border-0 bg-transparent p-0"
-                    />
-                    <ActionButton
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="shrink-0"
-                      icon={<X size={14} strokeWidth={1.5} />}
-                      onClick={onDismissStreamError}
-                      aria-label="Dismiss error"
-                    />
-                  </div>
-
-                  <div className="inline-error-card__footer">
-                    <div className="min-w-[168px] flex-1">
-                      <GlassSelect
-                        label="Provider"
-                        placeholder="Switch provider"
-                        className="w-full"
-                        tempo="quick"
-                        disabled={busy}
-                        value={activeProvider}
-                        onValueChange={(nextProvider) => {
-                          if (nextProvider) {
-                            void onSwitchModel(
-                              nextProvider,
-                              defaultModelFor(providers, nextProvider),
-                            );
-                          }
-                        }}
-                        options={[
-                          ...allProviders.map((opt) => ({
-                            value: opt.value,
-                            label: (
-                              <span className="provider-option-row">
-                                <ProviderLogo provider={opt.value} size={14} />
-                                <span className="truncate">{opt.label}</span>
-                              </span>
-                            ),
-                          })),
-                          ...(!allProviders.some((p) => p.value === activeProvider)
-                            ? [
-                                {
-                                  value: activeProvider,
-                                  label: (
-                                    <span className="provider-option-row">
-                                      <ProviderLogo provider={activeProvider} size={14} />
-                                      <span className="truncate">{activeProvider}</span>
-                                    </span>
-                                  ),
-                                },
-                              ]
-                            : []),
-                        ]}
-                      />
-                    </div>
-                    <div className="min-w-[200px] flex-1">
-                      <GlassSelect
-                        label="Model"
-                        placeholder="Switch model"
-                        className="w-full"
-                        tempo="quick"
-                        disabled={busy}
-                        value={activeModel}
-                        onValueChange={(v) => {
-                          if (v) void onSwitchModel(activeProvider, v);
-                        }}
-                        options={modelChoices.map((m) => ({
-                          value: m,
-                          label: <span className="truncate">{m}</span>,
-                        }))}
-                      />
-                    </div>
-                    <ActionButton
-                      type="button"
-                      variant="secondary"
-                      size="lg"
-                      icon={<SlidersHorizontal size={14} strokeWidth={1.5} />}
-                      onClick={onOpenProviderSettings}
-                    >
-                      Providers &amp; keys
-                    </ActionButton>
-                  </div>
-                </div>
+                <InlineErrorCard
+                  botName={displayName}
+                  message={streamError.message}
+                  busy={busy}
+                  canRetry={Boolean(streamError.lastPrompt)}
+                  providers={providers}
+                  activeProvider={activeProvider}
+                  activeModel={activeModel}
+                  modelChoices={modelChoices}
+                  onRetry={() => {
+                    if (streamError.lastPrompt) {
+                      void submitMessage(streamError.lastPrompt, false);
+                    }
+                  }}
+                  onDismiss={onDismissStreamError}
+                  onSwitchModel={(provider, modelId) => void onSwitchModel(provider, modelId)}
+                  onOpenProviderSettings={onOpenProviderSettings}
+                />
               )}
             </div>
           )}

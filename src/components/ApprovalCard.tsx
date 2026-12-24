@@ -1,6 +1,8 @@
+import { useEffect, useRef, useState } from "react";
 import {
   Brain,
   Check,
+  Copy,
   FileEdit,
   FileText,
   FolderOpen,
@@ -9,7 +11,6 @@ import {
   X,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button-clean";
-import { CopyButton } from "@/components/ui/chatcn/copy-button";
 import type { ApprovalDecision, ToolApprovalRequest } from "../types/bot";
 
 interface ApprovalCardProps {
@@ -99,15 +100,38 @@ export function ApprovalCard({
   sourceLabel,
   onDecide,
 }: ApprovalCardProps) {
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const { label, icon: Icon } = toolMeta(request.tool);
   const { subtitle, body } = parseApprovalPreview(request.tool, request.arguments_preview);
   const isHigh = request.risk_level === "high";
   const isMedium = request.risk_level === "medium";
+  const isCommand = request.tool === "run_command";
   const riskLabel = isHigh ? "High impact" : isMedium ? "Medium impact" : "Read only";
   const riskTone = isHigh ? "high" : isMedium ? "medium" : "low";
   const contextText = [sourceLabel, subtitle].filter(Boolean).join(" · ");
   const sessionLabel =
     request.tool === "list_dir" ? "Allow listing (session)" : "Allow reads (session)";
+  const copyValue = body || request.arguments_preview;
+
+  function handleCopy() {
+    if (!copyValue) return;
+    navigator.clipboard
+      ?.writeText(copyValue)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => {});
+  }
 
   return (
     <section
@@ -118,18 +142,26 @@ export function ApprovalCard({
     >
       <div className="approval-card__head">
         <span className="approval-card__identity">
-          <Icon size={16} strokeWidth={1.5} className="approval-card__icon" aria-hidden="true" />
+          <Icon size={15} strokeWidth={1.5} className="approval-card__icon" aria-hidden="true" />
           <span className="approval-card__title">{label}</span>
           <span className={`approval-card__risk approval-card__risk--${riskTone}`}>
             <span className="approval-card__risk-dot" aria-hidden="true" />
             <span>{riskLabel}</span>
           </span>
         </span>
-        <CopyButton
-          size="icon-xs"
-          value={body || request.arguments_preview}
-          label="Copy action preview"
-        />
+        <button
+          type="button"
+          className="approval-card__copy-btn"
+          onClick={handleCopy}
+          aria-label={copied ? "Copied" : "Copy action preview"}
+          title={copied ? "Copied" : "Copy"}
+        >
+          {copied ? (
+            <Check size={14} strokeWidth={1.5} aria-hidden="true" />
+          ) : (
+            <Copy size={14} strokeWidth={1.5} aria-hidden="true" />
+          )}
+        </button>
       </div>
 
       {contextText && <p className="approval-card__context">{contextText}</p>}
@@ -137,7 +169,10 @@ export function ApprovalCard({
       {body && (
         <div className="approval-card__preview-wrap">
           <pre className="approval-card__preview">
-            <code>{body}</code>
+            <code>
+              {isCommand && <span className="approval-card__prompt">$ </span>}
+              {body}
+            </code>
           </pre>
         </div>
       )}

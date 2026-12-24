@@ -545,8 +545,6 @@
   input[data-slot],
   textarea[data-slot],
   select[data-slot],
-  [data-slot="tool-call"] button,
-  [data-slot="message-error"] button,
   [data-slot="dialog-content"] button[data-slot] {
     font: inherit;
     color: inherit;
@@ -554,9 +552,7 @@
     border: 0 solid var(--border);
   }
 
-  button[data-slot],
-  [data-slot="tool-call"] button,
-  [data-slot="message-error"] button {
+  button[data-slot] {
     cursor: pointer;
   }
 

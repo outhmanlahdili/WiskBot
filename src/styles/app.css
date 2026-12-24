@@ -6109,12 +6109,234 @@ textarea.composer-pill__input:focus-visible {
   line-height: 1.45;
 }
 
-/* Unified Approval Card & Inline Error Recovery Card (Unslop pass) */
+/* Native WiskBot Tool Events, Approval Card & Inline Error Card (Apple HIG + DuskBot/AppuBot/OpenBot) */
+.tool-event {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: fit-content;
+  max-width: min(100%, 68ch);
+}
+
+.tool-event[data-open="true"] {
+  width: 100%;
+}
+
+.tool-event__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 4px 10px 4px 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.tool-event__trigger:disabled {
+  cursor: default;
+}
+
+.tool-event__trigger:not(:disabled):hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.tool-event__trigger:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.tool-event__icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: color 140ms var(--ease-out);
+}
+
+.tool-event[data-tone="error"] .tool-event__icon {
+  color: var(--danger-text);
+}
+
+.tool-event[data-tone="warn"] .tool-event__icon {
+  color: var(--warning-text);
+}
+
+.tool-event__trigger:not(:disabled):hover .tool-event__icon {
+  color: var(--text-primary);
+}
+
+.tool-event[data-tone="error"] .tool-event__trigger:not(:disabled):hover .tool-event__icon {
+  color: var(--danger-text);
+}
+
+.tool-event__verb {
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.tool-event__target {
+  min-width: 0;
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.tool-event__cmd-chip {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-bubble);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.tool-event__status {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.tool-event__status--error {
+  color: var(--danger-text);
+}
+
+.tool-event__status--warn {
+  color: var(--warning-text);
+}
+
+.tool-event__chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 160ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.tool-event[data-open="true"] .tool-event__chevron {
+  transform: rotate(90deg);
+}
+
+.tool-event__trigger:not(:disabled):hover .tool-event__chevron {
+  color: var(--text-secondary);
+}
+
+.tool-event__body {
+  width: 100%;
+  margin: 4px 0 6px 7px;
+  padding: 4px 0 4px 14px;
+  border-left: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tool-event__memory-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool-event__error {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--danger-text);
+}
+
+.tool-event__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool-event__action-btn,
+.tool-event__copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.tool-event__action-btn:hover,
+.tool-event__copy-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.tool-event__action-btn:focus-visible,
+.tool-event__copy-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.tool-event__body-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tool-event__body-target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.tool-event__pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool-event__pre--error {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
 .approval-card {
   width: 100%;
   max-width: 68ch;
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--bg-surface);
   color: var(--text-primary);
   overflow: hidden;
@@ -6130,7 +6352,7 @@ textarea.composer-pill__input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 16px 8px;
+  padding: 14px 14px 8px 16px;
 }
 
 .approval-card__identity {
@@ -6147,6 +6369,7 @@ textarea.composer-pill__input:focus-visible {
 }
 
 .approval-card__title {
+  font-family: var(--font-display);
   font-size: 14px;
   font-weight: 500;
   color: var(--text-primary);
@@ -6186,9 +6409,37 @@ textarea.composer-pill__input:focus-visible {
   background: var(--danger-text);
 }
 
+.approval-card__copy-btn,
+.inline-error-card__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.approval-card__copy-btn:hover,
+.inline-error-card__close:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.approval-card__copy-btn:focus-visible,
+.inline-error-card__close:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
 .approval-card__context {
   margin: 0;
-  padding: 0 16px 10px 40px;
+  padding: 0 16px 10px 39px;
   font-size: 12.5px;
   color: var(--text-secondary);
   line-height: 1.4;
@@ -6204,7 +6455,7 @@ textarea.composer-pill__input:focus-visible {
   max-height: 224px;
   overflow: auto;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-code);
   color: var(--text-primary);
@@ -6213,6 +6464,11 @@ textarea.composer-pill__input:focus-visible {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.approval-card__prompt {
+  color: var(--text-muted);
+  user-select: none;
 }
 
 .approval-card__footer {
@@ -6231,7 +6487,7 @@ textarea.composer-pill__input:focus-visible {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--bg-surface);
   overflow: hidden;
 }
@@ -6239,28 +6495,140 @@ textarea.composer-pill__input:focus-visible {
 .inline-error-card__head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 14px 12px 14px 16px;
+  gap: 10px;
+  padding: 14px 12px 12px 16px;
+}
+
+.inline-error-card__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  border-radius: 999px;
+}
+
+.inline-error-card__glyph--danger {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.inline-error-card__glyph--warning {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.inline-error-card__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.inline-error-card__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.inline-error-card__desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.inline-error-card__picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin: 0 16px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-bubble);
+  border: 1px solid var(--border-subtle);
 }
 
 .inline-error-card__footer {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 12px 16px 14px;
+  padding: 10px 16px 14px;
   border-top: 1px solid var(--border-subtle);
 }
 
-.wisk-tool-pill {
-  transition:
-    background-color 150ms var(--ease-out),
-    border-color 150ms var(--ease-out);
+.inline-error-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-error-card__details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.inline-error-card__details-toggle:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.inline-error-card__details-toggle:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.inline-error-card__chev--open {
+  transform: rotate(90deg);
+}
+
+.inline-error-card__details {
+  margin: 0 16px 14px;
+  max-height: 160px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .tool-event__trigger,
+  .tool-event__icon,
+  .tool-event__chevron,
+  .tool-event__action-btn,
+  .tool-event__copy-btn,
   .approval-card,
-  .wisk-tool-pill {
+  .approval-card__copy-btn,
+  .inline-error-card__close,
+  .inline-error-card__details-toggle {
     transition: none;
   }
 }
