@@ -5942,3 +5942,45 @@ textarea.composer-pill__input:focus-visible {
   margin: 4px 10px !important;
 }
 
+/* Fallback hover micro-animations for Hugeicons not in Animate UI's registry */
+@keyframes wisk-icon-nudge {
+  0%, 100% { transform: translateY(0) scale(1); }
+  40% { transform: translateY(-1.5px) scale(1.06); }
+  70% { transform: translateY(0.5px) scale(1); }
+}
+
+@keyframes wisk-icon-tilt {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  30% { transform: rotate(-10deg) scale(1.05); }
+  65% { transform: rotate(8deg) scale(1.05); }
+}
+
+@keyframes wisk-icon-pulse {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.12); }
+}
+
+.wisk-icon-motion {
+  transform-box: view-box;
+  transform-origin: center;
+}
+
+.wisk-icon-motion[data-icon-hover="nudge"] {
+  animation: wisk-icon-nudge 380ms var(--ease-out);
+}
+
+.wisk-icon-motion[data-icon-hover="tilt"] {
+  animation: wisk-icon-tilt 420ms var(--ease-out);
+}
+
+.wisk-icon-motion[data-icon-hover="pulse"] {
+  animation: wisk-icon-pulse 360ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wisk-icon-motion {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
