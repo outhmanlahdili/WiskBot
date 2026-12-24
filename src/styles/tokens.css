@@ -40,6 +40,15 @@
   --border-strong: rgba(20, 23, 20, 0.15);
   --border-focus: #398133;
 
+  /* Syntax Highlighting — Light (on --bg-code: #eef0ec) */
+  --syntax-comment: #5c645c;
+  --syntax-keyword: #063d00;
+  --syntax-string: #854d0e;
+  --syntax-number: #1d4e89;
+  --syntax-tag: #1f5f1a;
+  --syntax-attr: #7c3a1f;
+  --syntax-fn: #1d4e89;
+
   --danger-text: #b42318;
   --danger-bg: #fef3f2;
   --danger-border: rgba(180, 35, 24, 0.24);
@@ -141,6 +150,15 @@
   --border-subtle: rgba(236, 240, 236, 0.08);
   --border-strong: rgba(236, 240, 236, 0.15);
   --border-focus: #5cc26c;
+
+  /* Syntax Highlighting — Dark (on --bg-code: #080a08) */
+  --syntax-comment: #768076;
+  --syntax-keyword: #6ad079;
+  --syntax-string: #e8b86d;
+  --syntax-number: #7cc4fa;
+  --syntax-tag: #74d482;
+  --syntax-attr: #d99b78;
+  --syntax-fn: #93c5fd;
 
   --danger-text: #f8827e;
   --danger-bg: rgba(229, 72, 77, 0.14);

@@ -1,6 +1,5 @@
-import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, FileSpreadsheet, FileText } from "@/components/icons";
-import BeautifulCodeBlock from "@/components/primitives/CodeBlock";
 import {
   GlassMenu,
   GlassMenuContent,
@@ -15,7 +14,7 @@ interface MarkdownMessageProps {
 }
 
 type Segment =
-  | { type: "code"; lang: string; code: string }
+  | { type: "code"; lang: string; code: string; closed: boolean }
   | { type: "text"; text: string };
 
 type TextBlock =
@@ -44,6 +43,7 @@ function splitCodeBlocks(input: string): Segment[] {
       type: "code",
       lang: info,
       code: match[2].replace(/\n$/, ""),
+      closed: true,
     });
     lastIndex = fenceRegex.lastIndex;
   }
@@ -62,7 +62,7 @@ function splitCodeBlocks(input: string): Segment[] {
           ? afterFence.trim().split(/\s+/)[0] || "text"
           : afterFence.slice(0, newlineIdx).trim().split(/\s+/)[0] || "text";
       const code = newlineIdx === -1 ? "" : afterFence.slice(newlineIdx + 1);
-      segments.push({ type: "code", lang: info, code });
+      segments.push({ type: "code", lang: info, code, closed: false });
     } else {
       segments.push({ type: "text", text: rest });
     }
@@ -203,18 +203,397 @@ function renderInline(line: string, keyPrefix: string) {
   });
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+type TokenKind = "plain" | "comment" | "keyword" | "string" | "number" | "tag" | "attr" | "fn";
+
+interface CodeToken {
+  kind: TokenKind;
+  text: string;
+}
+
+const WRAP_BY_DEFAULT_LANGS = new Set(["text", "txt", "plain", "markdown", "md", "log"]);
+const MARKUP_LANGS = new Set(["html", "htm", "xml", "svg", "xhtml", "jsx", "tsx", "vue", "astro"]);
+const HASH_COMMENT_LANGS = new Set([
+  "py",
+  "python",
+  "sh",
+  "bash",
+  "zsh",
+  "shell",
+  "ps1",
+  "powershell",
+  "yaml",
+  "yml",
+  "toml",
+  "ini",
+  "env",
+  "rb",
+  "ruby",
+  "r",
+]);
+const SQL_COMMENT_LANGS = new Set(["sql", "postgres", "sqlite", "mysql"]);
+const CODE_KEYWORDS = new Set([
+  // JS / TS
+  "const", "let", "var", "function", "return", "if", "else", "for", "while", "do",
+  "switch", "case", "break", "continue", "default", "import", "export", "from", "as",
+  "type", "interface", "class", "extends", "implements", "new", "try", "catch",
+  "finally", "throw", "async", "await", "typeof", "instanceof", "in", "of",
+  "true", "false", "null", "undefined", "void", "this", "super",
+  // Rust
+  "fn", "pub", "mut", "struct", "enum", "impl", "trait", "match", "mod", "use",
+  "crate", "where", "loop", "ref", "move", "unsafe", "extern", "Some", "None",
+  "Ok", "Err", "Self", "self", "dyn", "static",
+  // Python
+  "def", "elif", "except", "pass", "lambda", "with", "yield", "raise", "and",
+  "or", "not", "is", "True", "False", "global", "nonlocal", "class",
+  // SQL / Shell / CSS
+  "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE",
+  "JOIN", "LEFT", "RIGHT", "INNER", "ON", "GROUP", "BY", "ORDER", "LIMIT", "CREATE",
+  "TABLE", "DROP", "ALTER", "select", "from", "where", "insert", "into", "values",
+  "update", "delete", "join", "then", "fi", "esac", "done", "echo", "export",
+  "important",
+]);
+
+function pushToken(out: CodeToken[], kind: TokenKind, text: string) {
+  if (!text) return;
+  const last = out[out.length - 1];
+  if (last && last.kind === kind) {
+    last.text += text;
+  } else {
+    out.push({ kind, text });
+  }
+}
+
+function tokenizeMarkup(code: string): CodeToken[] {
+  const tokens: CodeToken[] = [];
+  let i = 0;
+  const len = code.length;
+
+  while (i < len) {
+    if (code.startsWith("<!--", i)) {
+      const end = code.indexOf("-->", i + 4);
+      const stop = end === -1 ? len : end + 3;
+      pushToken(tokens, "comment", code.slice(i, stop));
+      i = stop;
+      continue;
+    }
+
+    if (code[i] === "<" && (code[i + 1] === "/" || code[i + 1] === "!" || /[A-Za-z]/.test(code[i + 1] ?? ""))) {
+      const tagStart = i;
+      i++;
+      if (code[i] === "/" || code[i] === "!") i++;
+      while (i < len && /[A-Za-z0-9:_-]/.test(code[i])) i++;
+      pushToken(tokens, "tag", code.slice(tagStart, i));
+
+      while (i < len) {
+        if (code[i] === ">") {
+          pushToken(tokens, "tag", ">");
+          i++;
+          break;
+        }
+        if (code[i] === "/" && code[i + 1] === ">") {
+          pushToken(tokens, "tag", "/>");
+          i += 2;
+          break;
+        }
+        if (/\s/.test(code[i])) {
+          const ws = i;
+          while (i < len && /\s/.test(code[i])) i++;
+          pushToken(tokens, "plain", code.slice(ws, i));
+          continue;
+        }
+        if (code[i] === '"' || code[i] === "'") {
+          const q = code[i];
+          let j = i + 1;
+          while (j < len && code[j] !== q) {
+            if (code[j] === "\\") j++;
+            j++;
+          }
+          const stop = Math.min(j + 1, len);
+          pushToken(tokens, "string", code.slice(i, stop));
+          i = stop;
+          continue;
+        }
+        if (/[A-Za-z_:@.-]/.test(code[i])) {
+          const attrStart = i;
+          while (i < len && /[A-Za-z0-9_:@.-]/.test(code[i])) i++;
+          pushToken(tokens, "attr", code.slice(attrStart, i));
+          continue;
+        }
+        pushToken(tokens, "plain", code[i]);
+        i++;
+      }
+      continue;
+    }
+
+    const nextLt = code.indexOf("<", i + 1);
+    const stop = nextLt === -1 ? len : nextLt;
+    pushToken(tokens, "plain", code.slice(i, stop));
+    i = stop;
+  }
+
+  return tokens;
+}
+
+function tokenizeGeneric(code: string, lang: string): CodeToken[] {
+  const tokens: CodeToken[] = [];
+  const lower = lang.toLowerCase();
+  const allowHashComment = HASH_COMMENT_LANGS.has(lower);
+  const allowSqlComment = SQL_COMMENT_LANGS.has(lower);
+  const allowSlashComment = !allowHashComment;
+  let i = 0;
+  const len = code.length;
+
+  while (i < len) {
+    const ch = code[i];
+    const next = code[i + 1];
+
+    // Block comment /* ... */
+    if (allowSlashComment && ch === "/" && next === "*") {
+      const end = code.indexOf("*/", i + 2);
+      const stop = end === -1 ? len : end + 2;
+      pushToken(tokens, "comment", code.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    // Line comment //
+    if (allowSlashComment && !allowHashComment && ch === "/" && next === "/") {
+      const end = code.indexOf("\n", i + 2);
+      const stop = end === -1 ? len : end;
+      pushToken(tokens, "comment", code.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    // Line comment # (only for hash-comment languages)
+    if (allowHashComment && ch === "#") {
+      const end = code.indexOf("\n", i + 1);
+      const stop = end === -1 ? len : end;
+      pushToken(tokens, "comment", code.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    // SQL line comment --
+    if (allowSqlComment && ch === "-" && next === "-") {
+      const end = code.indexOf("\n", i + 2);
+      const stop = end === -1 ? len : end;
+      pushToken(tokens, "comment", code.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    // String literals
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < len && code[j] !== ch) {
+        if (code[j] === "\\") j++;
+        j++;
+      }
+      const stop = Math.min(j + 1, len);
+      pushToken(tokens, "string", code.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    // Numbers (including CSS units & hex)
+    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_$]/.test(code[i - 1]))) {
+      let j = i;
+      if (ch === "0" && (next === "x" || next === "X" || next === "b" || next === "B")) {
+        j += 2;
+        while (j < len && /[0-9A-Fa-f_]/.test(code[j])) j++;
+      } else {
+        while (j < len && /[0-9._]/.test(code[j])) j++;
+        if (lower === "css" || lower === "scss") {
+          while (j < len && /[a-z%]/.test(code[j])) j++;
+        }
+      }
+      pushToken(tokens, "number", code.slice(i, j));
+      i = j;
+      continue;
+    }
+    // Identifiers / keywords / function calls
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[A-Za-z0-9_$-]/.test(code[j]) && (lower === "css" || code[j] !== "-")) j++;
+      const word = code.slice(i, j);
+      if (CODE_KEYWORDS.has(word)) {
+        pushToken(tokens, "keyword", word);
+      } else if (code[j] === "(") {
+        pushToken(tokens, "fn", word);
+      } else {
+        pushToken(tokens, "plain", word);
+      }
+      i = j;
+      continue;
+    }
+
+    pushToken(tokens, "plain", ch);
+    i++;
+  }
+
+  return tokens;
+}
+
+function splitTokensIntoLines(tokens: CodeToken[]): CodeToken[][] {
+  const lines: CodeToken[][] = [[]];
+  for (const tok of tokens) {
+    if (!tok.text.includes("\n")) {
+      lines[lines.length - 1].push(tok);
+      continue;
+    }
+    const parts = tok.text.split("\n");
+    parts.forEach((part, idx) => {
+      if (idx > 0) lines.push([]);
+      if (part.length > 0) {
+        lines[lines.length - 1].push({ kind: tok.kind, text: part });
+      }
+    });
+  }
+  return lines;
+}
+
+function tokenizeCodeLines(code: string, lang: string): CodeToken[][] {
+  const lower = lang.toLowerCase();
+  if (WRAP_BY_DEFAULT_LANGS.has(lower)) {
+    return code.split("\n").map((line) => (line ? [{ kind: "plain", text: line }] : []));
+  }
+  const tokens = MARKUP_LANGS.has(lower) ? tokenizeMarkup(code) : tokenizeGeneric(code, lower);
+  return splitTokensIntoLines(tokens);
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+const CodeBlock = memo(function CodeBlock({
+  lang,
+  code,
+  closed = true,
+}: {
+  lang: string;
+  code: string;
+  closed?: boolean;
+}) {
+  const normalizedLang = (lang || "text").toLowerCase();
+  const [wrapped, setWrapped] = useState(() => WRAP_BY_DEFAULT_LANGS.has(normalizedLang));
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const rawLines = useMemo(() => code.split("\n"), [code]);
+  const highlightedLines = useMemo(() => {
+    if (!closed) return null;
+    return tokenizeCodeLines(code, normalizedLang);
+  }, [closed, code, normalizedLang]);
+
+  async function handleCopy() {
+    const ok = await copyTextSafe(code);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1600);
+  }
+
+  const lineCount = rawLines.length;
+
   return (
-    <div className="my-2">
-      <BeautifulCodeBlock
-        variant="Code"
-        filename={lang || "text"}
-        code={code}
-        lines={code.split("\n")}
-      />
+    <div className="md-code-block" data-lang={normalizedLang}>
+      <div className="md-code-block__header">
+        <div className="md-code-block__meta">
+          <span className="md-code-block__lang">{normalizedLang}</span>
+          {lineCount >= 25 && (
+            <span className="md-code-block__count">· {lineCount} lines</span>
+          )}
+        </div>
+        <div className="md-code-block__actions">
+          <button
+            type="button"
+            className="md-code-block__btn"
+            aria-pressed={wrapped}
+            aria-label="Toggle word wrap"
+            data-active={wrapped ? "true" : undefined}
+            onClick={() => setWrapped((prev) => !prev)}
+          >
+            Wrap
+          </button>
+          <button
+            type="button"
+            className="md-code-block__btn"
+            aria-label={copied ? "Copied" : "Copy code"}
+            data-copied={copied ? "true" : undefined}
+            onClick={() => void handleCopy()}
+          >
+            {copied ? (
+              <Check size={13} strokeWidth={1.5} aria-hidden="true" />
+            ) : (
+              <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
+            )}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+      </div>
+      <div className="md-code-block__body" data-wrap={wrapped ? "true" : undefined}>
+        <pre className="md-code-block__pre">
+          <code>
+            {highlightedLines
+              ? highlightedLines.map((lineTokens, idx) => (
+                  <span key={idx} className="md-code-block__line">
+                    <span className="md-code-block__ln" aria-hidden="true">
+                      {idx + 1}
+                    </span>
+                    <span className="md-code-block__code">
+                      {lineTokens.length > 0
+                        ? lineTokens.map((tok, tIdx) =>
+                            tok.kind === "plain" ? (
+                              <Fragment key={tIdx}>{tok.text}</Fragment>
+                            ) : (
+                              <span key={tIdx} className={`tok-${tok.kind}`}>
+                                {tok.text}
+                              </span>
+                            ),
+                          )
+                        : ""}
+                      {idx < lineCount - 1 ? "\n" : ""}
+                    </span>
+                  </span>
+                ))
+              : rawLines.map((line, idx) => (
+                  <span key={idx} className="md-code-block__line">
+                    <span className="md-code-block__ln" aria-hidden="true">
+                      {idx + 1}
+                    </span>
+                    <span className="md-code-block__code">
+                      {line}
+                      {idx < lineCount - 1 ? "\n" : ""}
+                    </span>
+                  </span>
+                ))}
+          </code>
+        </pre>
+      </div>
     </div>
   );
-}
+});
 
 function TableBlock({
   headers,
@@ -431,7 +810,12 @@ export const MarkdownMessage = memo(function MarkdownMessage({
     <div className="md-content">
       {segments.map((seg, idx) =>
         seg.type === "code" ? (
-          <CodeBlock key={`code-${idx}`} lang={seg.lang} code={seg.code} />
+          <CodeBlock
+            key={`code-${idx}`}
+            lang={seg.lang}
+            code={seg.code}
+            closed={seg.closed}
+          />
         ) : (
           <Fragment key={`text-${idx}`}>
             {renderBlocks(seg.text, idx, streaming && idx === segments.length - 1)}
