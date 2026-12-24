@@ -116,6 +116,8 @@ mod tests {
             for model_id in candidates {
                 let cfg = wiskbot_core::ProviderRequestConfig {
                     provider: "openrouter".to_string(),
+                    api_format: None,
+                    requires_api_key: None,
                     model_id: model_id.to_string(),
                     base_url: None,
                     api_key: api_key.clone(),
@@ -225,6 +227,8 @@ mod tests {
             for model_id in candidates {
                 let req_cfg = wiskbot_core::ProviderRequestConfig {
                     provider: "openrouter".to_string(),
+                    api_format: None,
+                    requires_api_key: None,
                     model_id: model_id.to_string(),
                     base_url: None,
                     api_key: api_key.clone(),
@@ -321,6 +325,8 @@ mod tests {
 
             let req_cfg = wiskbot_core::ProviderRequestConfig {
                 provider: "openrouter".to_string(),
+                api_format: None,
+                requires_api_key: None,
                 model_id: model_id.to_string(),
                 base_url: None,
                 api_key: api_key.clone(),

@@ -5,13 +5,14 @@ use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use wiskbot_core::{
-    evaluate_tool_policy, execute_command_tool, execute_sync_tool, now_rfc3339,
-    parse_tool_call_from_response, prepare_context_messages, provider_requires_api_key,
-    resolve_and_validate_provider_url, stream_chat, validate_bot_id, validate_model_id,
-    validate_request_id, ApprovalDecision, ApprovalOutcome, AuditEntry, BotStore, ChatMessage,
-    ChatRole, CoreError, PolicyVerdict, ProviderMessage, ProviderRequestConfig, QueuedApproval,
-    QueuedApprovalStatus, ResolveQueuedApprovalResponse, RoutineConfig, ToolCallRecord,
-    ToolRiskLevel, TriggerRunResponse,
+    evaluate_tool_policy, execute_command_tool, execute_sync_tool, is_builtin_provider,
+    now_rfc3339, parse_tool_call_from_response, prepare_context_messages,
+    provider_requires_api_key, resolve_and_validate_provider_url, stream_chat, validate_bot_id,
+    validate_model_id, validate_request_id, ApprovalDecision, ApprovalOutcome, AuditEntry,
+    BotStore, ChatMessage, ChatRole, CoreError, PolicyVerdict, ProviderApiFormat,
+    ProviderMessage, ProviderRequestConfig, ProviderStore, QueuedApproval, QueuedApprovalStatus,
+    ResolveQueuedApprovalResponse, RoutineConfig, ToolCallRecord, ToolRiskLevel,
+    TriggerRunResponse,
 };
 
 use crate::auth::resolve_provider_secret_headless;
@@ -91,8 +92,49 @@ pub async fn execute_headless_run(
     })?;
 
     validate_model_id(&cfg.model.provider, &cfg.model.model_id)?;
+
+    let provider_for_meta = cfg.model.provider.clone();
+    let bot_base_override = cfg.model.base_url.clone();
+    let data_dir_for_providers = data_dir.clone();
+    let (api_format_override, requires_key_override, effective_base_url) =
+        tokio::task::spawn_blocking(
+            move || -> Result<(Option<ProviderApiFormat>, Option<bool>, Option<String>), CoreError> {
+                let pstore = ProviderStore::new(data_dir_for_providers);
+                if let Some(custom) = pstore.get_custom_provider(&provider_for_meta)? {
+                    let base = bot_base_override
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or(Some(custom.base_url));
+                    return Ok((Some(custom.api_format), Some(custom.requires_api_key), base));
+                }
+
+                if !is_builtin_provider(&provider_for_meta) {
+                    return Err(CoreError::Validation(format!(
+                        "Unsupported or missing provider '{}'",
+                        provider_for_meta
+                    )));
+                }
+
+                let base = if !provider_requires_api_key(&provider_for_meta) {
+                    bot_base_override
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or(pstore.local_base_url(&provider_for_meta)?)
+                } else {
+                    bot_base_override
+                };
+                Ok((None, None, base))
+            },
+        )
+        .await
+        .map_err(|e| CoreError::Validation(format!("Provider config lookup failed: {e}")))??;
+
     let validated_base_url =
-        resolve_and_validate_provider_url(&cfg.model.provider, cfg.model.base_url.as_deref())?;
+        resolve_and_validate_provider_url(&cfg.model.provider, effective_base_url.as_deref())?;
 
     let provider_for_secret = cfg.model.provider.clone();
     let (api_key, _) = tokio::task::spawn_blocking(move || {
@@ -101,7 +143,9 @@ pub async fn execute_headless_run(
     .await
     .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))?;
 
-    if provider_requires_api_key(&cfg.model.provider) && api_key.is_none() {
+    let requires_key =
+        requires_key_override.unwrap_or_else(|| provider_requires_api_key(&cfg.model.provider));
+    if requires_key && api_key.is_none() {
         return Err(CoreError::Provider {
             provider: cfg.model.provider.clone(),
             message: format!(
@@ -133,9 +177,11 @@ pub async fn execute_headless_run(
 
     let req_cfg = ProviderRequestConfig {
         provider: cfg.model.provider.clone(),
+        api_format: api_format_override,
         model_id: cfg.model.model_id.clone(),
         base_url: Some(validated_base_url),
         api_key,
+        requires_api_key: requires_key_override,
         temperature: cfg.model.temperature,
     };
 

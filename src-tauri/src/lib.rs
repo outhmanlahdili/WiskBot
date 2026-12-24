@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use wiskbot_core::{ApprovalDecision, BotStore};
+use wiskbot_core::{ApprovalDecision, BotStore, ProviderStore};
 
 pub struct ActiveStream {
     pub stream_id: String,
@@ -29,8 +29,8 @@ pub struct PendingApproval {
 pub struct AppState {
     pub data_dir: PathBuf,
     pub store: Arc<Mutex<BotStore>>,
-    /// Optional per-provider session base URL overrides.
-    pub provider_base_urls: Arc<Mutex<HashMap<String, String>>>,
+    /// Persisted local runner endpoints and custom provider definitions (`providers.json`).
+    pub provider_store: Arc<ProviderStore>,
     /// Active streaming requests keyed by `bot_id`.
     pub active_streams: Arc<Mutex<HashMap<String, ActiveStream>>>,
     /// Pending user approval requests keyed by `request_id`.
@@ -57,10 +57,12 @@ pub fn run() {
                 .init_and_seed()
                 .map_err(|e| format!("Failed to initialize WiskBot workspace: {e}"))?;
 
+            let provider_store = ProviderStore::new(data_dir.clone());
+
             app.manage(AppState {
                 data_dir,
                 store: Arc::new(Mutex::new(store)),
-                provider_base_urls: Arc::new(Mutex::new(HashMap::new())),
+                provider_store: Arc::new(provider_store),
                 active_streams: Arc::new(Mutex::new(HashMap::new())),
                 pending_approvals: Arc::new(Mutex::new(HashMap::new())),
                 session_allowed_reads: Arc::new(Mutex::new(HashSet::new())),
@@ -84,6 +86,8 @@ pub fn run() {
             commands::get_context_budget,
             commands::get_provider_settings,
             commands::save_provider_settings,
+            commands::upsert_custom_provider,
+            commands::delete_custom_provider,
             commands::delete_provider_api_key,
             commands::check_provider_health,
             commands::send_chat_message,

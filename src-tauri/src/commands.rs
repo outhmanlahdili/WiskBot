@@ -10,18 +10,22 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use wiskbot_core::{
-    check_provider_health as core_check_provider_health, compute_context_budget,
-    default_base_url_for_provider, describe_schedule, evaluate_tool_policy, execute_command_tool,
-    execute_sync_tool, next_run_after, parse_schedule_expr, parse_tool_call_from_response,
+    api_format_for_provider, category_for_provider,
+    check_provider_health_with_options as core_check_provider_health_with_options,
+    compute_context_budget, curated_models_for_provider, default_base_url_for_provider,
+    default_model_for_provider, describe_schedule, display_name_for_provider,
+    evaluate_tool_policy, execute_command_tool, execute_sync_tool, is_builtin_provider,
+    next_run_after, parse_schedule_expr, parse_tool_call_from_response,
     prepare_context_messages, provider_requires_api_key, resolve_and_validate_provider_url,
     stream_chat, strip_verbatim_prefix, validate_bot_id, validate_model_id, validate_request_id,
     verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, AuditEntry, BotDetails,
     BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
-    CreateBotRequest, DaemonBotStatus, DaemonRoutineStatus, DaemonStatusResponse, ErrorPayload,
-    ExecutionTarget, PolicyVerdict, ProviderHealth, ProviderMessage, ProviderRequestConfig,
-    QueuedApproval, QueuedApprovalStatus, ResolveQueuedApprovalResponse, ScheduleValidationResult,
-    ToolCallRecord, ToolRiskLevel, TriggerRunResponse, UpdateBotConfigRequest, WorkspaceInfo,
-    KNOWN_PROVIDERS,
+    CreateBotRequest, CustomProviderConfig, DaemonBotStatus, DaemonRoutineStatus,
+    DaemonStatusResponse, ErrorPayload, ExecutionTarget, PolicyVerdict, ProviderApiFormat,
+    ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, ProviderStore,
+    QueuedApproval, QueuedApprovalStatus, ResolveQueuedApprovalResponse,
+    ScheduleValidationResult, ToolCallRecord, ToolRiskLevel, TriggerRunResponse,
+    UpdateBotConfigRequest, UpsertCustomProviderRequest, WorkspaceInfo, KNOWN_PROVIDERS,
 };
 
 use crate::daemon_client::{
@@ -44,7 +48,14 @@ const MAX_HISTORY_TOOL_OUTPUT_CHARS: usize = 16_384;
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderSettingsSummary {
     pub provider: String,
+    pub name: String,
+    pub category: ProviderCategory,
+    pub api_format: ProviderApiFormat,
+    pub is_custom: bool,
     pub base_url: String,
+    pub default_base_url: String,
+    pub default_model: String,
+    pub models: Vec<String>,
     pub requires_api_key: bool,
     pub has_api_key: bool,
     pub key_source: String,
@@ -144,54 +155,136 @@ where
     })?
 }
 
-fn resolve_provider_base_url(
-    provider: &str,
-    bot_override: Option<&str>,
-    session_urls: &Arc<Mutex<HashMap<String, String>>>,
-) -> Option<String> {
-    if !provider_requires_api_key(provider) {
-        if let Some(url) = bot_override.map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(url.to_string());
-        }
-    }
-    if let Ok(guard) = session_urls.lock() {
-        if let Some(url) = guard.get(provider) {
-            let trimmed = url.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+struct ResolvedProviderExecution {
+    api_format: Option<ProviderApiFormat>,
+    requires_api_key: Option<bool>,
+    base_url: Option<String>,
+    configured_models: Vec<String>,
+    display_name: Option<String>,
 }
 
-async fn build_provider_summary_async(
+fn resolve_provider_execution(
+    provider: &str,
+    explicit_override: Option<&str>,
+    provider_store: &ProviderStore,
+) -> Result<ResolvedProviderExecution, CoreError> {
+    let provider_clean = provider.trim();
+    if let Some(custom) = provider_store.get_custom_provider(provider_clean)? {
+        let base_url = explicit_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or(Some(custom.base_url));
+        return Ok(ResolvedProviderExecution {
+            api_format: Some(custom.api_format),
+            requires_api_key: Some(custom.requires_api_key),
+            base_url,
+            configured_models: custom.models,
+            display_name: Some(custom.name),
+        });
+    }
+
+    if !is_builtin_provider(provider_clean) {
+        return Err(CoreError::Validation(format!(
+            "Unsupported provider '{provider_clean}'"
+        )));
+    }
+
+    let base_url = if !provider_requires_api_key(provider_clean) {
+        explicit_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or(provider_store.local_base_url(provider_clean)?)
+    } else {
+        None
+    };
+
+    Ok(ResolvedProviderExecution {
+        api_format: None,
+        requires_api_key: None,
+        base_url,
+        configured_models: Vec::new(),
+        display_name: None,
+    })
+}
+
+fn build_builtin_provider_summary(
+    provider: &str,
+    local_override: Option<&str>,
+) -> ProviderSettingsSummary {
+    let (key, source) = resolve_provider_secret(provider).unwrap_or((None, "none".to_string()));
+    let default_url = default_base_url_for_provider(provider).to_string();
+    let base_url = local_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_url.clone());
+
+    ProviderSettingsSummary {
+        provider: provider.to_string(),
+        name: display_name_for_provider(provider).to_string(),
+        category: category_for_provider(provider),
+        api_format: api_format_for_provider(provider),
+        is_custom: false,
+        base_url,
+        default_base_url: default_url,
+        default_model: default_model_for_provider(provider),
+        models: curated_models_for_provider(provider),
+        requires_api_key: provider_requires_api_key(provider),
+        has_api_key: key.is_some(),
+        key_source: source,
+    }
+}
+
+fn build_custom_provider_summary(custom: CustomProviderConfig) -> ProviderSettingsSummary {
+    let (key, source) = resolve_provider_secret(&custom.id).unwrap_or((None, "none".to_string()));
+    let default_base_url = custom.base_url.clone();
+    ProviderSettingsSummary {
+        provider: custom.id,
+        name: custom.name,
+        category: ProviderCategory::Custom,
+        api_format: custom.api_format,
+        is_custom: true,
+        base_url: custom.base_url,
+        default_base_url,
+        default_model: custom.default_model,
+        models: custom.models,
+        requires_api_key: custom.requires_api_key,
+        has_api_key: key.is_some(),
+        key_source: source,
+    }
+}
+
+async fn build_single_provider_summary_async(
     provider: String,
-    urls_map: Arc<Mutex<HashMap<String, String>>>,
+    provider_store: Arc<ProviderStore>,
 ) -> Result<ProviderSettingsSummary, ErrorPayload> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (key, source) = resolve_provider_secret(&provider).unwrap_or((None, "none".to_string()));
-        let base_url = urls_map
-            .lock()
-            .ok()
-            .and_then(|g| g.get(&provider).cloned())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| default_base_url_for_provider(&provider).to_string());
-
-        ProviderSettingsSummary {
-            provider: provider.clone(),
-            base_url,
-            requires_api_key: provider_requires_api_key(&provider),
-            has_api_key: key.is_some(),
-            key_source: source,
+        let pfile = provider_store.load().map_err(ErrorPayload::from)?;
+        if let Some(custom) = pfile
+            .custom_providers
+            .into_iter()
+            .find(|p| p.id == provider)
+        {
+            return Ok(build_custom_provider_summary(custom));
         }
+
+        if is_builtin_provider(&provider) {
+            let local_override = pfile.local_base_urls.get(&provider).map(String::as_str);
+            return Ok(build_builtin_provider_summary(&provider, local_override));
+        }
+
+        Err(ErrorPayload::from(CoreError::Validation(format!(
+            "Unsupported provider '{provider}'"
+        ))))
     })
     .await
     .map_err(|e| ErrorPayload {
         code: "TASK_JOIN_ERROR".to_string(),
         message: format!("Failed to read provider settings: {e}"),
         details: None,
-    })
+    })?
 }
 
 fn cancel_active_stream(
@@ -418,16 +511,35 @@ pub async fn verify_directory_path(
 pub async fn get_provider_settings(
     state: State<'_, AppState>,
 ) -> Result<Vec<ProviderSettingsSummary>, ErrorPayload> {
-    let mut results = Vec::with_capacity(KNOWN_PROVIDERS.len());
-    for provider in KNOWN_PROVIDERS {
-        let summary = build_provider_summary_async(
-            (*provider).to_string(),
-            Arc::clone(&state.provider_base_urls),
-        )
-        .await?;
-        results.push(summary);
+    let provider_store = Arc::clone(&state.provider_store);
+    tauri::async_runtime::spawn_blocking(move || {
+        let pfile = provider_store.load().map_err(ErrorPayload::from)?;
+        let mut results = Vec::with_capacity(KNOWN_PROVIDERS.len() + pfile.custom_providers.len());
+
+        for provider in KNOWN_PROVIDERS {
+            let local_override = pfile.local_base_urls.get(*provider).map(String::as_str);
+            results.push(build_builtin_provider_summary(provider, local_override));
+        }
+        for custom in pfile.custom_providers {
+            results.push(build_custom_provider_summary(custom));
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to load provider settings: {e}"),
+        details: None,
+    })?
+}
+
+fn validate_raw_api_key(trimmed: &str) -> Result<(), ErrorPayload> {
+    if trimmed.len() > MAX_API_KEY_BYTES || trimmed.chars().any(|c| c.is_control()) {
+        return Err(ErrorPayload::from(CoreError::Validation(
+            "API key is too long or contains invalid control characters".to_string(),
+        )));
     }
-    Ok(results)
+    Ok(())
 }
 
 #[tauri::command]
@@ -438,34 +550,69 @@ pub async fn save_provider_settings(
     state: State<'_, AppState>,
 ) -> Result<ProviderSettingsSummary, ErrorPayload> {
     let provider_clean = provider.trim().to_string();
-    if !KNOWN_PROVIDERS.contains(&provider_clean.as_str()) {
-        return Err(ErrorPayload::from(CoreError::Validation(format!(
-            "Unsupported provider '{provider_clean}'"
-        ))));
+
+    if let Some(ref key) = api_key {
+        validate_raw_api_key(key.trim())?;
     }
 
-    if let Some(url) = base_url {
-        let trimmed = url.trim();
-        let mut guard = state
-            .provider_base_urls
-            .lock()
-            .map_err(|_| lock_error("provider base_url"))?;
-        if trimmed.is_empty() {
-            guard.remove(&provider_clean);
-        } else {
-            let validated = resolve_and_validate_provider_url(&provider_clean, Some(trimmed))
-                .map_err(ErrorPayload::from)?;
-            guard.insert(provider_clean.clone(), validated);
+    let provider_store = Arc::clone(&state.provider_store);
+    let provider_for_check = provider_clean.clone();
+    let base_url_for_store = base_url.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if is_builtin_provider(&provider_for_check) {
+            if let Some(url) = base_url_for_store {
+                let trimmed = url.trim();
+                if provider_requires_api_key(&provider_for_check) {
+                    if !trimmed.is_empty() {
+                        let _ = resolve_and_validate_provider_url(&provider_for_check, Some(trimmed))
+                            .map_err(ErrorPayload::from)?;
+                    }
+                } else {
+                    provider_store
+                        .set_local_base_url(&provider_for_check, Some(trimmed))
+                        .map_err(ErrorPayload::from)?;
+                }
+            }
+            return Ok(());
         }
-    }
+
+        let Some(existing) = provider_store
+            .get_custom_provider(&provider_for_check)
+            .map_err(ErrorPayload::from)?
+        else {
+            return Err(ErrorPayload::from(CoreError::Validation(format!(
+                "Unsupported provider '{provider_for_check}'"
+            ))));
+        };
+
+        if let Some(url) = base_url_for_store {
+            let trimmed = url.trim();
+            if !trimmed.is_empty() && trimmed != existing.base_url {
+                provider_store
+                    .upsert_custom_provider(UpsertCustomProviderRequest {
+                        id: Some(existing.id),
+                        name: existing.name,
+                        api_format: existing.api_format,
+                        base_url: trimmed.to_string(),
+                        default_model: existing.default_model,
+                        models: existing.models,
+                        requires_api_key: existing.requires_api_key,
+                    })
+                    .map_err(ErrorPayload::from)?;
+            }
+        }
+
+        Ok(())
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save provider settings: {e}"),
+        details: None,
+    })??;
 
     if let Some(key) = api_key {
         let trimmed = key.trim().to_string();
-        if trimmed.len() > MAX_API_KEY_BYTES || trimmed.chars().any(|c| c.is_control()) {
-            return Err(ErrorPayload::from(CoreError::Validation(
-                "API key is too long or contains invalid control characters".to_string(),
-            )));
-        }
         let provider_for_keyring = provider_clean.clone();
         tauri::async_runtime::spawn_blocking(move || {
             if trimmed.is_empty() {
@@ -483,7 +630,78 @@ pub async fn save_provider_settings(
         .map_err(ErrorPayload::from)?;
     }
 
-    build_provider_summary_async(provider_clean, Arc::clone(&state.provider_base_urls)).await
+    build_single_provider_summary_async(provider_clean, Arc::clone(&state.provider_store)).await
+}
+
+#[tauri::command]
+pub async fn upsert_custom_provider(
+    request: UpsertCustomProviderRequest,
+    api_key: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ProviderSettingsSummary, ErrorPayload> {
+    if let Some(ref key) = api_key {
+        validate_raw_api_key(key.trim())?;
+    }
+
+    let provider_store = Arc::clone(&state.provider_store);
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        provider_store
+            .upsert_custom_provider(request)
+            .map_err(ErrorPayload::from)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save custom provider: {e}"),
+        details: None,
+    })??;
+
+    if let Some(key) = api_key {
+        let trimmed = key.trim().to_string();
+        if !trimmed.is_empty() {
+            let provider_for_keyring = saved.id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                set_keyring_key(&provider_for_keyring, &trimmed)
+            })
+            .await
+            .map_err(|e| ErrorPayload {
+                code: "TASK_JOIN_ERROR".to_string(),
+                message: format!("Keyring operation failed: {e}"),
+                details: None,
+            })?
+            .map_err(ErrorPayload::from)?;
+        }
+    }
+
+    build_single_provider_summary_async(saved.id, Arc::clone(&state.provider_store)).await
+}
+
+#[tauri::command]
+pub async fn delete_custom_provider(
+    provider: String,
+    state: State<'_, AppState>,
+) -> Result<bool, ErrorPayload> {
+    let provider_clean = provider.trim().to_string();
+    let provider_store = Arc::clone(&state.provider_store);
+    let provider_for_delete = provider_clean.clone();
+
+    let removed = tauri::async_runtime::spawn_blocking(move || {
+        let removed = provider_store
+            .delete_custom_provider(&provider_for_delete)
+            .map_err(ErrorPayload::from)?;
+        if removed {
+            delete_keyring_key(&provider_for_delete).map_err(ErrorPayload::from)?;
+        }
+        Ok::<bool, ErrorPayload>(removed)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to delete custom provider: {e}"),
+        details: None,
+    })??;
+
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -492,7 +710,26 @@ pub async fn delete_provider_api_key(
     state: State<'_, AppState>,
 ) -> Result<ProviderSettingsSummary, ErrorPayload> {
     let provider_clean = provider.trim().to_string();
-    if !KNOWN_PROVIDERS.contains(&provider_clean.as_str()) {
+    let provider_store = Arc::clone(&state.provider_store);
+    let provider_for_check = provider_clean.clone();
+
+    let exists = tauri::async_runtime::spawn_blocking(move || {
+        if is_builtin_provider(&provider_for_check) {
+            return Ok::<bool, ErrorPayload>(true);
+        }
+        Ok(provider_store
+            .get_custom_provider(&provider_for_check)
+            .map_err(ErrorPayload::from)?
+            .is_some())
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Provider check failed: {e}"),
+        details: None,
+    })??;
+
+    if !exists {
         return Err(ErrorPayload::from(CoreError::Validation(format!(
             "Unsupported provider '{provider_clean}'"
         ))));
@@ -508,7 +745,7 @@ pub async fn delete_provider_api_key(
         })?
         .map_err(ErrorPayload::from)?;
 
-    build_provider_summary_async(provider_clean, Arc::clone(&state.provider_base_urls)).await
+    build_single_provider_summary_async(provider_clean, Arc::clone(&state.provider_store)).await
 }
 
 #[tauri::command]
@@ -518,30 +755,36 @@ pub async fn check_provider_health(
     state: State<'_, AppState>,
 ) -> Result<ProviderHealth, ErrorPayload> {
     let provider_clean = provider.trim().to_string();
-    if !KNOWN_PROVIDERS.contains(&provider_clean.as_str()) {
-        return Err(ErrorPayload::from(CoreError::Validation(format!(
-            "Unsupported provider '{provider_clean}'"
-        ))));
-    }
+    let provider_store = Arc::clone(&state.provider_store);
+    let provider_for_exec = provider_clean.clone();
+    let override_for_exec = base_url.clone();
 
-    let effective_url =
-        resolve_provider_base_url(&provider_clean, base_url.as_deref(), &state.provider_base_urls);
+    let (resolved, api_key, key_source) = tauri::async_runtime::spawn_blocking(move || {
+        let resolved = resolve_provider_execution(
+            &provider_for_exec,
+            override_for_exec.as_deref(),
+            &provider_store,
+        )
+        .map_err(ErrorPayload::from)?;
+        let (api_key, key_source) =
+            resolve_provider_secret(&provider_for_exec).map_err(ErrorPayload::from)?;
+        Ok::<_, ErrorPayload>((resolved, api_key, key_source))
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to read provider configuration: {e}"),
+        details: None,
+    })??;
 
-    let provider_for_secret = provider_clean.clone();
-    let (api_key, key_source) =
-        tauri::async_runtime::spawn_blocking(move || resolve_provider_secret(&provider_for_secret))
-            .await
-            .map_err(|e| ErrorPayload {
-                code: "TASK_JOIN_ERROR".to_string(),
-                message: format!("Failed to read provider credentials: {e}"),
-                details: None,
-            })?
-            .map_err(ErrorPayload::from)?;
-
-    core_check_provider_health(
+    core_check_provider_health_with_options(
         &provider_clean,
-        effective_url.as_deref(),
+        resolved.api_format,
+        resolved.base_url.as_deref(),
         api_key.as_deref(),
+        resolved.requires_api_key,
+        &resolved.configured_models,
+        resolved.display_name.as_deref(),
         &key_source,
     )
     .await
@@ -613,31 +856,39 @@ pub async fn send_chat_message(
 
     validate_model_id(&cfg.model.provider, &cfg.model.model_id).map_err(ErrorPayload::from)?;
 
-    let effective_base_url = resolve_provider_base_url(
-        &cfg.model.provider,
-        cfg.model.base_url.as_deref(),
-        &state.provider_base_urls,
-    );
+    let provider_store = Arc::clone(&state.provider_store);
+    let provider_for_exec = cfg.model.provider.clone();
+    let bot_override = cfg.model.base_url.clone();
+    let (resolved, api_key) = tauri::async_runtime::spawn_blocking(move || {
+        let resolved = resolve_provider_execution(
+            &provider_for_exec,
+            bot_override.as_deref(),
+            &provider_store,
+        )
+        .map_err(ErrorPayload::from)?;
+        let (api_key, _) =
+            resolve_provider_secret(&provider_for_exec).map_err(ErrorPayload::from)?;
+        Ok::<_, ErrorPayload>((resolved, api_key))
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to read provider settings from OS keyring: {e}"),
+        details: None,
+    })??;
+
     let validated_base_url =
-        resolve_and_validate_provider_url(&cfg.model.provider, effective_base_url.as_deref())
+        resolve_and_validate_provider_url(&cfg.model.provider, resolved.base_url.as_deref())
             .map_err(ErrorPayload::from)?;
 
-    let provider_for_secret = cfg.model.provider.clone();
-    let (api_key, _) =
-        tauri::async_runtime::spawn_blocking(move || resolve_provider_secret(&provider_for_secret))
-            .await
-            .map_err(|e| ErrorPayload {
-                code: "TASK_JOIN_ERROR".to_string(),
-                message: format!("Failed to read credentials from OS keyring: {e}"),
-                details: None,
-            })?
-            .map_err(ErrorPayload::from)?;
-
-    if provider_requires_api_key(&cfg.model.provider) && api_key.is_none() {
+    let requires_key = resolved
+        .requires_api_key
+        .unwrap_or_else(|| provider_requires_api_key(&cfg.model.provider));
+    if requires_key && api_key.is_none() {
         return Err(ErrorPayload::from(CoreError::Provider {
             provider: cfg.model.provider.clone(),
             message: format!(
-                "Missing API key for '{}'. Open Provider Settings to store one in the OS keyring.",
+                "Missing API key for '{}'. Open Providers & Keys to store one in the OS keyring.",
                 cfg.model.provider
             ),
         }));
@@ -663,9 +914,11 @@ pub async fn send_chat_message(
 
     let req_cfg = ProviderRequestConfig {
         provider: cfg.model.provider.clone(),
+        api_format: resolved.api_format,
         model_id: cfg.model.model_id.clone(),
         base_url: Some(validated_base_url),
         api_key,
+        requires_api_key: resolved.requires_api_key,
         temperature: cfg.model.temperature,
     };
 

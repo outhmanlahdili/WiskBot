@@ -167,12 +167,32 @@ export interface ProviderHealth {
   key_source: string;
 }
 
+export type ProviderApiFormat = "ollama" | "gemini" | "openai" | "anthropic";
+export type ProviderCategory = "local" | "cloud" | "custom";
+
 export interface ProviderSettingsSummary {
   provider: string;
+  name: string;
+  category: ProviderCategory;
+  api_format: ProviderApiFormat;
+  is_custom: boolean;
   base_url: string;
+  default_base_url: string;
+  default_model: string;
+  models: string[];
   requires_api_key: boolean;
   has_api_key: boolean;
   key_source: string;
+}
+
+export interface UpsertCustomProviderRequest {
+  id?: string | null;
+  name: string;
+  api_format: "openai" | "anthropic";
+  base_url: string;
+  default_model: string;
+  models: string[];
+  requires_api_key: boolean;
 }
 
 export interface SendMessageAck {

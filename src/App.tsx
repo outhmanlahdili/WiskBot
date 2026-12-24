@@ -6,6 +6,7 @@ import {
   clearChatHistory,
   createBot,
   deleteBot,
+  deleteCustomProvider,
   deleteProviderApiKey,
   formatBackendError,
   getBot,
@@ -29,6 +30,7 @@ import {
   stopGeneration,
   triggerBotRoutine,
   updateBotConfig,
+  upsertCustomProvider,
 } from "./api/bots";
 import { CenterWorkspace } from "./components/CenterWorkspace";
 import { CommandPalette } from "./components/CommandPalette";
@@ -72,6 +74,7 @@ import type {
   ToolApprovalRequest,
   ToolCallRecord,
   UpdateBotConfigRequest,
+  UpsertCustomProviderRequest,
   WorkspaceInfo,
 } from "./types/bot";
 
@@ -965,6 +968,59 @@ export function App() {
     [refreshProviderHealth, showToast],
   );
 
+  const handleUpsertCustomProvider = useCallback(
+    async (
+      request: UpsertCustomProviderRequest,
+      apiKey: string | null,
+    ): Promise<boolean> => {
+      if (!isTauriRuntime()) return false;
+      setBusy(true);
+      try {
+        const saved = await upsertCustomProvider(request, apiKey);
+        setProviderSettings((prev) => {
+          const exists = prev.some((item) => item.provider === saved.provider);
+          return exists
+            ? prev.map((item) => (item.provider === saved.provider ? saved : item))
+            : [...prev, saved];
+        });
+        await refreshProviderHealth(saved.provider, saved.base_url);
+        showToast("success", `Saved ${saved.name}`);
+        return true;
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refreshProviderHealth, showToast],
+  );
+
+  const handleDeleteCustomProvider = useCallback(
+    async (provider: string): Promise<boolean> => {
+      if (!isTauriRuntime()) return false;
+      setBusy(true);
+      try {
+        await deleteCustomProvider(provider);
+        setProviderSettings((prev) => prev.filter((item) => item.provider !== provider));
+        setHealthByProvider((prev) => {
+          if (!(provider in prev)) return prev;
+          const next = { ...prev };
+          delete next[provider];
+          return next;
+        });
+        showToast("success", "Removed custom provider");
+        return true;
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [showToast],
+  );
+
   const handleResolveApproval = useCallback(
     async (requestId: string, botId: string, decision: ApprovalDecision) => {
       if (!isTauriRuntime()) return;
@@ -1271,6 +1327,7 @@ export function App() {
         resolvingQueuedIds={resolvingQueuedIds}
         streamError={activeStreamError}
         contextBudget={activeBudget}
+        providers={providerSettings}
         providerHealth={activeProviderHealth}
         checkingHealth={activeCheckingHealth}
         inspectorOpen={inspectorOpen}
@@ -1318,6 +1375,7 @@ export function App() {
           activeTab={inspectorTab}
           busy={busy}
           rawConfigError={rawConfigError}
+          providers={providerSettings}
           daemonStatus={daemonStatus}
           runningRoutines={runningRoutines}
           onClose={handleToggleInspector}
@@ -1356,6 +1414,8 @@ export function App() {
         onChangeTheme={setTheme}
         onChangeChatDensity={handleChangeChatDensity}
         onSaveProvider={handleSaveProvider}
+        onUpsertCustomProvider={handleUpsertCustomProvider}
+        onDeleteCustomProvider={handleDeleteCustomProvider}
         onDeleteKey={handleDeleteProviderKey}
         onTestProvider={refreshProviderHealth}
         onToggleDaemon={() => void handleToggleDaemon()}

@@ -6,6 +6,7 @@ pub mod error;
 pub mod history;
 pub mod models;
 pub mod presets;
+pub mod provider_store;
 pub mod providers;
 pub mod schedule;
 pub mod storage;
@@ -37,10 +38,18 @@ pub use models::{
     ExecutionTarget, ModelSettings, PermissionMode, RoutineConfig, ScheduleConfig, SeedReport,
     ToolPermissions, UpdateBotConfigRequest, WorkspaceInfo,
 };
+pub use provider_store::{
+    validate_custom_provider_id, CustomProviderConfig, ProviderStore, ProvidersFile,
+    UpsertCustomProviderRequest, PROVIDERS_FILE,
+};
 pub use providers::{
-    check_provider_health, default_base_url_for_provider, env_api_key_for_provider,
-    official_host_for_provider, provider_requires_api_key, resolve_and_validate_provider_url,
-    stream_chat, ProviderHealth, ProviderMessage, ProviderRequestConfig, KNOWN_PROVIDERS,
+    api_format_for_provider, builtin_provider_spec, category_for_provider,
+    check_provider_health, check_provider_health_with_options, curated_models_for_provider,
+    default_base_url_for_provider, default_model_for_provider, display_name_for_provider,
+    env_api_key_for_provider, is_builtin_provider, official_host_for_provider,
+    provider_requires_api_key, resolve_and_validate_provider_url, stream_chat,
+    BuiltinProviderSpec, ProviderApiFormat, ProviderCategory, ProviderHealth, ProviderMessage,
+    ProviderRequestConfig, KNOWN_PROVIDERS,
 };
 pub use schedule::{
     describe_schedule, is_routine_due, next_run_after, parse_schedule_expr, validate_routine,

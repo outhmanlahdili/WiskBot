@@ -23,11 +23,13 @@ import type {
   ContextBudget,
   InspectorTab,
   ProviderHealth,
+  ProviderSettingsSummary,
   QueuedApproval,
   ToolApprovalRequest,
   ToolCallRecord,
 } from "../types/bot";
 import { getBotAccent } from "../utils/botAccent";
+import { defaultModelFor, providerLabel, providerOptions } from "../utils/providers";
 import { ContextMeter } from "@/components/ui/chatcn/context-meter";
 import { MessageError, type MessageErrorKind } from "@/components/ui/chatcn/message-error";
 import {
@@ -58,15 +60,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ApprovalCard } from "./ApprovalCard";
 import { BotAvatar } from "./BotAvatar";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { ProviderLogo } from "./ProviderLogo";
 import { ToolCallBlock } from "./ToolCallBlock";
-
-const PROVIDER_OPTIONS = [
-  { value: "ollama", label: "Ollama" },
-  { value: "lmstudio", label: "LM Studio" },
-  { value: "google_ai_studio", label: "Google AI Studio" },
-  { value: "groq", label: "Groq" },
-  { value: "openrouter", label: "OpenRouter" },
-];
 
 const COMPOSER_GLASS_OPTICS: GlassOptics = {
   rim: 1.05,
@@ -86,23 +81,6 @@ const COMPOSER_GLASS_OPTICS: GlassOptics = {
     outlineAlpha: 0.1,
   },
 };
-
-function defaultModelForProvider(provider: string): string {
-  switch (provider) {
-    case "ollama":
-      return "llama3.2";
-    case "lmstudio":
-      return "local-model";
-    case "google_ai_studio":
-      return "gemini-2.5-flash";
-    case "groq":
-      return "llama-3.3-70b-versatile";
-    case "openrouter":
-      return "openrouter/free";
-    default:
-      return "llama3.2";
-  }
-}
 
 function starterPromptsForBot(bot: BotDetails): string[] {
   switch (bot.id) {
@@ -200,6 +178,7 @@ interface CenterWorkspaceProps {
   resolvingQueuedIds: Record<string, boolean>;
   streamError: { message: string; lastPrompt: string } | null;
   contextBudget: ContextBudget | null;
+  providers?: ProviderSettingsSummary[];
   providerHealth: ProviderHealth | null;
   checkingHealth: boolean;
   inspectorOpen: boolean;
@@ -245,6 +224,7 @@ export function CenterWorkspace({
   resolvingQueuedIds,
   streamError,
   contextBudget,
+  providers,
   providerHealth,
   checkingHealth,
   inspectorOpen,
@@ -499,9 +479,15 @@ export function CenterWorkspace({
     bot.status.kind === "invalid_config" ? bot.status.message : null;
   const hasConfigError = configErrorMessage !== null;
 
+  const allProviders = providerOptions(providers);
+  const activeProviderOption = allProviders.find((p) => p.value === activeProvider);
   const discoveredModels = providerHealth?.models ?? [];
   const modelChoices = Array.from(
-    new Set([activeModel, ...discoveredModels].filter((m) => m.trim().length > 0)),
+    new Set(
+      [activeModel, ...discoveredModels, ...(activeProviderOption?.models ?? [])].filter(
+        (m) => m.trim().length > 0,
+      ),
+    ),
   );
 
   const budgetRatio =
@@ -629,9 +615,10 @@ export function CenterWorkspace({
                 title={`${activeProvider} · ${activeModel} (${healthLabel})`}
               >
                 <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
+                <ProviderLogo provider={activeProvider} size={13} />
                 <span className="composer-pill__model-name">{compactModelLabel(activeModel)}</span>
                 <span className="topbar-model-btn__provider">
-                  {PROVIDER_OPTIONS.find((p) => p.value === activeProvider)?.label ?? activeProvider}
+                  {providerLabel(providers, activeProvider)}
                 </span>
                 <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
               </GlassPopoverTrigger>
@@ -678,15 +665,30 @@ export function CenterWorkspace({
                       value={activeProvider}
                       onValueChange={(nextProvider) => {
                         if (!nextProvider) return;
-                        void onSwitchModel(nextProvider, defaultModelForProvider(nextProvider));
+                        void onSwitchModel(nextProvider, defaultModelFor(providers, nextProvider));
                       }}
                       options={[
-                        ...PROVIDER_OPTIONS.map((opt) => ({
+                        ...allProviders.map((opt) => ({
                           value: opt.value,
-                          label: opt.label,
+                          label: (
+                            <span className="provider-option-row">
+                              <ProviderLogo provider={opt.value} size={14} />
+                              <span className="truncate">{opt.label}</span>
+                            </span>
+                          ),
                         })),
-                        ...(!PROVIDER_OPTIONS.some((p) => p.value === activeProvider)
-                          ? [{ value: activeProvider, label: activeProvider }]
+                        ...(!allProviders.some((p) => p.value === activeProvider)
+                          ? [
+                              {
+                                value: activeProvider,
+                                label: (
+                                  <span className="provider-option-row">
+                                    <ProviderLogo provider={activeProvider} size={14} />
+                                    <span className="truncate">{activeProvider}</span>
+                                  </span>
+                                ),
+                              },
+                            ]
                           : []),
                       ]}
                     />
@@ -1147,7 +1149,49 @@ export function CenterWorkspace({
                   </div>
 
                   <div className="flex flex-wrap items-end gap-2">
-                    <div className="min-w-[220px] flex-1">
+                    <div className="min-w-[168px] flex-1">
+                      <GlassSelect
+                        label="Provider"
+                        placeholder="Switch provider"
+                        className="w-full"
+                        tempo="quick"
+                        disabled={busy}
+                        value={activeProvider}
+                        onValueChange={(nextProvider) => {
+                          if (nextProvider) {
+                            void onSwitchModel(
+                              nextProvider,
+                              defaultModelFor(providers, nextProvider),
+                            );
+                          }
+                        }}
+                        options={[
+                          ...allProviders.map((opt) => ({
+                            value: opt.value,
+                            label: (
+                              <span className="provider-option-row">
+                                <ProviderLogo provider={opt.value} size={14} />
+                                <span className="truncate">{opt.label}</span>
+                              </span>
+                            ),
+                          })),
+                          ...(!allProviders.some((p) => p.value === activeProvider)
+                            ? [
+                                {
+                                  value: activeProvider,
+                                  label: (
+                                    <span className="provider-option-row">
+                                      <ProviderLogo provider={activeProvider} size={14} />
+                                      <span className="truncate">{activeProvider}</span>
+                                    </span>
+                                  ),
+                                },
+                              ]
+                            : []),
+                        ]}
+                      />
+                    </div>
+                    <div className="min-w-[200px] flex-1">
                       <GlassSelect
                         label="Model"
                         placeholder="Switch model"

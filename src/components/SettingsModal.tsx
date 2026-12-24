@@ -5,11 +5,11 @@ import {
   ChevronRight,
   Copy,
   FolderOpen,
-  KeyRound,
   Keyboard,
-  Laptop,
   Moon,
+  PencilEdit,
   Plug,
+  Plus,
   Power,
   RefreshCw,
   Search,
@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  Trash2,
   X,
 } from "@/components/icons";
 import type {
@@ -24,8 +25,11 @@ import type {
   DaemonStatusResponse,
   ProviderHealth,
   ProviderSettingsSummary,
+  UpsertCustomProviderRequest,
   WorkspaceInfo,
 } from "../types/bot";
+import { ProviderLogo } from "./ProviderLogo";
+import { CustomProviderForm } from "./settings/CustomProviderForm";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
@@ -69,6 +73,11 @@ interface SettingsModalProps {
     baseUrl: string | null,
     apiKey: string | null,
   ) => Promise<boolean>;
+  onUpsertCustomProvider: (
+    request: UpsertCustomProviderRequest,
+    apiKey: string | null,
+  ) => Promise<boolean>;
+  onDeleteCustomProvider: (provider: string) => Promise<boolean>;
   onDeleteKey: (provider: string) => Promise<boolean>;
   onTestProvider: (provider: string, baseUrl?: string | null) => Promise<void>;
   onToggleDaemon: () => void;
@@ -91,7 +100,8 @@ export const NAV_ITEMS: Array<{
   {
     id: "providers",
     label: "Providers & Keys",
-    keywords: "ollama lm studio openrouter groq gemini google ai studio api key keyring url models",
+    keywords:
+      "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key keyring url models",
     icon: Plug,
   },
   {
@@ -114,40 +124,16 @@ export const NAV_ITEMS: Array<{
   },
 ];
 
-const PROVIDER_META: Record<
-  string,
-  { label: string; hint: string; placeholderUrl: string; tier: "local" | "cloud" }
-> = {
-  ollama: {
-    label: "Ollama",
-    hint: "http://localhost:11434",
-    placeholderUrl: "http://localhost:11434",
-    tier: "local",
-  },
-  lmstudio: {
-    label: "LM Studio",
-    hint: "http://localhost:1234/v1",
-    placeholderUrl: "http://localhost:1234/v1",
-    tier: "local",
-  },
-  google_ai_studio: {
-    label: "Google AI Studio",
-    hint: "Free tier & BYOK · GEMINI_API_KEY",
-    placeholderUrl: "https://generativelanguage.googleapis.com/v1beta",
-    tier: "cloud",
-  },
-  openrouter: {
-    label: "OpenRouter",
-    hint: "Free & BYOK · OPENROUTER_API_KEY",
-    placeholderUrl: "https://openrouter.ai/api/v1",
-    tier: "cloud",
-  },
-  groq: {
-    label: "Groq",
-    hint: "Free tier & BYOK · GROQ_API_KEY",
-    placeholderUrl: "https://api.groq.com/openai/v1",
-    tier: "cloud",
-  },
+const BUILTIN_ENV_HINT: Record<string, string> = {
+  openrouter: "Free & BYOK · OPENROUTER_API_KEY",
+  groq: "Free tier & BYOK · GROQ_API_KEY",
+  google_ai_studio: "Free tier & BYOK · GEMINI_API_KEY",
+  openai: "BYOK · OPENAI_API_KEY",
+  anthropic: "BYOK · ANTHROPIC_API_KEY",
+  deepseek: "BYOK · DEEPSEEK_API_KEY",
+  mistral: "BYOK · MISTRAL_API_KEY",
+  xai: "BYOK · XAI_API_KEY",
+  together: "BYOK · TOGETHER_API_KEY",
 };
 
 const SHORTCUT_GROUPS: Array<{
@@ -207,6 +193,8 @@ export function SettingsModal({
   onChangeTheme,
   onChangeChatDensity,
   onSaveProvider,
+  onUpsertCustomProvider,
+  onDeleteCustomProvider,
   onDeleteKey,
   onTestProvider,
   onToggleDaemon,
@@ -218,8 +206,9 @@ export function SettingsModal({
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
-  const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
   const [confirmRemoveProvider, setConfirmRemoveProvider] = useState<string | null>(null);
+  const [confirmDeleteCustom, setConfirmDeleteCustom] = useState<string | null>(null);
+  const [customFormMode, setCustomFormMode] = useState<null | "new" | ProviderSettingsSummary>(null);
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -265,8 +254,9 @@ export function SettingsModal({
       setUrlDrafts(urls);
       setKeyDrafts({});
       setExpandedProvider(null);
-      setExpandedEndpoints({});
       setConfirmRemoveProvider(null);
+      setConfirmDeleteCustom(null);
+      setCustomFormMode(null);
       setCopiedKey(null);
       return;
     }
@@ -275,6 +265,8 @@ export function SettingsModal({
       wasOpenRef.current = false;
       setKeyDrafts({});
       setConfirmRemoveProvider(null);
+      setConfirmDeleteCustom(null);
+      setCustomFormMode(null);
     }
   }, [open, initialSection, providers]);
 
@@ -385,33 +377,49 @@ export function SettingsModal({
 
   const daemonOnline = Boolean(daemonStatus?.online);
   const remoteBotsCount = bots.filter((b) => b.execution_target === "remote").length;
-  const configuredKeysCount = providers.filter(
-    (p) => p.requires_api_key && p.has_api_key,
-  ).length;
-  const localProviders = providers.filter((p) => !p.requires_api_key);
-  const cloudProviders = providers.filter((p) => p.requires_api_key);
+  const configuredKeysCount = providers.filter((p) => p.has_api_key).length;
+  const localProviders = providers.filter((p) => p.category === "local");
+  const cloudProviders = providers.filter((p) => p.category === "cloud");
+  const customProviders = providers.filter((p) => p.category === "custom");
 
   const daemonCliCommand = workspaceInfo
     ? `wiskbot-daemon --data-dir "${workspaceInfo.data_dir}" --port ${daemonStatus?.port ?? 17890}`
     : `wiskbot-daemon --port ${daemonStatus?.port ?? 17890}`;
 
+  async function handleSaveCustomProvider(
+    request: UpsertCustomProviderRequest,
+    apiKey: string | null,
+  ): Promise<boolean> {
+    const ok = await onUpsertCustomProvider(request, apiKey);
+    if (ok) {
+      setCustomFormMode(null);
+    }
+    return ok;
+  }
+
+  async function handleDeleteCustom(provider: string) {
+    const ok = await onDeleteCustomProvider(provider);
+    if (ok) {
+      setConfirmDeleteCustom(null);
+      if (expandedProvider === provider) setExpandedProvider(null);
+      if (customFormMode && customFormMode !== "new" && customFormMode.provider === provider) {
+        setCustomFormMode(null);
+      }
+    }
+  }
+
   function renderProviderRow(item: ProviderSettingsSummary) {
-    const meta = PROVIDER_META[item.provider] ?? {
-      label: item.provider,
-      hint: item.base_url,
-      placeholderUrl: item.base_url,
-      tier: item.requires_api_key ? "cloud" : "local",
-    };
+    const label = item.name || item.provider;
+    const defaultUrl = item.default_base_url || item.base_url;
     const health = healthByProvider[item.provider];
     const isTesting = testingProvider === item.provider;
     const isExpanded = expandedProvider === item.provider;
     const hasPendingKey = (keyDrafts[item.provider]?.trim().length ?? 0) > 0;
     const confirmingRemove = confirmRemoveProvider === item.provider;
+    const confirmingDelete = confirmDeleteCustom === item.provider;
     const currentUrl = urlDrafts[item.provider] ?? item.base_url;
-    const hasCustomEndpoint =
-      currentUrl.trim().length > 0 && currentUrl.trim() !== meta.placeholderUrl;
-    const showEndpointField =
-      !item.requires_api_key || Boolean(expandedEndpoints[item.provider]) || hasCustomEndpoint;
+    const showKeyField = item.requires_api_key || item.has_api_key;
+    const showLocalEndpointField = item.category === "local";
 
     // Local runners that are stopped stay neutral (not an error); real auth errors stay red.
     const statusText = health
@@ -430,7 +438,9 @@ export function SettingsModal({
           : item.key_source === "env"
             ? "Env key"
             : "Not set"
-        : "Not checked";
+        : item.is_custom
+          ? "Custom"
+          : "Not checked";
 
     const statusKind: "ok" | "error" | "muted" = health
       ? health.available
@@ -442,11 +452,15 @@ export function SettingsModal({
         ? "ok"
         : "muted";
 
-    const subSummary = health?.available && health.models.length > 0
-      ? health.models.slice(0, 2).join(", ") + (health.models.length > 2 ? ` +${health.models.length - 2}` : "")
-      : item.requires_api_key
-        ? meta.hint
-        : currentUrl || meta.placeholderUrl;
+    const subSummary =
+      health?.available && health.models.length > 0
+        ? health.models.slice(0, 2).join(", ") +
+          (health.models.length > 2 ? ` +${health.models.length - 2}` : "")
+        : item.is_custom
+          ? `${item.api_format === "anthropic" ? "Anthropic API" : "OpenAI API"} · ${item.base_url}`
+          : item.category === "cloud"
+            ? (BUILTIN_ENV_HINT[item.provider] ?? defaultUrl)
+            : currentUrl || defaultUrl;
 
     return (
       <div
@@ -460,13 +474,9 @@ export function SettingsModal({
           onClick={() => setExpandedProvider(isExpanded ? null : item.provider)}
         >
           <span className="provider-acc-trigger__left">
-            {meta.tier === "local" ? (
-              <Laptop size={16} strokeWidth={1.5} className="provider-row__icon" aria-hidden="true" />
-            ) : (
-              <KeyRound size={16} strokeWidth={1.5} className="provider-row__icon" aria-hidden="true" />
-            )}
+            <ProviderLogo provider={item.provider} size={15} tile />
             <span className="provider-acc-trigger__text">
-              <span className="provider-acc-trigger__name">{meta.label}</span>
+              <span className="provider-acc-trigger__name">{label}</span>
               <span className="provider-acc-trigger__sub">{subSummary}</span>
             </span>
           </span>
@@ -492,7 +502,63 @@ export function SettingsModal({
               void handleSaveRow(item.provider);
             }}
           >
-            {item.requires_api_key && (
+            {item.is_custom && (
+              <div className="provider-custom-meta">
+                <span>
+                  {item.api_format === "anthropic" ? "Anthropic-compatible" : "OpenAI-compatible"} ·{" "}
+                  {item.base_url}
+                </span>
+                <div className="provider-row__actions">
+                  {!confirmingDelete ? (
+                    <>
+                      <ActionButton
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        icon={<PencilEdit size={13} strokeWidth={1.5} />}
+                        onClick={() => setCustomFormMode(item)}
+                      >
+                        Edit
+                      </ActionButton>
+                      <ActionButton
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled={busy}
+                        icon={<Trash2 size={13} strokeWidth={1.5} />}
+                        onClick={() => setConfirmDeleteCustom(item.provider)}
+                      >
+                        Delete
+                      </ActionButton>
+                    </>
+                  ) : (
+                    <div className="inline-confirm">
+                      <ActionButton
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        loading={busy}
+                        onClick={() => void handleDeleteCustom(item.provider)}
+                      >
+                        Confirm
+                      </ActionButton>
+                      <ActionButton
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteCustom(null)}
+                      >
+                        Cancel
+                      </ActionButton>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {showKeyField && (
               <div className="field">
                 <label className="field__label" htmlFor={`settings-key-${item.provider}`}>
                   API key
@@ -552,7 +618,7 @@ export function SettingsModal({
               </div>
             )}
 
-            {showEndpointField && (
+            {showLocalEndpointField && (
               <div className="field">
                 <label className="field__label" htmlFor={`settings-url-${item.provider}`}>
                   Endpoint URL
@@ -566,8 +632,23 @@ export function SettingsModal({
                       [item.provider]: e.target.value,
                     }))
                   }
-                  placeholder={meta.placeholderUrl}
+                  placeholder={defaultUrl}
                 />
+              </div>
+            )}
+
+            {health?.available && health.models.length > 0 && (
+              <div className="provider-model-chips" aria-label="Available models">
+                {health.models.slice(0, 6).map((modelName) => (
+                  <span key={modelName} className="provider-model-chip" title={modelName}>
+                    {modelName}
+                  </span>
+                ))}
+                {health.models.length > 6 && (
+                  <span className="provider-model-chip provider-model-chip--more">
+                    +{health.models.length - 6} more
+                  </span>
+                )}
               </div>
             )}
 
@@ -577,27 +658,14 @@ export function SettingsModal({
 
             <div className="provider-row__footer">
               <div className="provider-row__footer-meta">
-                {item.requires_api_key ? (
-                  <button
-                    type="button"
-                    className="provider-endpoint-toggle"
-                    aria-expanded={showEndpointField}
-                    onClick={() =>
-                      setExpandedEndpoints((prev) => ({
-                        ...prev,
-                        [item.provider]: !showEndpointField,
-                      }))
-                    }
-                  >
-                    {showEndpointField ? (
-                      <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
-                    ) : (
-                      <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
-                    )}
-                    <span>Custom endpoint</span>
-                  </button>
+                {showLocalEndpointField ? (
+                  <span className="field__hint">Default {defaultUrl}</span>
+                ) : item.category === "cloud" ? (
+                  <span className="field__hint">{defaultUrl}</span>
                 ) : (
-                  <span className="field__hint">Default {meta.placeholderUrl}</span>
+                  <span className="field__hint">
+                    Default model: {item.default_model}
+                  </span>
                 )}
               </div>
 
@@ -875,7 +943,7 @@ export function SettingsModal({
                   {localProviders.length > 0 && (
                     <div className="settings-group">
                       <div className="settings-group__head">
-                        <h4 className="settings-group__heading">Local</h4>
+                        <h4 className="settings-group__heading">Local runners</h4>
                         <span className="settings-group__meta">No key needed</span>
                       </div>
                       <div className="settings-group--card">
@@ -895,6 +963,47 @@ export function SettingsModal({
                       </div>
                     </div>
                   )}
+
+                  <div className="settings-group">
+                    <div className="settings-group__head">
+                      <h4 className="settings-group__heading">Custom providers</h4>
+                      {customFormMode === null && (
+                        <ActionButton
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy}
+                          icon={<Plus size={13} strokeWidth={1.5} />}
+                          onClick={() => setCustomFormMode("new")}
+                        >
+                          Add provider
+                        </ActionButton>
+                      )}
+                    </div>
+
+                    {customFormMode !== null && (
+                      <div className="settings-group--card">
+                        <CustomProviderForm
+                          initial={customFormMode === "new" ? null : customFormMode}
+                          busy={busy}
+                          onSubmit={handleSaveCustomProvider}
+                          onCancel={() => setCustomFormMode(null)}
+                        />
+                      </div>
+                    )}
+
+                    {customProviders.length > 0 ? (
+                      <div className="settings-group--card">
+                        {customProviders.map(renderProviderRow)}
+                      </div>
+                    ) : (
+                      customFormMode === null && (
+                        <p className="settings-group__empty-hint">
+                          Add any OpenAI- or Anthropic-compatible gateway, local server, or proxy.
+                        </p>
+                      )
+                    )}
+                  </div>
                 </>
               )}
             </section>

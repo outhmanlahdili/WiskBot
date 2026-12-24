@@ -18,6 +18,7 @@ import type {
   SendMessageAck,
   TriggerRunResponse,
   UpdateBotConfigRequest,
+  UpsertCustomProviderRequest,
   WorkspaceInfo,
 } from "../types/bot";
 
@@ -117,6 +118,17 @@ export async function saveProviderSettings(
     baseUrl,
     apiKey,
   });
+}
+
+export async function upsertCustomProvider(
+  request: UpsertCustomProviderRequest,
+  apiKey: string | null,
+): Promise<ProviderSettingsSummary> {
+  return invoke<ProviderSettingsSummary>("upsert_custom_provider", { request, apiKey });
+}
+
+export async function deleteCustomProvider(provider: string): Promise<boolean> {
+  return invoke<boolean>("delete_custom_provider", { provider });
 }
 
 export async function checkProviderHealth(

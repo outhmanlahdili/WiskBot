@@ -15,9 +15,182 @@ use crate::validation::{validate_base_url, validate_model_id};
 pub const KNOWN_PROVIDERS: &[&str] = &[
     "ollama",
     "lmstudio",
-    "google_ai_studio",
-    "groq",
     "openrouter",
+    "groq",
+    "google_ai_studio",
+    "openai",
+    "anthropic",
+    "deepseek",
+    "mistral",
+    "xai",
+    "together",
+];
+
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderApiFormat {
+    Ollama,
+    Gemini,
+    Openai,
+    Anthropic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderCategory {
+    Local,
+    Cloud,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltinProviderSpec {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub category: ProviderCategory,
+    pub api_format: ProviderApiFormat,
+    pub default_base_url: &'static str,
+    pub official_host: Option<&'static str>,
+    pub env_vars: &'static [&'static str],
+    pub curated_models: &'static [&'static str],
+}
+
+const BUILTIN_PROVIDER_SPECS: &[BuiltinProviderSpec] = &[
+    BuiltinProviderSpec {
+        id: "ollama",
+        display_name: "Ollama",
+        category: ProviderCategory::Local,
+        api_format: ProviderApiFormat::Ollama,
+        default_base_url: "http://localhost:11434",
+        official_host: None,
+        env_vars: &[],
+        curated_models: &["llama3.2", "qwen2.5-coder", "gemma3", "deepseek-r1"],
+    },
+    BuiltinProviderSpec {
+        id: "lmstudio",
+        display_name: "LM Studio",
+        category: ProviderCategory::Local,
+        api_format: ProviderApiFormat::Openai,
+        default_base_url: "http://localhost:1234/v1",
+        official_host: None,
+        env_vars: &[],
+        curated_models: &["local-model"],
+    },
+    BuiltinProviderSpec {
+        id: "openrouter",
+        display_name: "OpenRouter",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Openai,
+        default_base_url: "https://openrouter.ai/api/v1",
+        official_host: Some("openrouter.ai"),
+        env_vars: &["OPENROUTER_API_KEY"],
+        curated_models: &[
+            "openrouter/free",
+            "z-ai/glm-5.3:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "google/gemma-4-31b-it:free",
+        ],
+    },
+    BuiltinProviderSpec {
+        id: "groq",
+        display_name: "Groq",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Openai,
+        default_base_url: "https://api.groq.com/openai/v1",
+        official_host: Some("api.groq.com"),
+        env_vars: &["GROQ_API_KEY"],
+        curated_models: &[
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "mixtral-8x7b-32768",
+            "gemma2-9b-it",
+        ],
+    },
+    BuiltinProviderSpec {
+        id: "google_ai_studio",
+        display_name: "Google AI Studio",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Gemini,
+        default_base_url: "https://generativelanguage.googleapis.com/v1beta",
+        official_host: Some("generativelanguage.googleapis.com"),
+        env_vars: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        curated_models: &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+    },
+    BuiltinProviderSpec {
+        id: "openai",
+        display_name: "OpenAI",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Openai,
+        default_base_url: "https://api.openai.com/v1",
+        official_host: Some("api.openai.com"),
+        env_vars: &["OPENAI_API_KEY"],
+        curated_models: &["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "o4-mini"],
+    },
+    BuiltinProviderSpec {
+        id: "anthropic",
+        display_name: "Anthropic",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Anthropic,
+        default_base_url: "https://api.anthropic.com/v1",
+        official_host: Some("api.anthropic.com"),
+        env_vars: &["ANTHROPIC_API_KEY"],
+        curated_models: &[
+            "claude-sonnet-4-5-20250929",
+            "claude-haiku-4-5-20251001",
+            "claude-opus-4-1-20250805",
+        ],
+    },
+    BuiltinProviderSpec {
+        id: "deepseek",
+        display_name: "DeepSeek",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Openai,
+        default_base_url: "https://api.deepseek.com/v1",
+        official_host: Some("api.deepseek.com"),
+        env_vars: &["DEEPSEEK_API_KEY"],
+        curated_models: &["deepseek-chat", "deepseek-reasoner"],
+    },
+    BuiltinProviderSpec {
+        id: "mistral",
+        display_name: "Mistral",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Openai,
+        default_base_url: "https://api.mistral.ai/v1",
+        official_host: Some("api.mistral.ai"),
+        env_vars: &["MISTRAL_API_KEY"],
+        curated_models: &[
+            "mistral-small-latest",
+            "mistral-large-latest",
+            "codestral-latest",
+        ],
+    },
+    BuiltinProviderSpec {
+        id: "xai",
+        display_name: "xAI",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Openai,
+        default_base_url: "https://api.x.ai/v1",
+        official_host: Some("api.x.ai"),
+        env_vars: &["XAI_API_KEY"],
+        curated_models: &["grok-3-mini", "grok-3"],
+    },
+    BuiltinProviderSpec {
+        id: "together",
+        display_name: "Together AI",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Openai,
+        default_base_url: "https://api.together.xyz/v1",
+        official_host: Some("api.together.xyz"),
+        env_vars: &["TOGETHER_API_KEY"],
+        curated_models: &[
+            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            "Qwen/Qwen2.5-Coder-32B-Instruct",
+            "deepseek-ai/DeepSeek-V3",
+        ],
+    },
 ];
 
 const MAX_STREAM_LINE_BYTES: usize = 256 * 1024;
@@ -36,9 +209,11 @@ pub struct ProviderMessage {
 #[derive(Clone)]
 pub struct ProviderRequestConfig {
     pub provider: String,
+    pub api_format: Option<ProviderApiFormat>,
     pub model_id: String,
     pub base_url: Option<String>,
     pub api_key: Option<String>,
+    pub requires_api_key: Option<bool>,
     pub temperature: f32,
 }
 
@@ -46,12 +221,14 @@ impl fmt::Debug for ProviderRequestConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProviderRequestConfig")
             .field("provider", &self.provider)
+            .field("api_format", &self.api_format)
             .field("model_id", &self.model_id)
             .field("base_url", &self.base_url)
             .field(
                 "api_key",
                 &self.api_key.as_ref().map(|_| "<redacted>"),
             )
+            .field("requires_api_key", &self.requires_api_key)
             .field("temperature", &self.temperature)
             .finish()
     }
@@ -70,37 +247,54 @@ pub struct ProviderHealth {
     pub key_source: String,
 }
 
+pub fn builtin_provider_spec(provider: &str) -> Option<&'static BuiltinProviderSpec> {
+    BUILTIN_PROVIDER_SPECS
+        .iter()
+        .find(|spec| spec.id == provider.trim())
+}
+
+pub fn is_builtin_provider(provider: &str) -> bool {
+    builtin_provider_spec(provider).is_some()
+}
+
+pub fn display_name_for_provider(provider: &str) -> &str {
+    builtin_provider_spec(provider)
+        .map(|s| s.display_name)
+        .unwrap_or(provider)
+}
+
+pub fn category_for_provider(provider: &str) -> ProviderCategory {
+    builtin_provider_spec(provider)
+        .map(|s| s.category)
+        .unwrap_or(ProviderCategory::Custom)
+}
+
+pub fn api_format_for_provider(provider: &str) -> ProviderApiFormat {
+    builtin_provider_spec(provider)
+        .map(|s| s.api_format)
+        .unwrap_or(ProviderApiFormat::Openai)
+}
+
 pub fn default_base_url_for_provider(provider: &str) -> &'static str {
-    match provider {
-        "ollama" => "http://localhost:11434",
-        "lmstudio" => "http://localhost:1234/v1",
-        "groq" => "https://api.groq.com/openai/v1",
-        "openrouter" => "https://openrouter.ai/api/v1",
-        "google_ai_studio" => "https://generativelanguage.googleapis.com/v1beta",
-        _ => "http://localhost:11434",
-    }
+    builtin_provider_spec(provider)
+        .map(|s| s.default_base_url)
+        .unwrap_or("http://localhost:11434")
 }
 
 pub fn official_host_for_provider(provider: &str) -> Option<&'static str> {
-    match provider {
-        "google_ai_studio" => Some("generativelanguage.googleapis.com"),
-        "groq" => Some("api.groq.com"),
-        "openrouter" => Some("openrouter.ai"),
-        _ => None,
-    }
+    builtin_provider_spec(provider).and_then(|s| s.official_host)
 }
 
 pub fn provider_requires_api_key(provider: &str) -> bool {
-    official_host_for_provider(provider).is_some()
+    builtin_provider_spec(provider)
+        .map(|s| s.category == ProviderCategory::Cloud)
+        .unwrap_or(false)
 }
 
 pub fn env_api_key_for_provider(provider: &str) -> Option<String> {
-    let candidates: &[&str] = match provider {
-        "google_ai_studio" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "groq" => &["GROQ_API_KEY"],
-        "openrouter" => &["OPENROUTER_API_KEY"],
-        _ => &[],
-    };
+    let candidates = builtin_provider_spec(provider)
+        .map(|s| s.env_vars)
+        .unwrap_or(&[]);
     for name in candidates {
         if let Ok(val) = std::env::var(name) {
             let trimmed = val.trim();
@@ -113,27 +307,16 @@ pub fn env_api_key_for_provider(provider: &str) -> Option<String> {
 }
 
 pub fn curated_models_for_provider(provider: &str) -> Vec<String> {
-    match provider {
-        "google_ai_studio" => vec![
-            "gemini-2.5-flash".to_string(),
-            "gemini-2.5-pro".to_string(),
-            "gemini-2.0-flash".to_string(),
-        ],
-        "groq" => vec![
-            "llama-3.3-70b-versatile".to_string(),
-            "llama-3.1-8b-instant".to_string(),
-            "mixtral-8x7b-32768".to_string(),
-            "gemma2-9b-it".to_string(),
-        ],
-        "openrouter" => vec![
-            "openrouter/free".to_string(),
-            "z-ai/glm-5.3:free".to_string(),
-            "nvidia/nemotron-3.5-lightning:free".to_string(),
-            "google/gemma-4-31b-it:free".to_string(),
-        ],
-        "lmstudio" => vec!["local-model".to_string()],
-        _ => vec!["llama3.2".to_string(), "qwen2.5-coder".to_string()],
-    }
+    builtin_provider_spec(provider)
+        .map(|s| s.curated_models.iter().map(|m| (*m).to_string()).collect())
+        .unwrap_or_else(|| vec!["llama3.2".to_string(), "qwen2.5-coder".to_string()])
+}
+
+pub fn default_model_for_provider(provider: &str) -> String {
+    curated_models_for_provider(provider)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "llama3.2".to_string())
 }
 
 fn select_catalog_models(provider: &str, raw_ids: Vec<String>, limit: usize) -> Vec<String> {
@@ -143,30 +326,94 @@ fn select_catalog_models(provider: &str, raw_ids: Vec<String>, limit: usize) -> 
         .filter(|id| validate_model_id(provider, id).is_ok() && seen.insert(id.clone()))
         .collect();
 
-    if provider != "openrouter" {
-        return valid.into_iter().take(limit).collect();
+    if provider == "openrouter" {
+        let mut router_free = Vec::new();
+        let mut tagged_free = Vec::new();
+        let mut paid = Vec::new();
+
+        for id in valid {
+            if id == "openrouter/free" {
+                router_free.push(id);
+            } else if id.ends_with(":free") && !id.starts_with("scaledown/toolcall") {
+                tagged_free.push(id);
+            } else {
+                paid.push(id);
+            }
+        }
+
+        return router_free
+            .into_iter()
+            .chain(tagged_free)
+            .chain(paid)
+            .take(limit)
+            .collect();
     }
 
-    let mut router_free = Vec::new();
-    let mut tagged_free = Vec::new();
-    let mut paid = Vec::new();
+    if provider == "openai" {
+        let chat_only: Vec<String> = valid
+            .iter()
+            .filter(|id| {
+                let lower = id.to_ascii_lowercase();
+                !lower.contains("embedding")
+                    && !lower.contains("whisper")
+                    && !lower.contains("tts")
+                    && !lower.contains("dall-e")
+                    && !lower.contains("moderation")
+                    && !lower.contains("babbage")
+                    && !lower.contains("davinci")
+                    && !lower.contains("transcribe")
+                    && !lower.contains("realtime")
+                    && !lower.contains("sora")
+                    && !lower.contains("audio")
+                    && !lower.contains("image")
+            })
+            .cloned()
+            .collect();
+        let pool = if chat_only.is_empty() { valid } else { chat_only };
+        let mut preferred = Vec::new();
+        let mut other = Vec::new();
+        for id in pool {
+            if id.starts_with("gpt-4")
+                || id.starts_with("gpt-5")
+                || id.starts_with("o1")
+                || id.starts_with("o3")
+                || id.starts_with("o4")
+            {
+                preferred.push(id);
+            } else {
+                other.push(id);
+            }
+        }
+        return preferred.into_iter().chain(other).take(limit).collect();
+    }
 
-    for id in valid {
-        if id == "openrouter/free" {
-            router_free.push(id);
-        } else if id.ends_with(":free") && !id.starts_with("scaledown/toolcall") {
-            tagged_free.push(id);
-        } else {
-            paid.push(id);
+    valid.into_iter().take(limit).collect()
+}
+
+fn merge_models(
+    discovered: Vec<String>,
+    fallback: &[String],
+    provider: &str,
+    limit: usize,
+) -> Vec<String> {
+    let mut merged = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in discovered
+        .into_iter()
+        .chain(fallback.iter().cloned())
+    {
+        let trimmed = id.trim().to_string();
+        if !trimmed.is_empty()
+            && validate_model_id(provider, &trimmed).is_ok()
+            && seen.insert(trimmed.clone())
+        {
+            merged.push(trimmed);
+            if merged.len() >= limit {
+                break;
+            }
         }
     }
-
-    router_free
-        .into_iter()
-        .chain(tagged_free)
-        .chain(paid)
-        .take(limit)
-        .collect()
+    merged
 }
 
 fn shared_http_client() -> Result<&'static Client, CoreError> {
@@ -190,10 +437,19 @@ pub fn resolve_and_validate_provider_url(
     provider: &str,
     custom: Option<&str>,
 ) -> Result<String, CoreError> {
-    let raw = custom
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| default_base_url_for_provider(provider));
+    let trimmed_custom = custom.map(str::trim).filter(|s| !s.is_empty());
+    let raw = match trimmed_custom {
+        Some(url) => url,
+        None => {
+            if let Some(spec) = builtin_provider_spec(provider) {
+                spec.default_base_url
+            } else {
+                return Err(CoreError::Validation(format!(
+                    "Custom provider '{provider}' requires an endpoint Base URL"
+                )));
+            }
+        }
+    };
     validate_base_url(raw)?;
 
     let parsed = Url::parse(raw).map_err(|_| {
@@ -219,9 +475,48 @@ pub async fn check_provider_health(
     api_key: Option<&str>,
     key_source: &str,
 ) -> Result<ProviderHealth, CoreError> {
+    check_provider_health_with_options(
+        provider,
+        None,
+        custom_base_url,
+        api_key,
+        None,
+        &[],
+        None,
+        key_source,
+    )
+    .await
+}
+
+/// Checks reachability and model catalog for built-in or custom providers.
+#[allow(clippy::too_many_arguments)]
+pub async fn check_provider_health_with_options(
+    provider: &str,
+    api_format_override: Option<ProviderApiFormat>,
+    custom_base_url: Option<&str>,
+    api_key: Option<&str>,
+    requires_key_override: Option<bool>,
+    configured_models: &[String],
+    display_name_override: Option<&str>,
+    key_source: &str,
+) -> Result<ProviderHealth, CoreError> {
     let base_url = resolve_and_validate_provider_url(provider, custom_base_url)?;
-    let requires_key = provider_requires_api_key(provider);
+    let api_format = api_format_override.unwrap_or_else(|| api_format_for_provider(provider));
+    let is_builtin = is_builtin_provider(provider);
+    let requires_key = requires_key_override.unwrap_or_else(|| provider_requires_api_key(provider));
     let has_key = api_key.map(|k| !k.trim().is_empty()).unwrap_or(false);
+    let label = display_name_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| display_name_for_provider(provider));
+
+    let fallback_models: Vec<String> = if !configured_models.is_empty() {
+        configured_models.to_vec()
+    } else if is_builtin {
+        curated_models_for_provider(provider)
+    } else {
+        Vec::new()
+    };
 
     if requires_key && !has_key {
         return Ok(ProviderHealth {
@@ -229,8 +524,8 @@ pub async fn check_provider_health(
             base_url,
             available: false,
             auth_error: false,
-            status_message: "API key required (add in Provider Settings or env var)".to_string(),
-            models: curated_models_for_provider(provider),
+            status_message: "API key required (add in Providers & Keys or env var)".to_string(),
+            models: fallback_models,
             requires_api_key: true,
             has_api_key: false,
             key_source: key_source.to_string(),
@@ -239,8 +534,8 @@ pub async fn check_provider_health(
 
     let client = shared_http_client()?;
 
-    match provider {
-        "ollama" => {
+    match api_format {
+        ProviderApiFormat::Ollama => {
             let url = format!("{base_url}/api/tags");
             match client
                 .get(&url)
@@ -303,7 +598,7 @@ pub async fn check_provider_health(
                 }),
             }
         }
-        "google_ai_studio" => {
+        ProviderApiFormat::Gemini => {
             let url = format!("{base_url}/models");
             let mut req = client.get(&url).timeout(Duration::from_secs(8));
             if let Some(key) = api_key {
@@ -334,20 +629,17 @@ pub async fn check_provider_health(
                         })
                         .unwrap_or_default();
                     if models.is_empty() {
-                        models = curated_models_for_provider(provider);
+                        models = fallback_models;
                     }
                     Ok(ProviderHealth {
                         provider: provider.to_string(),
                         base_url,
                         available: true,
                         auth_error: false,
-                        status_message: format!(
-                            "Google AI Studio connected ({} models)",
-                            models.len()
-                        ),
+                        status_message: format!("{label} connected ({} models)", models.len()),
                         models,
-                        requires_api_key: true,
-                        has_api_key: true,
+                        requires_api_key: requires_key,
+                        has_api_key: has_key,
                         key_source: key_source.to_string(),
                     })
                 }
@@ -360,13 +652,13 @@ pub async fn check_provider_health(
                         available: false,
                         auth_error: is_auth,
                         status_message: if is_auth {
-                            format!("Google AI Studio authentication failed (HTTP {status})")
+                            format!("{label} authentication failed (HTTP {status})")
                         } else {
-                            format!("Google AI Studio returned HTTP {status}")
+                            format!("{label} returned HTTP {status}")
                         },
-                        models: curated_models_for_provider(provider),
-                        requires_api_key: true,
-                        has_api_key: true,
+                        models: fallback_models,
+                        requires_api_key: requires_key,
+                        has_api_key: has_key,
                         key_source: key_source.to_string(),
                     })
                 }
@@ -375,16 +667,112 @@ pub async fn check_provider_health(
                     base_url,
                     available: false,
                     auth_error: false,
-                    status_message: "Could not reach Google AI Studio endpoint".to_string(),
-                    models: curated_models_for_provider(provider),
-                    requires_api_key: true,
-                    has_api_key: true,
+                    status_message: format!("Could not reach {label} endpoint"),
+                    models: fallback_models,
+                    requires_api_key: requires_key,
+                    has_api_key: has_key,
                     key_source: key_source.to_string(),
                 }),
             }
         }
-        // LM Studio, Groq, OpenRouter, or custom OpenAI-compatible endpoints
-        _ => {
+        ProviderApiFormat::Anthropic => {
+            let url = format!("{base_url}/models");
+            let mut req = client
+                .get(&url)
+                .timeout(Duration::from_secs(8))
+                .header("anthropic-version", ANTHROPIC_VERSION);
+            if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+                req = req.header("x-api-key", key);
+            }
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let body = read_bounded_json(resp, MAX_HEALTH_BODY_BYTES).await;
+                    let raw_models: Vec<String> = body
+                        .get("data")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|m| m.get("id").and_then(|n| n.as_str()))
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let discovered = select_catalog_models(provider, raw_models, 40);
+                    let models = if is_builtin {
+                        if discovered.is_empty() {
+                            fallback_models
+                        } else {
+                            discovered
+                        }
+                    } else {
+                        merge_models(discovered, &fallback_models, provider, 48)
+                    };
+                    let status_message = if models.is_empty() {
+                        format!("{label} online (no models returned)")
+                    } else {
+                        format!("{label} connected ({} models)", models.len())
+                    };
+                    Ok(ProviderHealth {
+                        provider: provider.to_string(),
+                        base_url,
+                        available: true,
+                        auth_error: false,
+                        status_message,
+                        models,
+                        requires_api_key: requires_key,
+                        has_api_key: has_key,
+                        key_source: key_source.to_string(),
+                    })
+                }
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let is_auth = status == 401 || status == 403;
+                    // Some Anthropic-compatible third-party gateways omit `/v1/models` and return 404/405.
+                    if !is_builtin && (status == 404 || status == 405) {
+                        return Ok(ProviderHealth {
+                            provider: provider.to_string(),
+                            base_url,
+                            available: true,
+                            auth_error: false,
+                            status_message: format!(
+                                "{label} reachable (using configured models; /models returned HTTP {status})"
+                            ),
+                            models: fallback_models,
+                            requires_api_key: requires_key,
+                            has_api_key: has_key,
+                            key_source: key_source.to_string(),
+                        });
+                    }
+                    Ok(ProviderHealth {
+                        provider: provider.to_string(),
+                        base_url,
+                        available: false,
+                        auth_error: is_auth,
+                        status_message: if is_auth {
+                            format!("{label} authentication failed (HTTP {status}) — check your API key")
+                        } else {
+                            format!("{label} returned HTTP {status}")
+                        },
+                        models: fallback_models,
+                        requires_api_key: requires_key,
+                        has_api_key: has_key,
+                        key_source: key_source.to_string(),
+                    })
+                }
+                Err(_) => Ok(ProviderHealth {
+                    provider: provider.to_string(),
+                    base_url,
+                    available: false,
+                    auth_error: false,
+                    status_message: format!("Could not reach {label} endpoint"),
+                    models: fallback_models,
+                    requires_api_key: requires_key,
+                    has_api_key: has_key,
+                    key_source: key_source.to_string(),
+                }),
+            }
+        }
+        ProviderApiFormat::Openai => {
             let url = format!("{base_url}/models");
             let mut req = client.get(&url).timeout(Duration::from_secs(8));
             if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -408,15 +796,17 @@ pub async fn check_provider_health(
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let mut models = select_catalog_models(provider, raw_models, 40);
-                    if models.is_empty() && provider != "lmstudio" {
-                        models = curated_models_for_provider(provider);
-                    }
-                    let label = match provider {
-                        "lmstudio" => "LM Studio",
-                        "groq" => "Groq",
-                        "openrouter" => "OpenRouter",
-                        _ => provider,
+                    let discovered = select_catalog_models(provider, raw_models, 40);
+                    let models = if provider == "lmstudio" {
+                        discovered
+                    } else if is_builtin {
+                        if discovered.is_empty() {
+                            fallback_models
+                        } else {
+                            discovered
+                        }
+                    } else {
+                        merge_models(discovered, &fallback_models, provider, 48)
                     };
                     let status_message = if models.is_empty() {
                         if provider == "lmstudio" {
@@ -442,6 +832,21 @@ pub async fn check_provider_health(
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let is_auth = status == 401 || status == 403;
+                    if !is_builtin && (status == 404 || status == 405) {
+                        return Ok(ProviderHealth {
+                            provider: provider.to_string(),
+                            base_url,
+                            available: true,
+                            auth_error: false,
+                            status_message: format!(
+                                "{label} reachable (using configured models; /models returned HTTP {status})"
+                            ),
+                            models: fallback_models,
+                            requires_api_key: requires_key,
+                            has_api_key: has_key,
+                            key_source: key_source.to_string(),
+                        });
+                    }
                     Ok(ProviderHealth {
                         provider: provider.to_string(),
                         base_url,
@@ -450,9 +855,13 @@ pub async fn check_provider_health(
                         status_message: if is_auth {
                             format!("Authentication failed (HTTP {status}) — check your API key")
                         } else {
-                            format!("Provider returned HTTP {status}")
+                            format!("{label} returned HTTP {status}")
                         },
-                        models: curated_models_for_provider(provider),
+                        models: if provider == "lmstudio" {
+                            Vec::new()
+                        } else {
+                            fallback_models
+                        },
                         requires_api_key: requires_key,
                         has_api_key: has_key,
                         key_source: key_source.to_string(),
@@ -466,12 +875,12 @@ pub async fn check_provider_health(
                     status_message: if provider == "lmstudio" {
                         "LM Studio offline — enable Local Server on port 1234".to_string()
                     } else {
-                        format!("Could not reach {provider} endpoint")
+                        format!("Could not reach {label} endpoint")
                     },
                     models: if provider == "lmstudio" {
                         Vec::new()
                     } else {
-                        curated_models_for_provider(provider)
+                        fallback_models
                     },
                     requires_api_key: requires_key,
                     has_api_key: has_key,
@@ -501,23 +910,29 @@ where
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if provider_requires_api_key(&cfg.provider) && api_key.is_none() {
+    let requires_key = cfg
+        .requires_api_key
+        .unwrap_or_else(|| provider_requires_api_key(&cfg.provider));
+    if requires_key && api_key.is_none() {
         return Err(CoreError::Provider {
             provider: cfg.provider.clone(),
             message: format!(
-                "Missing API key for '{}'. Add one in Provider Settings or set its environment variable.",
+                "Missing API key for '{}'. Add one in Providers & Keys or set its environment variable.",
                 cfg.provider
             ),
         });
     }
 
+    let format = cfg
+        .api_format
+        .unwrap_or_else(|| api_format_for_provider(&cfg.provider));
     let client = shared_http_client()?;
 
-    match cfg.provider.as_str() {
-        "ollama" => {
+    match format {
+        ProviderApiFormat::Ollama => {
             stream_ollama(client, &base_url, cfg, messages, cancel, &mut on_chunk).await
         }
-        "google_ai_studio" => {
+        ProviderApiFormat::Gemini => {
             stream_gemini(
                 client,
                 &base_url,
@@ -529,7 +944,19 @@ where
             )
             .await
         }
-        _ => {
+        ProviderApiFormat::Anthropic => {
+            stream_anthropic(
+                client,
+                &base_url,
+                api_key,
+                cfg,
+                messages,
+                cancel,
+                &mut on_chunk,
+            )
+            .await
+        }
+        ProviderApiFormat::Openai => {
             stream_openai_compat(
                 client,
                 &base_url,
@@ -724,6 +1151,92 @@ where
         &cfg.provider,
         cancel,
         parse_gemini_sse_line,
+        on_chunk,
+    )
+    .await
+}
+
+async fn stream_anthropic<F>(
+    client: &Client,
+    base_url: &str,
+    api_key: Option<&str>,
+    cfg: &ProviderRequestConfig,
+    messages: &[ProviderMessage],
+    cancel: CancellationToken,
+    on_chunk: &mut F,
+) -> Result<String, CoreError>
+where
+    F: FnMut(&str),
+{
+    let url = format!("{base_url}/messages");
+
+    let mut system_parts = Vec::new();
+    let mut coalesced: Vec<(&'static str, String)> = Vec::new();
+
+    for msg in messages {
+        match msg.role {
+            ChatRole::System => {
+                if !msg.content.trim().is_empty() {
+                    system_parts.push(msg.content.as_str());
+                }
+            }
+            ChatRole::User | ChatRole::Assistant => {
+                let role = if msg.role == ChatRole::User {
+                    "user"
+                } else {
+                    "assistant"
+                };
+                if coalesced.is_empty() && role == "assistant" {
+                    continue;
+                }
+                if let Some((last_role, last_text)) = coalesced.last_mut() {
+                    if *last_role == role {
+                        last_text.push_str("\n\n");
+                        last_text.push_str(&msg.content);
+                        continue;
+                    }
+                }
+                coalesced.push((role, msg.content.clone()));
+            }
+        }
+    }
+
+    if coalesced.is_empty() {
+        coalesced.push(("user", "Continue.".to_string()));
+    }
+
+    let payload_messages: Vec<serde_json::Value> = coalesced
+        .into_iter()
+        .map(|(role, content)| json!({ "role": role, "content": content }))
+        .collect();
+
+    let mut body = json!({
+        "model": cfg.model_id,
+        "max_tokens": ANTHROPIC_DEFAULT_MAX_TOKENS,
+        "temperature": cfg.temperature.clamp(0.0, 1.0),
+        "stream": true,
+        "messages": payload_messages,
+    });
+
+    if !system_parts.is_empty() {
+        body["system"] = json!(system_parts.join("\n\n"));
+    }
+
+    let mut req = client
+        .post(&url)
+        .header("anthropic-version", ANTHROPIC_VERSION)
+        .json(&body);
+    if let Some(key) = api_key {
+        req = req.header("x-api-key", key);
+    }
+
+    let response = send_cancellable(req, &cfg.provider, &cancel).await?;
+    let provider_name = cfg.provider.clone();
+    stream_lines_from_response(
+        response,
+        &cfg.provider,
+        cancel,
+        move |line| parse_anthropic_sse_line(line, &provider_name),
         on_chunk,
     )
     .await
@@ -1046,6 +1559,49 @@ pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Option<String>, CoreEr
     }
 }
 
+pub(crate) fn parse_anthropic_sse_line(
+    line: &str,
+    provider: &str,
+) -> Result<Option<String>, CoreError> {
+    let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+        return Ok(None);
+    };
+    if data.is_empty() || data == "[DONE]" {
+        return Ok(None);
+    }
+
+    let value: serde_json::Value = match serde_json::from_str(data) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+
+    if value.get("type").and_then(|v| v.as_str()) == Some("error")
+        || value.get("error").is_some()
+    {
+        let message = value
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Provider stream returned an error");
+        return Err(CoreError::Provider {
+            provider: provider.to_string(),
+            message: message.to_string(),
+        });
+    }
+
+    if value.get("type").and_then(|v| v.as_str()) == Some("content_block_delta")
+        && value.pointer("/delta/type").and_then(|v| v.as_str()) == Some("text_delta")
+    {
+        let text = value
+            .pointer("/delta/text")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        return Ok(text);
+    }
+
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1134,18 +1690,34 @@ mod tests {
     #[test]
     fn host_pins_byok_providers_and_rejects_gemini_path_injection() {
         // Untrusted base_url for a hosted BYOK provider must be rejected.
-        let exfil = resolve_and_validate_provider_url(
-            "google_ai_studio",
-            Some("https://attacker.example/v1beta"),
-        );
-        assert!(matches!(exfil, Err(CoreError::Validation(_))));
+        for (provider, valid_url) in [
+            ("google_ai_studio", "https://generativelanguage.googleapis.com/v1beta"),
+            ("openai", "https://api.openai.com/v1"),
+            ("anthropic", "https://api.anthropic.com/v1"),
+            ("deepseek", "https://api.deepseek.com/v1"),
+            ("mistral", "https://api.mistral.ai/v1"),
+            ("xai", "https://api.x.ai/v1"),
+            ("together", "https://api.together.xyz/v1"),
+        ] {
+            let exfil = resolve_and_validate_provider_url(
+                provider,
+                Some("https://attacker.example/v1"),
+            );
+            assert!(
+                matches!(exfil, Err(CoreError::Validation(_))),
+                "Expected host pinning rejection for {provider}"
+            );
 
-        // Official host succeeds.
-        let ok = resolve_and_validate_provider_url(
-            "google_ai_studio",
-            Some("https://generativelanguage.googleapis.com/v1beta"),
-        );
-        assert!(ok.is_ok());
+            let ok = resolve_and_validate_provider_url(provider, Some(valid_url));
+            assert!(ok.is_ok(), "Expected official host accepted for {provider}");
+        }
+
+        // Custom / non-builtin provider without base_url must return Validation error instead of falling back to Ollama.
+        assert!(matches!(
+            resolve_and_validate_provider_url("custom-proxy", None),
+            Err(CoreError::Validation(_))
+        ));
+        assert!(resolve_and_validate_provider_url("custom-proxy", Some("https://my-proxy.example/v1")).is_ok());
 
         // Path traversal / query injection in Gemini model_id rejected.
         assert!(validate_model_id("google_ai_studio", "../../v1/files?x=1#").is_err());
@@ -1155,14 +1727,35 @@ mod tests {
         // Debug impl must redact API keys.
         let cfg = ProviderRequestConfig {
             provider: "groq".to_string(),
+            api_format: None,
             model_id: "llama-3.3-70b-versatile".to_string(),
             base_url: None,
             api_key: Some("gsk_super_secret_key".to_string()),
+            requires_api_key: None,
             temperature: 0.7,
         };
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("gsk_super_secret_key"));
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn parses_anthropic_sse_text_delta_and_error() {
+        let delta = parse_anthropic_sse_line(
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello Claude"}}"#,
+            "anthropic",
+        )
+        .expect("parse");
+        assert_eq!(delta.as_deref(), Some("Hello Claude"));
+
+        let event_line = parse_anthropic_sse_line("event: content_block_delta", "anthropic").expect("ignore");
+        assert!(event_line.is_none());
+
+        let err = parse_anthropic_sse_line(
+            r#"data: {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+            "anthropic",
+        );
+        assert!(matches!(err, Err(CoreError::Provider { .. })));
     }
 
     #[test]

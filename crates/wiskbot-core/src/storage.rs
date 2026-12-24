@@ -630,7 +630,7 @@ impl BotStore {
     }
 }
 
-fn ensure_dir(path: &Path) -> Result<(), CoreError> {
+pub(crate) fn ensure_dir(path: &Path) -> Result<(), CoreError> {
     fs::create_dir_all(path).map_err(|source| CoreError::Io {
         path: path.to_string_lossy().to_string(),
         source,

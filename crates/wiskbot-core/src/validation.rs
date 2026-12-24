@@ -351,7 +351,7 @@ pub fn validate_markdown_size(content: &str, file: &str) -> Result<(), CoreError
     Ok(())
 }
 
-fn validate_single_line_field(
+pub(crate) fn validate_single_line_field(
     label: &str,
     value: &str,
     min_chars: usize,

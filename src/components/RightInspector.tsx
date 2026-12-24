@@ -28,11 +28,14 @@ import type {
   ExecutionTarget,
   InspectorTab,
   PermissionMode,
+  ProviderSettingsSummary,
   RoutineConfig,
   ScheduleValidationResult,
   UpdateBotConfigRequest,
 } from "../types/bot";
+import { defaultModelFor, providerLabel, providerOptions } from "../utils/providers";
 import { BotAvatar } from "./BotAvatar";
+import { ProviderLogo } from "./ProviderLogo";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
 import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
@@ -49,14 +52,6 @@ import {
 import { Switch } from "@/components/ui/switch-clean";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-
-const PRESET_PROVIDERS = [
-  { value: "ollama", label: "Ollama (Local)" },
-  { value: "lmstudio", label: "LM Studio (Local)" },
-  { value: "google_ai_studio", label: "Google AI Studio" },
-  { value: "groq", label: "Groq" },
-  { value: "openrouter", label: "OpenRouter" },
-];
 
 const SCHEDULE_PRESETS = [
   { label: "15m", expr: "@every 15m" },
@@ -124,6 +119,7 @@ interface RightInspectorProps {
   activeTab: InspectorTab;
   busy: boolean;
   rawConfigError: string | null;
+  providers?: ProviderSettingsSummary[];
   daemonStatus: DaemonStatusResponse | null;
   runningRoutines: Record<string, boolean>;
   onClose: () => void;
@@ -145,6 +141,7 @@ export function RightInspector({
   activeTab,
   busy,
   rawConfigError,
+  providers,
   daemonStatus,
   runningRoutines,
   onClose,
@@ -368,9 +365,11 @@ export function RightInspector({
     onDirtyChange(anyDirty);
   }, [anyDirty, onDirtyChange]);
 
+  const allProviders = useMemo(() => providerOptions(providers), [providers]);
+
   const isCustomProvider = useMemo(
-    () => provider.trim().length > 0 && !PRESET_PROVIDERS.some((p) => p.value === provider),
-    [provider],
+    () => provider.trim().length > 0 && !allProviders.some((p) => p.value === provider),
+    [provider, allProviders],
   );
 
   const daemonBotInfo = useMemo(
@@ -681,8 +680,12 @@ export function RightInspector({
                   >
                     <span className="inspector-summary-row__label">Model</span>
                     <span className="inspector-summary-row__right">
-                      <span className="inspector-summary-row__val inspector-summary-row__val--mono">
-                        {modelId}
+                      <span
+                        className="inspector-summary-row__val inspector-summary-row__val--mono inline-flex items-center gap-1.5"
+                        title={providerLabel(providers, provider)}
+                      >
+                        <ProviderLogo provider={provider} size={13} />
+                        <span className="truncate">{modelId}</span>
                       </span>
                       {expandedGroup === "model" ? (
                         <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -956,18 +959,35 @@ export function RightInspector({
                         <label className="field__label" htmlFor="bot-provider-select">
                           Provider
                         </label>
-                        <Select value={provider} onValueChange={setProvider}>
+                        <Select
+                          value={provider}
+                          onValueChange={(nextProvider) => {
+                            const prevDefault = defaultModelFor(providers, provider);
+                            setProvider(nextProvider);
+                            if (!modelId.trim() || modelId === prevDefault) {
+                              setModelId(defaultModelFor(providers, nextProvider));
+                            }
+                          }}
+                        >
                           <SelectTrigger id="bot-provider-select" className="w-full">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {PRESET_PROVIDERS.map((opt) => (
+                            {allProviders.map((opt) => (
                               <SelectItem key={opt.value} value={opt.value}>
-                                {opt.label}
+                                <span className="provider-option-row">
+                                  <ProviderLogo provider={opt.value} size={14} />
+                                  <span className="truncate">{opt.label}</span>
+                                </span>
                               </SelectItem>
                             ))}
                             {isCustomProvider && (
-                              <SelectItem value={provider}>{provider} (Custom)</SelectItem>
+                              <SelectItem value={provider}>
+                                <span className="provider-option-row">
+                                  <ProviderLogo provider={provider} size={14} />
+                                  <span className="truncate">{provider} (Custom)</span>
+                                </span>
+                              </SelectItem>
                             )}
                           </SelectContent>
                         </Select>
