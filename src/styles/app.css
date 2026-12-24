@@ -1781,6 +1781,7 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
 
 .md-code-block {
   position: relative;
+  max-width: 100%;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   background: var(--bg-code);
@@ -5777,13 +5778,18 @@ button.creator-btn--primary:disabled {
 }
 
 .chat-bubble--assistant {
-  width: 100%;
+  width: fit-content;
   max-width: min(68ch, calc(100% - 34px));
-  border-radius: 0;
-  background: transparent;
+  border-radius: 18px;
+  background: var(--bg-bubble);
   color: var(--text-primary);
   border: none;
-  padding: 2px 0 0;
+  padding: 11px 16px;
+}
+
+.chat-bubble--assistant .md-content {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .chat-bubble--assistant .md-content > :first-child {
@@ -5892,10 +5898,6 @@ button.creator-btn--primary:disabled {
 .workspace-shell[data-density="compact"] .chat-bubble {
   padding: 8px 13px;
   font-size: 13.5px;
-}
-
-.workspace-shell[data-density="compact"] .chat-bubble--assistant {
-  padding: 2px 0 0;
 }
 
 .workspace-shell[data-density="compact"] .md-content {
