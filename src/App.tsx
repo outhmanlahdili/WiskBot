@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { AlertTriangle, Check, X } from "@/components/icons";
 import {
   checkProviderHealth,
   clearChatHistory,
@@ -53,6 +52,12 @@ import {
   type SettingsSection,
 } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import {
+  ToastViewport,
+  type ToastAction,
+  type ToastItem,
+  type ToastKind,
+} from "./components/ToastViewport";
 import type {
   ApprovalDecision,
   BotDetails,
@@ -77,11 +82,6 @@ import type {
   UpsertCustomProviderRequest,
   WorkspaceInfo,
 } from "./types/bot";
-
-interface ToastState {
-  kind: "success" | "error";
-  message: string;
-}
 
 interface StreamBuffer {
   streamId: string;
@@ -155,7 +155,8 @@ export function App() {
   const [modalError, setModalError] = useState<string | null>(null);
   const [pendingNav, setPendingNav] = useState<PendingNavigation | null>(null);
   const [runtimeWarning, setRuntimeWarning] = useState<string | null>(null);
-  const [toast, setToast] = useState<ToastState | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeqRef = useRef(0);
 
   const selectReqRef = useRef(0);
   const selectedBotIdRef = useRef<string | null>(null);
@@ -181,17 +182,17 @@ export function App() {
     window.localStorage.setItem("wiskbot-theme", theme);
   }, [theme]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timeoutMs = toast.kind === "error" ? 6000 : 3200;
-    const timer = window.setTimeout(() => setToast(null), timeoutMs);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
-
-
-  const showToast = useCallback((kind: "success" | "error", message: string) => {
-    setToast({ kind, message });
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const showToast = useCallback(
+    (kind: ToastKind, message: string, action?: ToastAction) => {
+      const id = ++toastSeqRef.current;
+      setToasts((prev) => [...prev.slice(-2), { id, kind, message, action }]);
+    },
+    [],
+  );
 
   const refreshProviderHealth = useCallback(
     async (provider: string, baseUrl?: string | null) => {
@@ -500,7 +501,7 @@ export function App() {
         setBudgetByBot((prev) => ({ ...prev, [bot_id]: context_budget }));
         setStreamAnnouncement(cancelled ? "Generation stopped." : "Response complete.");
         if (cancelled) {
-          showToast("success", "Generation stopped");
+          showToast("info", "Generation stopped");
         }
       });
       if (!active) {
@@ -642,7 +643,7 @@ export function App() {
         setModalOpen(false);
         setInspectorTab("details");
         await refreshWorkspace(created.id);
-        showToast("success", `Created bots/${created.id}/`);
+        showToast("success", `Created ${created.config?.name || created.id}`);
       } catch (err) {
         setModalError(formatBackendError(err));
       } finally {
@@ -671,7 +672,7 @@ export function App() {
           );
         }
         void refreshDaemonState();
-        showToast("success", "Saved config.json");
+        showToast("success", "Bot settings saved");
         return true;
       } catch (err) {
         showToast("error", formatBackendError(err));
@@ -702,7 +703,7 @@ export function App() {
           );
         }
         void refreshDaemonState();
-        showToast("success", "Validated and saved config.json");
+        showToast("success", "Config validated and saved");
         return true;
       } catch (err) {
         const msg = formatBackendError(err);
@@ -724,7 +725,7 @@ export function App() {
         setActiveBot(updated);
         const budget = await getContextBudget(botId);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
-        showToast("success", "Saved SKILL.md");
+        showToast("success", "Instructions saved");
         return true;
       } catch (err) {
         showToast("error", formatBackendError(err));
@@ -744,7 +745,7 @@ export function App() {
         setActiveBot(updated);
         const budget = await getContextBudget(botId);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
-        showToast("success", "Saved MEMORY.md");
+        showToast("success", "Memory saved");
         return true;
       } catch (err) {
         showToast("error", formatBackendError(err));
@@ -787,7 +788,7 @@ export function App() {
         await refreshWorkspace(null);
         void refreshDaemonState();
         setInspectorTab("details");
-        showToast("success", `Deleted bots/${botId}/`);
+        showToast("success", "Bot deleted");
       } catch (err) {
         showToast("error", formatBackendError(err));
       } finally {
@@ -956,7 +957,7 @@ export function App() {
           prev.map((item) => (item.provider === provider ? updated : item)),
         );
         await refreshProviderHealth(provider, updated.base_url);
-        showToast("success", `Removed ${provider} key from OS Keyring`);
+        showToast("success", `Removed ${provider} key`);
         return true;
       } catch (err) {
         showToast("error", formatBackendError(err));
@@ -1034,7 +1035,7 @@ export function App() {
             delete next[botId];
             return next;
           });
-          showToast("error", "Approval request expired or was already cancelled.");
+          showToast("warning", "Approval expired or was already cancelled");
         }
       } catch (err) {
         showToast("error", formatBackendError(err));
@@ -1046,7 +1047,7 @@ export function App() {
   );
   const handleToggleDaemon = useCallback(async () => {
     if (!isTauriRuntime()) {
-      showToast("error", "Starting wiskbot-daemon requires the Tauri desktop app.");
+      showToast("warning", "Open the desktop app to start the daemon");
       return;
     }
     setDaemonBusy(true);
@@ -1057,14 +1058,14 @@ export function App() {
         const next = await stopDaemon();
         setDaemonStatus(next);
         if (next.online) {
-          showToast("error", "An externally managed wiskbot-daemon instance is still running.");
+          showToast("warning", "External daemon is still running");
         } else {
-          showToast("success", "Stopped local wiskbot-daemon");
+          showToast("info", "Daemon stopped");
         }
       } else {
         const next = await startDaemon();
         setDaemonStatus(next);
-        showToast("success", `Started wiskbot-daemon on 127.0.0.1:${next.port}`);
+        showToast("success", `Daemon running on port ${next.port}`);
       }
       await refreshDaemonState();
     } catch (err) {
@@ -1092,11 +1093,11 @@ export function App() {
         }
         if (result.queued_approvals.length > 0 || result.status === "awaiting_approval") {
           showToast(
-            "success",
-            `Routine paused — ${result.queued_approvals.length} action(s) queued for approval`,
+            "warning",
+            `Routine paused — ${result.queued_approvals.length} action(s) need approval`,
           );
         } else {
-          showToast("success", "Routine executed via wiskbot-daemon");
+          showToast("success", "Routine finished");
         }
       } catch (err) {
         showToast("error", formatBackendError(err));
@@ -1128,9 +1129,9 @@ export function App() {
           }
         }
         if (decision === "deny") {
-          showToast("success", `Denied queued ${res.approval.tool} action`);
+          showToast("info", `Denied queued ${res.approval.tool}`);
         } else if (res.executed) {
-          showToast("success", `Executed queued ${res.approval.tool} action`);
+          showToast("success", `Ran queued ${res.approval.tool}`);
         } else {
           showToast("error", res.output || `Queued ${res.approval.tool} failed`);
         }
@@ -1449,43 +1450,21 @@ export function App() {
           <DialogHeader>
             <DialogTitle>Unsaved changes</DialogTitle>
             <DialogDescription>
-              You have unsaved edits in the inspector. Discard them and continue?
+              You have unsaved edits in the inspector. Discard them?
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setPendingNav(null)}>
-              Stay & Edit
+              Stay
             </Button>
             <Button type="button" variant="destructive" onClick={confirmDiscardAndProceed}>
-              Discard & Continue
+              Discard changes
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {toast && (
-        <div
-          className={`toast ${toast.kind === "error" ? "toast--error" : "toast--success"}`}
-          role={toast.kind === "error" ? "alert" : "status"}
-          aria-live={toast.kind === "error" ? "assertive" : "polite"}
-        >
-          {toast.kind === "error" ? (
-            <AlertTriangle size={14} aria-hidden="true" />
-          ) : (
-            <Check size={14} aria-hidden="true" />
-          )}
-          <span>{toast.message}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Dismiss notification"
-            onClick={() => setToast(null)}
-          >
-            <X aria-hidden="true" />
-          </Button>
-        </div>
-      )}
+      <ToastViewport toasts={toasts} onDismiss={dismissToast} />
     </div>
     </TooltipProvider>
   );

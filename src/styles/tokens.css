@@ -52,10 +52,16 @@
   --success-text: #063d00;
   --success-bg: #eef6ec;
   --success-border: rgba(77, 159, 70, 0.28);
+  --info-text: #1d4e89;
+  --info-bg: #f1f6fc;
+  --info-border: rgba(29, 78, 137, 0.20);
 
-  --toast-bg: #ffffff;
-  --toast-success-bg: #ffffff;
-  --toast-error-bg: #ffffff;
+  --toast-bg: linear-gradient(180deg, #ffffff 0%, #f7f9f6 100%);
+  --toast-success-bg: var(--toast-bg);
+  --toast-error-bg: var(--toast-bg);
+  --toast-rim: rgba(20, 23, 20, 0.11);
+  --toast-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), inset 0 -1px 0 rgba(20, 23, 20, 0.05), 0 8px 24px rgba(14, 18, 14, 0.12), 0 2px 6px rgba(14, 18, 14, 0.06);
+  --popup-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --overlay-backdrop: rgba(14, 18, 14, 0.42);
 
   --radius-sm: 6px;
@@ -148,10 +154,16 @@
   --success-text: #6ad079;
   --success-bg: rgba(77, 159, 70, 0.15);
   --success-border: rgba(106, 208, 121, 0.28);
+  --info-text: #7cc4fa;
+  --info-bg: rgba(56, 152, 236, 0.14);
+  --info-border: rgba(124, 196, 250, 0.26);
 
-  --toast-bg: #1e221e;
-  --toast-success-bg: #1e221e;
-  --toast-error-bg: #1e221e;
+  --toast-bg: linear-gradient(180deg, #252a25 0%, #1d211d 100%);
+  --toast-success-bg: var(--toast-bg);
+  --toast-error-bg: var(--toast-bg);
+  --toast-rim: rgba(236, 240, 236, 0.13);
+  --toast-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.56), 0 2px 6px rgba(0, 0, 0, 0.36);
+  --popup-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
   --overlay-backdrop: rgba(4, 6, 4, 0.66);
 
   --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(236, 240, 236, 0.06);

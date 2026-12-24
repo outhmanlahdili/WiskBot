@@ -8,6 +8,7 @@ import {
   DiceFaces05Icon,
   File02Icon,
   InboxIcon,
+  InformationCircleIcon,
   KeyboardIcon,
   LaptopIcon,
   ServerStack01Icon,
@@ -187,6 +188,7 @@ export const FileSpreadsheet = makeFallbackIcon(Csv02Icon, "FileSpreadsheet", "n
 export const FileText = makeFallbackIcon(File02Icon, "FileText", "nudge");
 export const FolderOpen = makeAnimatedIcon(AnimatedFolderOpen, "FolderOpen");
 export const Inbox = makeFallbackIcon(InboxIcon, "Inbox", "nudge");
+export const Info = makeFallbackIcon(InformationCircleIcon, "Info", "pulse", false);
 export const KeyRound = makeAnimatedIcon(Key01, "KeyRound");
 export const Keyboard = makeFallbackIcon(KeyboardIcon, "Keyboard", "nudge");
 export const Laptop = makeFallbackIcon(LaptopIcon, "Laptop", "nudge");
