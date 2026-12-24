@@ -113,17 +113,17 @@
   --brand-emerald-ink: #5cc26c;
   --brand-emerald-soft: rgba(92, 194, 108, 0.14);
 
-  /* Dark Neutral Ramp — Botanical Obsidian */
-  --bg-rail: #0d0f0d;
-  --bg-sidebar: #111311;
-  --bg-canvas: #151715;
-  --bg-inspector: #111311;
-  --bg-surface: #1a1d1a;
-  --bg-bubble: #1e221e;
-  --bg-surface-hover: #232723;
-  --bg-surface-active: #292e29;
-  --bg-input: #171a17;
-  --bg-code: #101210;
+  /* Dark Neutral Ramp — Deep Botanical Obsidian */
+  --bg-rail: #060706;
+  --bg-sidebar: #0a0c0a;
+  --bg-canvas: #0d0f0d;
+  --bg-inspector: #0a0c0a;
+  --bg-surface: #121512;
+  --bg-bubble: #161916;
+  --bg-surface-hover: #1b1f1b;
+  --bg-surface-active: #212621;
+  --bg-input: #0f120f;
+  --bg-code: #080a08;
 
   --bg-card-subtle: rgba(236, 240, 236, 0.032);
   --bg-card-hover: rgba(236, 240, 236, 0.055);
@@ -131,11 +131,11 @@
   --bg-pill-subtle: rgba(236, 240, 236, 0.045);
   --bg-pill-hover: rgba(236, 240, 236, 0.075);
   --focus-ring-soft: rgba(92, 194, 108, 0.18);
-  --glass-composer-tint: #1a1d1a;
+  --glass-composer-tint: #121512;
 
   --text-primary: #ecf0ec;
-  --text-secondary: #b0b8b0;
-  --text-muted: #8e978e;
+  --text-secondary: #adb5ad;
+  --text-muted: #868f86;
   --text-on-brand: #091408;
 
   --border-subtle: rgba(236, 240, 236, 0.08);
@@ -158,7 +158,7 @@
   --info-bg: rgba(56, 152, 236, 0.14);
   --info-border: rgba(124, 196, 250, 0.26);
 
-  --toast-bg: linear-gradient(180deg, #252a25 0%, #1d211d 100%);
+  --toast-bg: linear-gradient(180deg, #1a1e1a 0%, #131613 100%);
   --toast-success-bg: var(--toast-bg);
   --toast-error-bg: var(--toast-bg);
   --toast-rim: rgba(236, 240, 236, 0.13);
@@ -170,21 +170,21 @@
   --shadow-toast: 0 12px 28px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(236, 240, 236, 0.06);
 
   /* Tactile Bevel & Emboss — Dark (Matte-Satin Obsidian) */
-  --tactile-track-bg: #0e100e;
+  --tactile-track-bg: #070907;
   --tactile-track-border: rgba(236, 240, 236, 0.08);
   --tactile-track-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.52), 0 1px 0 rgba(255, 255, 255, 0.035);
 
-  --tactile-raised-bg: linear-gradient(180deg, #2a2f2a 0%, #202420 100%);
-  --tactile-raised-bg-hover: linear-gradient(180deg, #313731 0%, #262b26 100%);
-  --tactile-raised-bg-pressed: linear-gradient(180deg, #1d211d 0%, #242924 100%);
+  --tactile-raised-bg: linear-gradient(180deg, #202420 0%, #171a17 100%);
+  --tactile-raised-bg-hover: linear-gradient(180deg, #262b26 0%, #1c201c 100%);
+  --tactile-raised-bg-pressed: linear-gradient(180deg, #141714 0%, #1a1e1a 100%);
   --tactile-raised-border: rgba(236, 240, 236, 0.13);
   --tactile-raised-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.48), 0 2px 5px rgba(0, 0, 0, 0.24);
   --tactile-raised-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(0, 0, 0, 0.45), 0 2px 5px rgba(0, 0, 0, 0.52);
   --tactile-raised-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.52), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
 
-  --tactile-primary-bg: linear-gradient(180deg, #246421 0%, #1a4e17 100%);
-  --tactile-primary-bg-hover: linear-gradient(180deg, #2b7328 0%, #1f5a1c 100%);
-  --tactile-primary-bg-pressed: linear-gradient(180deg, #174414 0%, #1f571b 100%);
+  --tactile-primary-bg: linear-gradient(180deg, #1f591c 0%, #154213 100%);
+  --tactile-primary-bg-hover: linear-gradient(180deg, #266823 0%, #1b4f18 100%);
+  --tactile-primary-bg-pressed: linear-gradient(180deg, #123910 0%, #194b16 100%);
   --tactile-primary-fg: #f2faf1;
   --tactile-primary-border: rgba(106, 208, 121, 0.32);
   --tactile-primary-shadow: inset 0 1px 0 rgba(190, 245, 194, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.50), 0 2px 6px rgba(6, 61, 0, 0.28);
