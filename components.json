@@ -22,6 +22,7 @@
     "@affectui": "https://www.affectui.com/r/{name}.json",
     "@animate-ui": "https://animate-ui.com/r/{name}.json",
     "@beautifului": "https://www.beautifului.dev/r/{name}.json",
-    "@chatcn": "https://chatcn.dev/r/radix/{name}.json"
+    "@chatcn": "https://chatcn.dev/r/radix/{name}.json",
+    "@gelatin-ui": "https://gelatinui.com/r/{name}.json"
   }
 }

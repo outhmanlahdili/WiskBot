@@ -50,16 +50,18 @@ import {
   GlassPopoverTrigger,
 } from "@/components/liquid-glass/glass-popover";
 import { GlassSelect } from "@/components/liquid-glass/glass-select";
+import { Bubble } from "@/components/gelatin/bubble/bubble";
+import { BubbleContent } from "@/components/gelatin/bubble/bubble-content";
 import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
-import { MessageActions } from "@/components/ui/message-actions-clean";
 import { ThinkingLoader } from "@/components/ui/thinking-loader-clean";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ApprovalCard } from "./ApprovalCard";
 import { BotAvatar } from "./BotAvatar";
 import { InlineErrorCard } from "./InlineErrorCard";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { MessageActionMenu } from "./MessageActionMenu";
 import { ProviderLogo } from "./ProviderLogo";
 import { ToolCallBlock } from "./ToolCallBlock";
 
@@ -137,6 +139,18 @@ function shouldShowTimeDivider(messages: ChatMessage[], index: number): boolean 
   const cur = new Date(messages[index].created_at).getTime();
   if (Number.isNaN(prev) || Number.isNaN(cur)) return false;
   return cur - prev > 15 * 60 * 1000;
+}
+
+function findPrecedingUserPrompt(
+  messages: ChatMessage[],
+  assistantIndex: number,
+): string | null {
+  for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+    if (messages[i].role === "user" && messages[i].content.trim().length > 0) {
+      return messages[i].content;
+    }
+  }
+  return null;
 }
 
 function compactModelLabel(modelId: string): string {
@@ -985,6 +999,15 @@ export function CenterWorkspace({
             <div className="chat-thread" role="log" aria-label="Conversation">
               {messages.map((msg, idx) => {
                 const showDivider = shouldShowTimeDivider(messages, idx);
+                const isLastInRun =
+                  idx === messages.length - 1 ||
+                  messages[idx + 1].role !== msg.role ||
+                  shouldShowTimeDivider(messages, idx + 1);
+                const bubbleTail = isLastInRun ? "curve" : "corner";
+                const retryPrompt =
+                  msg.role === "assistant"
+                    ? findPrecedingUserPrompt(messages, idx)
+                    : null;
                 return (
                   <div key={msg.id} className="chat-turn">
                     {showDivider && (
@@ -1021,8 +1044,18 @@ export function CenterWorkspace({
 
                       <div className="chat-msg__stack">
                         {msg.role === "user" ? (
-                          <div className="chat-bubble chat-bubble--user">
-                            <p className="chat-msg__plain">{msg.content}</p>
+                          <div className="chat-bubble-row chat-bubble-row--user" data-align="end">
+                            <MessageActionMenu content={msg.content} placement="left" />
+                            <Bubble
+                              align="end"
+                              variant="default"
+                              tail={bubbleTail}
+                              className="wisk-bubble wisk-bubble--user"
+                            >
+                              <BubbleContent className="wisk-bubble__content">
+                                <p className="chat-msg__plain">{msg.content}</p>
+                              </BubbleContent>
+                            </Bubble>
                           </div>
                         ) : (
                           <div className="chat-msg__assistant-content" data-ui-message>
@@ -1038,16 +1071,32 @@ export function CenterWorkspace({
                               </div>
                             )}
                             {msg.content && (
-                              <>
-                                <div className="chat-bubble chat-bubble--assistant">
-                                  <MarkdownMessage content={msg.content} />
-                                </div>
-                                <MessageActions
-                                  text={msg.content}
-                                  actions={["copy"]}
-                                  quiet={!(idx === messages.length - 1 && !isStreaming)}
+                              <div
+                                className="chat-bubble-row chat-bubble-row--assistant"
+                                data-align="start"
+                              >
+                                <Bubble
+                                  align="start"
+                                  variant="muted"
+                                  tail={bubbleTail}
+                                  className="wisk-bubble wisk-bubble--assistant"
+                                >
+                                  <BubbleContent className="wisk-bubble__content">
+                                    <MarkdownMessage content={msg.content} />
+                                  </BubbleContent>
+                                </Bubble>
+                                <MessageActionMenu
+                                  content={msg.content}
+                                  placement="right"
+                                  canRetry={Boolean(retryPrompt)}
+                                  retryDisabled={isStreaming || sending || hasConfigError}
+                                  onRetry={
+                                    retryPrompt
+                                      ? () => void submitMessage(retryPrompt, false)
+                                      : undefined
+                                  }
                                 />
-                              </>
+                              </div>
                             )}
                           </div>
                         )}
@@ -1100,11 +1149,23 @@ export function CenterWorkspace({
                         </div>
                       )}
                       {visibleStreamText.length > 0 && (
-                        <div className="chat-bubble chat-bubble--assistant streaming-body">
-                          <MarkdownMessage
-                            content={visibleStreamText}
-                            streaming={!pendingApproval}
-                          />
+                        <div
+                          className="chat-bubble-row chat-bubble-row--assistant"
+                          data-align="start"
+                        >
+                          <Bubble
+                            align="start"
+                            variant="muted"
+                            tail="curve"
+                            className="wisk-bubble wisk-bubble--assistant streaming-body"
+                          >
+                            <BubbleContent className="wisk-bubble__content">
+                              <MarkdownMessage
+                                content={visibleStreamText}
+                                streaming={!pendingApproval}
+                              />
+                            </BubbleContent>
+                          </Bubble>
                         </div>
                       )}
                     </div>

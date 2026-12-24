@@ -18,7 +18,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/api": "^2.5.0",
     "@ui-sdk/core": "^0.1.0-beta.13",
-    "@ui-sdk/react": "^0.1.0-beta.13",
+    "@ui-sdk/react": "^0.1.0-beta.23",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -28,6 +28,7 @@
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tailwind-merge": "^3.7.3",
+    "tailwind-variants": "^4.2.0",
     "tailwindcss": "^4.3.5",
     "tw-animate-css": "^1.5.0"
   },
