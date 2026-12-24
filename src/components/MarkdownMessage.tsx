@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Copy, FileSpreadsheet, FileText } from "@/components/icons";
+import { Check, ChevronDown, ChevronUpIcon, Copy, FileSpreadsheet, FileText } from "@/components/icons";
 import {
   GlassMenu,
   GlassMenuContent,
@@ -280,10 +280,14 @@ function tokenizeMarkup(code: string): CodeToken[] {
     if (code[i] === "<" && (code[i + 1] === "/" || code[i + 1] === "!" || /[A-Za-z]/.test(code[i + 1] ?? ""))) {
       const tagStart = i;
       i++;
-      if (code[i] === "/" || code[i] === "!") i++;
+      const isClosing = code[i] === "/";
+      if (isClosing || code[i] === "!") i++;
+      const nameStart = i;
       while (i < len && /[A-Za-z0-9:_-]/.test(code[i])) i++;
+      const tagName = code.slice(nameStart, i).toLowerCase();
       pushToken(tokens, "tag", code.slice(tagStart, i));
 
+      let isSelfClosing = false;
       while (i < len) {
         if (code[i] === ">") {
           pushToken(tokens, "tag", ">");
@@ -292,6 +296,7 @@ function tokenizeMarkup(code: string): CodeToken[] {
         }
         if (code[i] === "/" && code[i + 1] === ">") {
           pushToken(tokens, "tag", "/>");
+          isSelfClosing = true;
           i += 2;
           break;
         }
@@ -321,6 +326,21 @@ function tokenizeMarkup(code: string): CodeToken[] {
         }
         pushToken(tokens, "plain", code[i]);
         i++;
+      }
+
+      if (!isClosing && !isSelfClosing && (tagName === "style" || tagName === "script")) {
+        const closeRe = new RegExp(`</${tagName}\\s*>`, "ig");
+        closeRe.lastIndex = i;
+        const closeMatch = closeRe.exec(code);
+        const innerEnd = closeMatch ? closeMatch.index : len;
+        if (innerEnd > i) {
+          const inner = code.slice(i, innerEnd);
+          const embedded = tokenizeGeneric(inner, tagName === "style" ? "css" : "js");
+          for (const tok of embedded) {
+            pushToken(tokens, tok.kind, tok.text);
+          }
+          i = innerEnd;
+        }
       }
       continue;
     }
@@ -391,6 +411,25 @@ function tokenizeGeneric(code: string, lang: string): CodeToken[] {
       i = stop;
       continue;
     }
+    // CSS at-rules (@media, @keyframes, @import, ...)
+    if ((lower === "css" || lower === "scss") && ch === "@" && /[A-Za-z-]/.test(next ?? "")) {
+      let j = i + 1;
+      while (j < len && /[A-Za-z0-9_-]/.test(code[j])) j++;
+      pushToken(tokens, "keyword", code.slice(i, j));
+      i = j;
+      continue;
+    }
+    // CSS hex colors (#fff, #1a1a1a, ...)
+    if ((lower === "css" || lower === "scss") && ch === "#" && /[0-9A-Fa-f]{3}/.test(code.slice(i + 1, i + 4))) {
+      let j = i + 1;
+      while (j < len && /[0-9A-Fa-f]/.test(code[j])) j++;
+      const hexLen = j - i - 1;
+      if (hexLen === 3 || hexLen === 4 || hexLen === 6 || hexLen === 8) {
+        pushToken(tokens, "number", code.slice(i, j));
+        i = j;
+        continue;
+      }
+    }
     // Numbers (including CSS units & hex)
     if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_$]/.test(code[i - 1]))) {
       let j = i;
@@ -407,11 +446,21 @@ function tokenizeGeneric(code: string, lang: string): CodeToken[] {
       i = j;
       continue;
     }
-    // Identifiers / keywords / function calls
+    // Identifiers / keywords / CSS properties / function calls
     if (/[A-Za-z_$]/.test(ch)) {
+      const isCss = lower === "css" || lower === "scss";
       let j = i + 1;
-      while (j < len && /[A-Za-z0-9_$-]/.test(code[j]) && (lower === "css" || code[j] !== "-")) j++;
+      while (j < len && /[A-Za-z0-9_$-]/.test(code[j]) && (isCss || code[j] !== "-")) j++;
       const word = code.slice(i, j);
+      if (isCss) {
+        let k = j;
+        while (k < len && (code[k] === " " || code[k] === "\t")) k++;
+        if (code[k] === ":" && code[k + 1] !== ":") {
+          pushToken(tokens, "attr", word);
+          i = j;
+          continue;
+        }
+      }
       if (CODE_KEYWORDS.has(word)) {
         pushToken(tokens, "keyword", word);
       } else if (code[j] === "(") {
@@ -480,6 +529,8 @@ async function copyTextSafe(text: string): Promise<boolean> {
   }
 }
 
+const COLLAPSE_THRESHOLD = 22;
+
 const CodeBlock = memo(function CodeBlock({
   lang,
   code,
@@ -492,6 +543,7 @@ const CodeBlock = memo(function CodeBlock({
   const normalizedLang = (lang || "text").toLowerCase();
   const [wrapped, setWrapped] = useState(() => WRAP_BY_DEFAULT_LANGS.has(normalizedLang));
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -515,6 +567,8 @@ const CodeBlock = memo(function CodeBlock({
   }
 
   const lineCount = rawLines.length;
+  const isCollapsible = closed && lineCount > COLLAPSE_THRESHOLD;
+  const isCollapsed = isCollapsible && !expanded;
 
   return (
     <div className="md-code-block" data-lang={normalizedLang}>
@@ -552,45 +606,74 @@ const CodeBlock = memo(function CodeBlock({
           </button>
         </div>
       </div>
-      <div className="md-code-block__body" data-wrap={wrapped ? "true" : undefined}>
-        <pre className="md-code-block__pre">
-          <code>
-            {highlightedLines
-              ? highlightedLines.map((lineTokens, idx) => (
-                  <span key={idx} className="md-code-block__line">
-                    <span className="md-code-block__ln" aria-hidden="true">
-                      {idx + 1}
+      <div className="md-code-block__body-wrap">
+        <div
+          className="md-code-block__body"
+          data-wrap={wrapped ? "true" : undefined}
+          data-collapsed={isCollapsed ? "true" : undefined}
+        >
+          <pre className="md-code-block__pre">
+            <code>
+              {highlightedLines
+                ? highlightedLines.map((lineTokens, idx) => (
+                    <span key={idx} className="md-code-block__line">
+                      <span className="md-code-block__ln" aria-hidden="true">
+                        {idx + 1}
+                      </span>
+                      <span className="md-code-block__code">
+                        {lineTokens.length > 0
+                          ? lineTokens.map((tok, tIdx) =>
+                              tok.kind === "plain" ? (
+                                <Fragment key={tIdx}>{tok.text}</Fragment>
+                              ) : (
+                                <span key={tIdx} className={`tok-${tok.kind}`}>
+                                  {tok.text}
+                                </span>
+                              ),
+                            )
+                          : ""}
+                        {idx < lineCount - 1 ? "\n" : ""}
+                      </span>
                     </span>
-                    <span className="md-code-block__code">
-                      {lineTokens.length > 0
-                        ? lineTokens.map((tok, tIdx) =>
-                            tok.kind === "plain" ? (
-                              <Fragment key={tIdx}>{tok.text}</Fragment>
-                            ) : (
-                              <span key={tIdx} className={`tok-${tok.kind}`}>
-                                {tok.text}
-                              </span>
-                            ),
-                          )
-                        : ""}
-                      {idx < lineCount - 1 ? "\n" : ""}
+                  ))
+                : rawLines.map((line, idx) => (
+                    <span key={idx} className="md-code-block__line">
+                      <span className="md-code-block__ln" aria-hidden="true">
+                        {idx + 1}
+                      </span>
+                      <span className="md-code-block__code">
+                        {line}
+                        {idx < lineCount - 1 ? "\n" : ""}
+                      </span>
                     </span>
-                  </span>
-                ))
-              : rawLines.map((line, idx) => (
-                  <span key={idx} className="md-code-block__line">
-                    <span className="md-code-block__ln" aria-hidden="true">
-                      {idx + 1}
-                    </span>
-                    <span className="md-code-block__code">
-                      {line}
-                      {idx < lineCount - 1 ? "\n" : ""}
-                    </span>
-                  </span>
-                ))}
-          </code>
-        </pre>
+                  ))}
+            </code>
+          </pre>
+        </div>
+        {isCollapsed && <div className="md-code-block__fade" aria-hidden="true" />}
       </div>
+      {isCollapsible && (
+        <div className="md-code-block__footer">
+          <button
+            type="button"
+            className="md-code-block__expand-btn"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {expanded ? (
+              <>
+                <ChevronUpIcon size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>Show less</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>Show all {lineCount} lines</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 });

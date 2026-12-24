@@ -23,6 +23,8 @@
   --bg-surface-active: #dee2db;
   --bg-input: #ffffff;
   --bg-code: #eef0ec;
+  --bg-code-inset: #e6eae3;
+  --code-inset-border: rgba(20, 23, 20, 0.08);
 
   --bg-card-subtle: rgba(20, 23, 20, 0.028);
   --bg-card-hover: rgba(20, 23, 20, 0.05);
@@ -133,6 +135,8 @@
   --bg-surface-active: #212621;
   --bg-input: #0f120f;
   --bg-code: #080a08;
+  --bg-code-inset: #0e110e;
+  --code-inset-border: rgba(236, 240, 236, 0.07);
 
   --bg-card-subtle: rgba(236, 240, 236, 0.032);
   --bg-card-hover: rgba(236, 240, 236, 0.055);
