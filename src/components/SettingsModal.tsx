@@ -30,7 +30,6 @@ import type {
 } from "../types/bot";
 import { ProviderLogo } from "./ProviderLogo";
 import { CustomProviderForm } from "./settings/CustomProviderForm";
-import { Badge } from "@/components/ui/badge-clean";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
   Dialog,
@@ -94,26 +93,26 @@ export const NAV_ITEMS: Array<{
   {
     id: "general",
     label: "General",
-    keywords: "theme dark light appearance density compact comfortable snapshot",
+    keywords: "theme dark light appearance density compact comfortable summary",
     icon: SlidersHorizontal,
   },
   {
     id: "providers",
     label: "Providers & Keys",
     keywords:
-      "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key keyring url models",
+      "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key credential url models",
     icon: Plug,
   },
   {
     id: "daemon",
     label: "24/7 Daemon",
-    keywords: "daemon background worker schedule routine vps headless port uptime approvals",
+    keywords: "daemon background worker schedule routine vps port uptime approvals",
     icon: Server,
   },
   {
     id: "workspace",
     label: "Workspace & Safety",
-    keywords: "folder disk path bots config skill memory permissions safety keyring audit",
+    keywords: "folder disk path bots config skill memory permissions safety credential audit",
     icon: ShieldCheck,
   },
   {
@@ -124,16 +123,16 @@ export const NAV_ITEMS: Array<{
   },
 ];
 
-const BUILTIN_ENV_HINT: Record<string, string> = {
-  openrouter: "Free & BYOK · OPENROUTER_API_KEY",
-  groq: "Free tier & BYOK · GROQ_API_KEY",
-  google_ai_studio: "Free tier & BYOK · GEMINI_API_KEY",
-  openai: "BYOK · OPENAI_API_KEY",
-  anthropic: "BYOK · ANTHROPIC_API_KEY",
-  deepseek: "BYOK · DEEPSEEK_API_KEY",
-  mistral: "BYOK · MISTRAL_API_KEY",
-  xai: "BYOK · XAI_API_KEY",
-  together: "BYOK · TOGETHER_API_KEY",
+const BUILTIN_ENV_VAR: Record<string, string> = {
+  openrouter: "OPENROUTER_API_KEY",
+  groq: "GROQ_API_KEY",
+  google_ai_studio: "GEMINI_API_KEY",
+  openai: "OPENAI_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+  mistral: "MISTRAL_API_KEY",
+  xai: "XAI_API_KEY",
+  together: "TOGETHER_API_KEY",
 };
 
 const SHORTCUT_GROUPS: Array<{
@@ -170,11 +169,14 @@ function formatUptime(secs: number): string {
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
 }
 
-function formatClock(iso: string | null): string {
-  if (!iso) return "—";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function formatHost(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).host || trimmed;
+  } catch {
+    return trimmed;
+  }
 }
 
 export function SettingsModal({
@@ -382,6 +384,13 @@ export function SettingsModal({
   const cloudProviders = providers.filter((p) => p.category === "cloud");
   const customProviders = providers.filter((p) => p.category === "custom");
 
+  const isCloudConfigured = (p: ProviderSettingsSummary) =>
+    p.has_api_key || Boolean(healthByProvider[p.provider]?.available);
+  const configuredCloudProviders = cloudProviders.filter(isCloudConfigured);
+  const availableCloudProviders = cloudProviders.filter((p) => !isCloudConfigured(p));
+  const splitCloudGroups =
+    configuredCloudProviders.length > 0 && availableCloudProviders.length > 0;
+
   const daemonCliCommand = workspaceInfo
     ? `wiskbot-daemon --data-dir "${workspaceInfo.data_dir}" --port ${daemonStatus?.port ?? 17890}`
     : `wiskbot-daemon --port ${daemonStatus?.port ?? 17890}`;
@@ -420,8 +429,8 @@ export function SettingsModal({
     const currentUrl = urlDrafts[item.provider] ?? item.base_url;
     const showKeyField = item.requires_api_key || item.has_api_key;
     const showLocalEndpointField = item.category === "local";
+    const envVar = BUILTIN_ENV_VAR[item.provider];
 
-    // Local runners that are stopped stay neutral (not an error); real auth errors stay red.
     const statusText = health
       ? health.available
         ? health.models.length > 0
@@ -434,7 +443,7 @@ export function SettingsModal({
             : "Not running"
       : item.requires_api_key
         ? item.key_source === "keyring"
-          ? "Keyring"
+          ? "Saved"
           : item.key_source === "env"
             ? "Env key"
             : "Not set"
@@ -448,19 +457,22 @@ export function SettingsModal({
         : health.auth_error || item.requires_api_key
           ? "error"
           : "muted"
-      : item.has_api_key
+      : item.has_api_key && item.key_source === "keyring"
         ? "ok"
         : "muted";
+
+    const showStatusDot =
+      statusKind === "error" || (statusKind === "ok" && Boolean(health?.available));
 
     const subSummary =
       health?.available && health.models.length > 0
         ? health.models.slice(0, 2).join(", ") +
           (health.models.length > 2 ? ` +${health.models.length - 2}` : "")
         : item.is_custom
-          ? `${item.api_format === "anthropic" ? "Anthropic API" : "OpenAI API"} · ${item.base_url}`
-          : item.category === "cloud"
-            ? (BUILTIN_ENV_HINT[item.provider] ?? defaultUrl)
-            : currentUrl || defaultUrl;
+          ? `${item.api_format === "anthropic" ? "Anthropic" : "OpenAI"} · ${formatHost(item.base_url)}`
+          : item.category === "local"
+            ? formatHost(currentUrl || defaultUrl)
+            : "";
 
     return (
       <div
@@ -474,22 +486,32 @@ export function SettingsModal({
           onClick={() => setExpandedProvider(isExpanded ? null : item.provider)}
         >
           <span className="provider-acc-trigger__left">
-            <ProviderLogo provider={item.provider} size={15} tile />
+            <ProviderLogo provider={item.provider} size={14} tile />
             <span className="provider-acc-trigger__text">
               <span className="provider-acc-trigger__name">{label}</span>
-              <span className="provider-acc-trigger__sub">{subSummary}</span>
+              {subSummary && <span className="provider-acc-trigger__sub">{subSummary}</span>}
             </span>
           </span>
 
           <span className="provider-acc-trigger__right">
             <span className={`provider-state provider-state--${statusKind}`}>
-              <span className="provider-state__dot" aria-hidden="true" />
+              {showStatusDot && <span className="provider-state__dot" aria-hidden="true" />}
               <span>{statusText}</span>
             </span>
             {isExpanded ? (
-              <ChevronDown size={14} strokeWidth={1.5} className="provider-acc-trigger__chev" aria-hidden="true" />
+              <ChevronDown
+                size={16}
+                strokeWidth={1.5}
+                className="provider-acc-trigger__chev"
+                aria-hidden="true"
+              />
             ) : (
-              <ChevronRight size={14} strokeWidth={1.5} className="provider-acc-trigger__chev" aria-hidden="true" />
+              <ChevronRight
+                size={16}
+                strokeWidth={1.5}
+                className="provider-acc-trigger__chev"
+                aria-hidden="true"
+              />
             )}
           </span>
         </button>
@@ -505,7 +527,7 @@ export function SettingsModal({
             {item.is_custom && (
               <div className="provider-custom-meta">
                 <span>
-                  {item.api_format === "anthropic" ? "Anthropic-compatible" : "OpenAI-compatible"} ·{" "}
+                  {item.api_format === "anthropic" ? "Anthropic API" : "OpenAI API"} ·{" "}
                   {item.base_url}
                 </span>
                 <div className="provider-row__actions">
@@ -514,9 +536,9 @@ export function SettingsModal({
                       <ActionButton
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="lg"
                         disabled={busy}
-                        icon={<PencilEdit size={13} strokeWidth={1.5} />}
+                        icon={<PencilEdit size={16} strokeWidth={1.5} />}
                         onClick={() => setCustomFormMode(item)}
                       >
                         Edit
@@ -524,9 +546,9 @@ export function SettingsModal({
                       <ActionButton
                         type="button"
                         variant="destructive"
-                        size="sm"
+                        size="lg"
                         disabled={busy}
-                        icon={<Trash2 size={13} strokeWidth={1.5} />}
+                        icon={<Trash2 size={16} strokeWidth={1.5} />}
                         onClick={() => setConfirmDeleteCustom(item.provider)}
                       >
                         Delete
@@ -537,7 +559,7 @@ export function SettingsModal({
                       <ActionButton
                         type="button"
                         variant="destructive"
-                        size="sm"
+                        size="lg"
                         loading={busy}
                         onClick={() => void handleDeleteCustom(item.provider)}
                       >
@@ -546,7 +568,7 @@ export function SettingsModal({
                       <ActionButton
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="lg"
                         disabled={busy}
                         onClick={() => setConfirmDeleteCustom(null)}
                       >
@@ -566,6 +588,7 @@ export function SettingsModal({
                 <div className="key-input-row">
                   <Input
                     id={`settings-key-${item.provider}`}
+                    className="settings-input"
                     type="password"
                     autoComplete="off"
                     value={keyDrafts[item.provider] ?? ""}
@@ -577,7 +600,7 @@ export function SettingsModal({
                     }
                     placeholder={
                       item.has_api_key
-                        ? "Saved in Windows Keyring · paste to replace"
+                        ? "Saved · paste to replace"
                         : "Paste API key"
                     }
                   />
@@ -585,7 +608,7 @@ export function SettingsModal({
                     <ActionButton
                       type="button"
                       variant="destructive"
-                      size="md"
+                      size="lg"
                       disabled={busy}
                       onClick={() => setConfirmRemoveProvider(item.provider)}
                     >
@@ -597,7 +620,7 @@ export function SettingsModal({
                       <ActionButton
                         type="button"
                         variant="destructive"
-                        size="md"
+                        size="lg"
                         loading={busy}
                         onClick={() => void handleClearKey(item.provider)}
                       >
@@ -606,7 +629,7 @@ export function SettingsModal({
                       <ActionButton
                         type="button"
                         variant="ghost"
-                        size="md"
+                        size="lg"
                         disabled={busy}
                         onClick={() => setConfirmRemoveProvider(null)}
                       >
@@ -615,6 +638,7 @@ export function SettingsModal({
                     </div>
                   )}
                 </div>
+                {envVar && <span className="field__hint">Also reads {envVar}</span>}
               </div>
             )}
 
@@ -625,6 +649,7 @@ export function SettingsModal({
                 </label>
                 <Input
                   id={`settings-url-${item.provider}`}
+                  className="settings-input"
                   value={currentUrl}
                   onChange={(e) =>
                     setUrlDrafts((prev) => ({
@@ -638,18 +663,15 @@ export function SettingsModal({
             )}
 
             {health?.available && health.models.length > 0 && (
-              <div className="provider-model-chips" aria-label="Available models">
-                {health.models.slice(0, 6).map((modelName) => (
-                  <span key={modelName} className="provider-model-chip" title={modelName}>
-                    {modelName}
-                  </span>
-                ))}
+              <p className="provider-models-text" aria-label="Available models">
+                {health.models.slice(0, 6).join(", ")}
                 {health.models.length > 6 && (
-                  <span className="provider-model-chip provider-model-chip--more">
+                  <span className="provider-models-text__more">
+                    {" "}
                     +{health.models.length - 6} more
                   </span>
                 )}
-              </div>
+              </p>
             )}
 
             {health && !health.available && (
@@ -663,9 +685,7 @@ export function SettingsModal({
                 ) : item.category === "cloud" ? (
                   <span className="field__hint">{defaultUrl}</span>
                 ) : (
-                  <span className="field__hint">
-                    Default model: {item.default_model}
-                  </span>
+                  <span className="field__hint">Default model {item.default_model}</span>
                 )}
               </div>
 
@@ -673,10 +693,10 @@ export function SettingsModal({
                 <ActionButton
                   type="button"
                   variant="secondary"
-                  size="md"
+                  size="lg"
                   loading={isTesting}
                   disabled={busy}
-                  icon={<RefreshCw size={13} strokeWidth={1.5} />}
+                  icon={<RefreshCw size={16} strokeWidth={1.5} />}
                   onClick={() => void handleTestRow(item.provider)}
                 >
                   {isTesting ? "Checking" : hasPendingKey ? "Save & test" : "Test"}
@@ -684,9 +704,9 @@ export function SettingsModal({
                 <ActionButton
                   type="submit"
                   variant="primary"
-                  size="md"
+                  size="lg"
                   loading={busy}
-                  icon={<Check size={13} strokeWidth={1.5} />}
+                  icon={<Check size={16} strokeWidth={1.5} />}
                 >
                   Save
                 </ActionButton>
@@ -715,631 +735,660 @@ export function SettingsModal({
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">
-          Appearance, providers, daemon, workspace safety and keyboard shortcuts.
+          Appearance, providers, daemon, workspace safety, and keyboard shortcuts
         </DialogDescription>
-      <div className="settings-modal">
-        <aside className="settings-modal__nav" aria-label="Settings sections">
-          <div className="settings-modal__nav-header">
-            <h2 id="settings-modal-title" className="settings-modal__title">
-              Settings
-            </h2>
-          </div>
+        <div className="settings-modal">
+          <aside className="settings-modal__nav" aria-label="Settings sections">
+            <div className="settings-modal__nav-header">
+              <h2 id="settings-modal-title" className="settings-modal__title">
+                Settings
+              </h2>
+            </div>
 
-          <div className="settings-search-box">
-            <Search
-              size={14}
-              strokeWidth={1.5}
-              className="settings-search-box__icon"
-              aria-hidden="true"
-            />
-            <input
-              ref={searchRef}
-              type="search"
-              className="settings-search-box__input"
-              placeholder="Search"
-              aria-label="Search settings"
-              value={navSearch}
-              onChange={(e) => setNavSearch(e.target.value)}
-            />
-            {navSearch ? (
-              <button
-                type="button"
-                className="settings-search-box__clear"
-                onClick={() => setNavSearch("")}
-                aria-label="Clear search"
-              >
-                <X size={12} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            ) : (
-              <span className="pointer-events-none shrink-0">
-                <Kbd keys={["mod", "F"]} size="sm" />
-              </span>
-            )}
-          </div>
-
-          <div
-            className="settings-modal__nav-list"
-            role="tablist"
-            aria-orientation="vertical"
-          >
-            {filteredNavItems.length === 0 ? (
-              <p className="settings-nav-empty">No matching settings.</p>
-            ) : (
-              filteredNavItems.map((item, idx) => {
-                const Icon = item.icon;
-                const active = section === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    ref={(el) => {
-                      navRefs.current[item.id] = el;
-                    }}
-                    type="button"
-                    role="tab"
-                    id={`settings-tab-${item.id}`}
-                    aria-selected={active}
-                    aria-controls={`settings-panel-${item.id}`}
-                    tabIndex={active ? 0 : -1}
-                    className={`settings-nav-item ${active ? "settings-nav-item--active" : ""}`}
-                    onClick={() => setSection(item.id)}
-                    onKeyDown={(e) => handleNavKeyDown(e, idx)}
-                  >
-                    <Icon size={16} strokeWidth={1.5} aria-hidden="true" className="settings-nav-item__icon" />
-                    <span className="settings-nav-item__label">{item.label}</span>
-                    {item.id === "daemon" && (
-                      <span
-                        className={`status-dot ${daemonOnline ? "" : "status-dot--muted"}`}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {item.id === "providers" && configuredKeysCount > 0 && (
-                      <span className="settings-nav-item__count">{configuredKeysCount}</span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          <div className="settings-modal__nav-footer">
-            <span>WiskBot v0.1.0</span>
-            <span>Local-first</span>
-          </div>
-        </aside>
-
-        <div className="settings-modal__main overflow-hidden p-0">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <ActionButton
-                ref={closeBtnRef}
-                type="button"
-                variant="ghost"
-                size="lg"
-                className="settings-modal__close z-10"
-                disabled={busy}
-                onClick={onClose}
-                icon={<X size={15} strokeWidth={1.5} />}
-                aria-label="Close Settings"
+            <div className="settings-search-box">
+              <Search
+                size={16}
+                strokeWidth={1.5}
+                className="settings-search-box__icon"
+                aria-hidden="true"
               />
-            </TooltipTrigger>
-            <TooltipContent>Close (Esc)</TooltipContent>
-          </Tooltip>
-
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="settings-modal__scroll-inner">
-
-          {section === "general" && (
-            <section
-              id="settings-panel-general"
-              role="tabpanel"
-              aria-labelledby="settings-tab-general"
-              className="settings-pane"
-            >
-              <header className="settings-pane__header">
-                <h3 className="settings-pane__title">General</h3>
-                <p className="settings-pane__desc">
-                  Appearance and reading density for your desktop workspace
-                </p>
-              </header>
-
-              <div className="settings-group settings-group--card">
-                <div className="settings-row">
-                  <div className="settings-row__info">
-                    <span className="settings-row__label" id="settings-theme-label">
-                      Theme
-                    </span>
-                    <span className="settings-row__hint">
-                      Switch between light paper and dark graphite surfaces
-                    </span>
-                  </div>
-                  <SegmentedControl<"light" | "dark">
-                    aria-labelledby="settings-theme-label"
-                    variant="tray"
-                    size="sm"
-                    value={theme}
-                    onChange={onChangeTheme}
-                    options={[
-                      { value: "light", label: "Light", icon: <Sun size={14} strokeWidth={1.5} /> },
-                      { value: "dark", label: "Dark", icon: <Moon size={14} strokeWidth={1.5} /> },
-                    ]}
-                  />
-                </div>
-
-                <div className="settings-row">
-                  <div className="settings-row__info">
-                    <span className="settings-row__label" id="settings-density-label">
-                      Chat density
-                    </span>
-                    <span className="settings-row__hint">
-                      Vertical spacing between messages in the thread
-                    </span>
-                  </div>
-                  <SegmentedControl<ChatDensity>
-                    aria-labelledby="settings-density-label"
-                    variant="tray"
-                    size="sm"
-                    value={chatDensity}
-                    onChange={onChangeChatDensity}
-                    options={[
-                      { value: "comfortable", label: "Comfortable" },
-                      { value: "compact", label: "Compact" },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              <div className="settings-group">
-                <h4 className="settings-group__heading">Workspace snapshot</h4>
-                <div className="settings-snapshot-bar">
-                  <div className="settings-snapshot-cell">
-                    <span className="settings-snapshot-cell__label">Local bots</span>
-                    <span className="settings-snapshot-cell__value">{bots.length}</span>
-                  </div>
-                  <div className="settings-snapshot-cell">
-                    <span className="settings-snapshot-cell__label">24/7 active</span>
-                    <span className="settings-snapshot-cell__value">{remoteBotsCount}</span>
-                  </div>
-                  <div className="settings-snapshot-cell">
-                    <span className="settings-snapshot-cell__label">Saved keys</span>
-                    <span className="settings-snapshot-cell__value">{configuredKeysCount}</span>
-                  </div>
-                  <div className="settings-snapshot-cell">
-                    <span className="settings-snapshot-cell__label">Daemon</span>
-                    <span className="settings-snapshot-cell__value">
-                      <span
-                        className={`status-dot ${daemonOnline ? "" : "status-dot--muted"}`}
-                        aria-hidden="true"
-                      />
-                      <span>{daemonOnline ? "Online" : "Offline"}</span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {section === "providers" && (
-            <section
-              id="settings-panel-providers"
-              role="tabpanel"
-              aria-labelledby="settings-tab-providers"
-              className="settings-pane"
-            >
-              <header className="settings-pane__header">
-                <h3 className="settings-pane__title">Providers &amp; Keys</h3>
-                <p className="settings-pane__desc">
-                  Local model runners or free-tier BYOK keys stored in Windows Credential Manager
-                </p>
-              </header>
-
-              {providers.length === 0 ? (
-                <div className="settings-empty-card">
-                  <p className="settings-empty-card__text">
-                    Provider settings require the Tauri desktop app (<code>npm run tauri dev</code>)
-                  </p>
-                </div>
+              <input
+                ref={searchRef}
+                type="search"
+                className="settings-search-box__input"
+                placeholder="Search"
+                aria-label="Search settings"
+                value={navSearch}
+                onChange={(e) => setNavSearch(e.target.value)}
+              />
+              {navSearch ? (
+                <button
+                  type="button"
+                  className="settings-search-box__clear"
+                  onClick={() => setNavSearch("")}
+                  aria-label="Clear search"
+                >
+                  <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                </button>
               ) : (
-                <>
-                  {localProviders.length > 0 && (
-                    <div className="settings-group">
-                      <div className="settings-group__head">
-                        <h4 className="settings-group__heading">Local runners</h4>
-                        <span className="settings-group__meta">No key needed</span>
-                      </div>
-                      <div className="settings-group--card">
-                        {localProviders.map(renderProviderRow)}
-                      </div>
-                    </div>
-                  )}
-
-                  {cloudProviders.length > 0 && (
-                    <div className="settings-group">
-                      <div className="settings-group__head">
-                        <h4 className="settings-group__heading">Cloud &amp; BYOK</h4>
-                        <span className="settings-group__meta">OS Keyring</span>
-                      </div>
-                      <div className="settings-group--card">
-                        {cloudProviders.map(renderProviderRow)}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="settings-group">
-                    <div className="settings-group__head">
-                      <h4 className="settings-group__heading">Custom providers</h4>
-                      {customFormMode === null && (
-                        <ActionButton
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={busy}
-                          icon={<Plus size={13} strokeWidth={1.5} />}
-                          onClick={() => setCustomFormMode("new")}
-                        >
-                          Add provider
-                        </ActionButton>
-                      )}
-                    </div>
-
-                    {customFormMode !== null && (
-                      <div className="settings-group--card">
-                        <CustomProviderForm
-                          initial={customFormMode === "new" ? null : customFormMode}
-                          busy={busy}
-                          onSubmit={handleSaveCustomProvider}
-                          onCancel={() => setCustomFormMode(null)}
-                        />
-                      </div>
-                    )}
-
-                    {customProviders.length > 0 ? (
-                      <div className="settings-group--card">
-                        {customProviders.map(renderProviderRow)}
-                      </div>
-                    ) : (
-                      customFormMode === null && (
-                        <p className="settings-group__empty-hint">
-                          Add any OpenAI- or Anthropic-compatible gateway, local server, or proxy.
-                        </p>
-                      )
-                    )}
-                  </div>
-                </>
+                <span className="pointer-events-none shrink-0">
+                  <Kbd keys={["mod", "F"]} size="sm" />
+                </span>
               )}
-            </section>
-          )}
+            </div>
 
-          {section === "daemon" && (
-            <section
-              id="settings-panel-daemon"
-              role="tabpanel"
-              aria-labelledby="settings-tab-daemon"
-              className="settings-pane"
+            <div
+              className="settings-modal__nav-list"
+              role="tablist"
+              aria-orientation="vertical"
             >
-              <header className="settings-pane__header">
-                <h3 className="settings-pane__title">24/7 Daemon</h3>
-                <p className="settings-pane__desc">
-                  Background worker for scheduled routines and queued approvals
-                </p>
-              </header>
-
-              <div className="settings-group settings-group--card">
-                <div className="settings-row">
-                  <div className="settings-row__info">
-                    <span className="settings-row__label">
-                      <span
-                        className={`status-dot ${daemonOnline ? "" : "status-dot--muted"}`}
+              {filteredNavItems.length === 0 ? (
+                <p className="settings-nav-empty">No matching settings</p>
+              ) : (
+                filteredNavItems.map((item, idx) => {
+                  const Icon = item.icon;
+                  const active = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(el) => {
+                        navRefs.current[item.id] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      id={`settings-tab-${item.id}`}
+                      aria-selected={active}
+                      aria-controls={`settings-panel-${item.id}`}
+                      tabIndex={active ? 0 : -1}
+                      className={`settings-nav-item ${active ? "settings-nav-item--active" : ""}`}
+                      onClick={() => setSection(item.id)}
+                      onKeyDown={(e) => handleNavKeyDown(e, idx)}
+                    >
+                      <Icon
+                        size={16}
+                        strokeWidth={1.5}
                         aria-hidden="true"
+                        className="settings-nav-item__icon"
                       />
-                      {daemonOnline ? "Daemon Online" : "Daemon Offline"}
-                    </span>
-                    <span className="settings-row__hint">
-                      {daemonOnline && daemonStatus
-                        ? `127.0.0.1:${daemonStatus.port} · Uptime ${formatUptime(daemonStatus.uptime_secs)} · Last tick ${formatClock(daemonStatus.last_tick_at)}`
-                        : "Start locally to run scheduled routines for bots in 24/7 Daemon mode."}
-                    </span>
-                  </div>
-                  <ActionButton
-                    type="button"
-                    variant={daemonOnline ? "destructive" : "primary"}
-                    size="md"
-                    loading={daemonBusy}
-                    icon={<Power size={14} strokeWidth={1.5} />}
-                    onClick={onToggleDaemon}
+                      <span className="settings-nav-item__label">{item.label}</span>
+                      {item.id === "daemon" && (
+                        <span
+                          className={`settings-status-dot ${daemonOnline ? "settings-status-dot--ok" : "settings-status-dot--muted"}`}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {item.id === "providers" && configuredKeysCount > 0 && (
+                        <span className="settings-nav-item__count">{configuredKeysCount}</span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="settings-modal__nav-footer">
+              <span>WiskBot v0.1.0</span>
+              <span>Local-first</span>
+            </div>
+          </aside>
+
+          <div className="settings-modal__main overflow-hidden p-0">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <ActionButton
+                  ref={closeBtnRef}
+                  type="button"
+                  variant="ghost"
+                  size="lg"
+                  className="settings-modal__close z-10"
+                  disabled={busy}
+                  onClick={onClose}
+                  icon={<X size={16} strokeWidth={1.5} />}
+                  aria-label="Close Settings"
+                />
+              </TooltipTrigger>
+              <TooltipContent>Close (Esc)</TooltipContent>
+            </Tooltip>
+
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="settings-modal__scroll-inner">
+                {section === "general" && (
+                  <section
+                    id="settings-panel-general"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-general"
+                    className="settings-pane"
                   >
-                    {daemonBusy
-                      ? daemonOnline
-                        ? "Stopping"
-                        : "Starting"
-                      : daemonOnline
-                        ? "Stop daemon"
-                        : "Start daemon"}
-                  </ActionButton>
-                </div>
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">General</h3>
+                      <p className="settings-pane__desc">
+                        Appearance and message spacing
+                      </p>
+                    </header>
 
-                {daemonStatus && (
-                  <div className="settings-snapshot-bar settings-snapshot-bar--inset">
-                    <div className="settings-snapshot-cell">
-                      <span className="settings-snapshot-cell__label">Endpoint</span>
-                      <span className="settings-snapshot-cell__value settings-snapshot-cell__value--mono">
-                        127.0.0.1:{daemonStatus.port}
-                      </span>
-                    </div>
-                    <div className="settings-snapshot-cell">
-                      <span className="settings-snapshot-cell__label">Active 24/7</span>
-                      <span className="settings-snapshot-cell__value">
-                        {daemonStatus.active_bots.length}
-                      </span>
-                    </div>
-                    <div className="settings-snapshot-cell">
-                      <span className="settings-snapshot-cell__label">Queued</span>
-                      <span className="settings-snapshot-cell__value">
-                        {daemonStatus.total_pending_approvals}
-                      </span>
-                    </div>
-                    <div className="settings-snapshot-cell">
-                      <span className="settings-snapshot-cell__label">Auth</span>
-                      <span className="settings-snapshot-cell__value">Bearer</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="settings-group">
-                <h4 className="settings-group__heading">Active 24/7 bots</h4>
-                {daemonStatus && daemonStatus.active_bots.length > 0 ? (
-                  <div className="settings-group--card">
-                    {daemonStatus.active_bots.map((bot) => (
-                      <div key={bot.id} className="settings-row">
+                    <div className="settings-list">
+                      <div className="settings-row">
                         <div className="settings-row__info">
-                          <span className="settings-row__label">{bot.name}</span>
+                          <span className="settings-row__label" id="settings-theme-label">
+                            Theme
+                          </span>
                           <span className="settings-row__hint">
-                            {bot.routines.filter((r) => r.enabled).length} active routine(s)
-                            {bot.catch_up_missed ? " · Wake catch-up on" : ""}
-                            {bot.pending_approvals > 0
-                              ? ` · ${bot.pending_approvals} awaiting approval`
-                              : ""}
+                            Light paper or dark obsidian surfaces
                           </span>
                         </div>
-                        <ActionButton
-                          type="button"
-                          variant="secondary"
-                          size="md"
-                          onClick={() => {
-                            onSelectBot(bot.id);
-                            onClose();
-                          }}
-                        >
-                          Open bot
-                        </ActionButton>
+                        <SegmentedControl<"light" | "dark">
+                          aria-labelledby="settings-theme-label"
+                          variant="tray"
+                          size="sm"
+                          value={theme}
+                          onChange={onChangeTheme}
+                          options={[
+                            {
+                              value: "light",
+                              label: "Light",
+                              icon: <Sun size={16} strokeWidth={1.5} />,
+                            },
+                            {
+                              value: "dark",
+                              label: "Dark",
+                              icon: <Moon size={16} strokeWidth={1.5} />,
+                            },
+                          ]}
+                        />
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="settings-empty-note">
-                    No active 24/7 bots yet. Open any bot&apos;s inspector →{" "}
-                    <strong>Routines</strong> and switch execution to <strong>24/7 Daemon</strong>.
-                  </p>
-                )}
-              </div>
 
-              <div className="settings-group">
-                <h4 className="settings-group__heading">Headless / VPS command</h4>
-                <div className="settings-copy-box">
-                  <code className="settings-copy-box__code">{daemonCliCommand}</code>
-                  <ActionButton
-                    type="button"
-                    variant="secondary"
-                    size="md"
-                    icon={
-                      copiedKey === "daemon-cmd" ? (
-                        <Check size={13} strokeWidth={1.5} />
-                      ) : (
-                        <Copy size={13} strokeWidth={1.5} />
-                      )
-                    }
-                    onClick={() => void copyText("daemon-cmd", daemonCliCommand)}
-                  >
-                    {copiedKey === "daemon-cmd" ? "Copied" : "Copy"}
-                  </ActionButton>
-                </div>
-                <p className="field__hint">
-                  Write and shell actions triggered headlessly pause in{" "}
-                  <code>pending_approvals.json</code> until you approve or deny them here.
-                </p>
-              </div>
-            </section>
-          )}
+                      <div className="settings-row">
+                        <div className="settings-row__info">
+                          <span className="settings-row__label" id="settings-density-label">
+                            Chat density
+                          </span>
+                          <span className="settings-row__hint">
+                            Space between messages
+                          </span>
+                        </div>
+                        <SegmentedControl<ChatDensity>
+                          aria-labelledby="settings-density-label"
+                          variant="tray"
+                          size="sm"
+                          value={chatDensity}
+                          onChange={onChangeChatDensity}
+                          options={[
+                            { value: "comfortable", label: "Comfortable" },
+                            { value: "compact", label: "Compact" },
+                          ]}
+                        />
+                      </div>
+                    </div>
 
-          {section === "workspace" && (
-            <section
-              id="settings-panel-workspace"
-              role="tabpanel"
-              aria-labelledby="settings-tab-workspace"
-              className="settings-pane"
-            >
-              <header className="settings-pane__header">
-                <h3 className="settings-pane__title">Workspace &amp; Safety</h3>
-                <p className="settings-pane__desc">
-                  Every bot lives as plain Markdown and JSON files on your disk
-                </p>
-              </header>
-
-              <div className="settings-group">
-                <h4 className="settings-group__heading">Protection</h4>
-                <div className="settings-group--card">
-                  <div className="settings-row">
-                    <div className="settings-row__info">
-                      <span className="settings-row__label">OS Keyring credentials</span>
-                      <span className="settings-row__hint">
-                        Keys stay in Windows Credential Manager, never in JSON
+                    <div className="settings-summary-strip" aria-label="Workspace summary">
+                      <span>
+                        {bots.length} {bots.length === 1 ? "bot" : "bots"}
                       </span>
-                    </div>
-                    <span className="provider-state provider-state--ok">
-                      <Check size={14} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Active</span>
-                    </span>
-                  </div>
-                  <div className="settings-row">
-                    <div className="settings-row__info">
-                      <span className="settings-row__label">Write &amp; shell approval gate</span>
-                      <span className="settings-row__hint">
-                        File edits and shell commands always ask first
+                      <span className="settings-summary-strip__sep" aria-hidden="true">
+                        ·
                       </span>
-                    </div>
-                    <span className="provider-state provider-state--ok">
-                      <Check size={14} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Enforced</span>
-                    </span>
-                  </div>
-                  <div className="settings-row">
-                    <div className="settings-row__info">
-                      <span className="settings-row__label">24/7 localhost API</span>
-                      <span className="settings-row__hint">
-                        Bound to 127.0.0.1 with Bearer token auth
+                      <span>{remoteBotsCount} always-on</span>
+                      <span className="settings-summary-strip__sep" aria-hidden="true">
+                        ·
                       </span>
-                    </div>
-                    <Badge tone={daemonOnline ? "success" : "neutral"} dot live={daemonOnline}>
-                      {daemonOnline ? "Online" : "Offline"}
-                    </Badge>
-                  </div>
-                </div>
-              </div>
-
-              <div className="settings-group">
-                <h4 className="settings-group__heading">Local directories</h4>
-                <div className="settings-group--card">
-                  <div className="settings-row settings-row--stack">
-                    <div className="settings-row__info">
-                      <span className="settings-row__label">Bots directory</span>
-                      <span className="settings-row__hint">
-                        Holds each bot&apos;s <code>config.json</code>, <code>SKILL.md</code>,{" "}
-                        <code>MEMORY.md</code>, <code>history.jsonl</code>, and{" "}
-                        <code>audit.jsonl</code>.
+                      <span>
+                        {configuredKeysCount} saved {configuredKeysCount === 1 ? "key" : "keys"}
                       </span>
-                    </div>
-                    <div className="settings-copy-box">
-                      <FolderOpen size={14} strokeWidth={1.5} aria-hidden="true" className="settings-copy-box__icon" />
-                      <code className="settings-copy-box__code">
-                        {workspaceInfo?.bots_dir ?? "Not available in browser preview"}
-                      </code>
-                      {workspaceInfo && (
-                        <ActionButton
-                          type="button"
-                          variant="secondary"
-                          size="md"
-                          icon={
-                            copiedKey === "bots-dir" ? (
-                              <Check size={13} strokeWidth={1.5} />
-                            ) : (
-                              <Copy size={13} strokeWidth={1.5} />
-                            )
-                          }
-                          onClick={() => void copyText("bots-dir", workspaceInfo.bots_dir)}
-                        >
-                          {copiedKey === "bots-dir" ? "Copied" : "Copy"}
-                        </ActionButton>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="settings-row settings-row--stack">
-                    <div className="settings-row__info">
-                      <span className="settings-row__label">App data directory</span>
-                      <span className="settings-row__hint">
-                        Stores workspace state, <code>pending_approvals.json</code>, and daemon
-                        runtime info.
+                      <span className="settings-summary-strip__sep" aria-hidden="true">
+                        ·
                       </span>
-                    </div>
-                    <div className="settings-copy-box">
-                      <FolderOpen size={14} strokeWidth={1.5} aria-hidden="true" className="settings-copy-box__icon" />
-                      <code className="settings-copy-box__code">
-                        {workspaceInfo?.data_dir ?? "Not available in browser preview"}
-                      </code>
-                      {workspaceInfo && (
-                        <ActionButton
-                          type="button"
-                          variant="secondary"
-                          size="md"
-                          icon={
-                            copiedKey === "data-dir" ? (
-                              <Check size={13} strokeWidth={1.5} />
-                            ) : (
-                              <Copy size={13} strokeWidth={1.5} />
-                            )
-                          }
-                          onClick={() => void copyText("data-dir", workspaceInfo.data_dir)}
-                        >
-                          {copiedKey === "data-dir" ? "Copied" : "Copy"}
-                        </ActionButton>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="settings-row">
-                    <div className="settings-row__info">
-                      <span className="settings-row__label">Rescan local bot folders</span>
-                      <span className="settings-row__hint">
-                        Reload files after editing Markdown or JSON externally.
-                      </span>
-                    </div>
-                    <ActionButton
-                      type="button"
-                      variant="secondary"
-                      size="md"
-                      loading={busy}
-                      icon={<RefreshCw size={13} strokeWidth={1.5} />}
-                      onClick={() => {
-                        onRefreshWorkspace();
-                        onClose();
-                      }}
-                    >
-                      Rescan now
-                    </ActionButton>
-                  </div>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {section === "shortcuts" && (
-            <section
-              id="settings-panel-shortcuts"
-              role="tabpanel"
-              aria-labelledby="settings-tab-shortcuts"
-              className="settings-pane"
-            >
-              <header className="settings-pane__header">
-                <h3 className="settings-pane__title">Shortcuts</h3>
-                <p className="settings-pane__desc">
-                  Navigate bots, panels, and settings from the keyboard
-                </p>
-              </header>
-
-              {SHORTCUT_GROUPS.map((group) => (
-                <div key={group.heading} className="settings-group">
-                  <h4 className="settings-group__heading">{group.heading}</h4>
-                  <div className="shortcut-list">
-                    {group.items.map((item) => (
-                      <div key={item.action} className="shortcut-row">
-                        <span className="shortcut-row__label">{item.action}</span>
-                        <span className="shortcut-row__keys">
-                          <Kbd
-                            keys={item.keys.map((k) => (k === "Ctrl" ? "mod" : k))}
-                            size="md"
+                      <span className="settings-summary-strip__state">
+                        {daemonOnline && (
+                          <span
+                            className="settings-status-dot settings-status-dot--ok"
+                            aria-hidden="true"
                           />
+                        )}
+                        <span>{daemonOnline ? "Daemon online" : "Daemon offline"}</span>
+                      </span>
+                    </div>
+                  </section>
+                )}
+
+                {section === "providers" && (
+                  <section
+                    id="settings-panel-providers"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-providers"
+                    className="settings-pane"
+                  >
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">Providers &amp; Keys</h3>
+                      <p className="settings-pane__desc">
+                        Run local models or store API keys in Windows Credential Manager
+                      </p>
+                    </header>
+
+                    {providers.length === 0 ? (
+                      <div className="settings-notice">
+                        <p className="settings-notice__text">
+                          Provider settings require the Tauri desktop app (npm run tauri dev)
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        {localProviders.length > 0 && (
+                          <div className="settings-group">
+                            <div className="settings-group__head">
+                              <h4 className="settings-group__heading">Local</h4>
+                              <span className="settings-group__meta">Runs on this PC</span>
+                            </div>
+                            <div className="settings-list provider-acc-list">
+                              {localProviders.map(renderProviderRow)}
+                            </div>
+                          </div>
+                        )}
+
+                        {cloudProviders.length > 0 && (
+                          <div className="settings-group">
+                            <div className="settings-group__head">
+                              <h4 className="settings-group__heading">Cloud</h4>
+                              <span className="settings-group__meta">
+                                Saved in Windows Credential Manager
+                              </span>
+                            </div>
+                            {splitCloudGroups ? (
+                              <div className="provider-cloud-split">
+                                <div className="provider-subhead">Configured</div>
+                                <div className="settings-list provider-acc-list">
+                                  {configuredCloudProviders.map(renderProviderRow)}
+                                </div>
+                                <div className="provider-subhead provider-subhead--spaced">
+                                  Available
+                                </div>
+                                <div className="settings-list provider-acc-list">
+                                  {availableCloudProviders.map(renderProviderRow)}
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="settings-list provider-acc-list">
+                                {[...configuredCloudProviders, ...availableCloudProviders].map(
+                                  renderProviderRow,
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="settings-group">
+                          <div className="settings-group__head">
+                            <h4 className="settings-group__heading">Custom</h4>
+                            {customFormMode === null && (
+                              <ActionButton
+                                type="button"
+                                variant="secondary"
+                                size="lg"
+                                disabled={busy}
+                                icon={<Plus size={16} strokeWidth={1.5} />}
+                                onClick={() => setCustomFormMode("new")}
+                              >
+                                Add provider
+                              </ActionButton>
+                            )}
+                          </div>
+
+                          {customFormMode !== null && (
+                            <CustomProviderForm
+                              initial={customFormMode === "new" ? null : customFormMode}
+                              busy={busy}
+                              onSubmit={handleSaveCustomProvider}
+                              onCancel={() => setCustomFormMode(null)}
+                            />
+                          )}
+
+                          {customProviders.length > 0 ? (
+                            <div className="settings-list provider-acc-list">
+                              {customProviders.map(renderProviderRow)}
+                            </div>
+                          ) : (
+                            customFormMode === null && (
+                              <p className="settings-empty-note">
+                                Add any OpenAI- or Anthropic-compatible gateway, local server, or
+                                proxy
+                              </p>
+                            )
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </section>
+                )}
+
+                {section === "daemon" && (
+                  <section
+                    id="settings-panel-daemon"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-daemon"
+                    className="settings-pane"
+                  >
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">24/7 Daemon</h3>
+                      <p className="settings-pane__desc">
+                        Run scheduled routines and queue approvals in the background
+                      </p>
+                    </header>
+
+                    <div className="settings-daemon-banner">
+                      <div className="settings-row__info">
+                        <span className="settings-row__label">
+                          <span
+                            className={`settings-status-dot ${daemonOnline ? "settings-status-dot--ok" : "settings-status-dot--muted"}`}
+                            aria-hidden="true"
+                          />
+                          <span>{daemonOnline ? "Running" : "Stopped"}</span>
+                        </span>
+                        <span className="settings-daemon-banner__meta">
+                          {daemonOnline && daemonStatus
+                            ? `127.0.0.1:${daemonStatus.port} · Up ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} ${daemonStatus.active_bots.length === 1 ? "bot" : "bots"} · ${daemonStatus.total_pending_approvals} queued`
+                            : "Start to run routines for bots set to 24/7 Daemon"}
                         </span>
                       </div>
+                      <ActionButton
+                        type="button"
+                        variant={daemonOnline ? "destructive" : "primary"}
+                        size="lg"
+                        loading={daemonBusy}
+                        icon={<Power size={16} strokeWidth={1.5} />}
+                        onClick={onToggleDaemon}
+                      >
+                        {daemonBusy
+                          ? daemonOnline
+                            ? "Stopping"
+                            : "Starting"
+                          : daemonOnline
+                            ? "Stop daemon"
+                            : "Start daemon"}
+                      </ActionButton>
+                    </div>
+
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">Active 24/7 bots</h4>
+                      {daemonStatus && daemonStatus.active_bots.length > 0 ? (
+                        <div className="settings-list">
+                          {daemonStatus.active_bots.map((bot) => {
+                            const activeRoutines = bot.routines.filter((r) => r.enabled).length;
+                            return (
+                              <div key={bot.id} className="settings-row">
+                                <div className="settings-row__info">
+                                  <span className="settings-row__label">{bot.name}</span>
+                                  <span className="settings-row__hint settings-tabular">
+                                    {activeRoutines} {activeRoutines === 1 ? "routine" : "routines"}
+                                    {bot.catch_up_missed ? " · Wake catch-up on" : ""}
+                                    {bot.pending_approvals > 0
+                                      ? ` · ${bot.pending_approvals} pending`
+                                      : ""}
+                                  </span>
+                                </div>
+                                <ActionButton
+                                  type="button"
+                                  variant="secondary"
+                                  size="lg"
+                                  onClick={() => {
+                                    onSelectBot(bot.id);
+                                    onClose();
+                                  }}
+                                >
+                                  Open
+                                </ActionButton>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="settings-empty-note">
+                          No bots use the daemon yet. Switch a bot in its Routines tab to 24/7
+                          Daemon
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">Run on another machine</h4>
+                      <div className="settings-copy-box">
+                        <code className="settings-copy-box__code" title={daemonCliCommand}>
+                          {daemonCliCommand}
+                        </code>
+                        <ActionButton
+                          type="button"
+                          variant="secondary"
+                          size="lg"
+                          icon={
+                            copiedKey === "daemon-cmd" ? (
+                              <Check size={16} strokeWidth={1.5} />
+                            ) : (
+                              <Copy size={16} strokeWidth={1.5} />
+                            )
+                          }
+                          onClick={() => void copyText("daemon-cmd", daemonCliCommand)}
+                        >
+                          {copiedKey === "daemon-cmd" ? "Copied" : "Copy"}
+                        </ActionButton>
+                      </div>
+                      <p className="field__hint">
+                        Write and shell actions pause in pending_approvals.json until you review
+                        them here
+                      </p>
+                    </div>
+                  </section>
+                )}
+
+                {section === "workspace" && (
+                  <section
+                    id="settings-panel-workspace"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-workspace"
+                    className="settings-pane"
+                  >
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">Workspace &amp; Safety</h3>
+                      <p className="settings-pane__desc">
+                        Every bot is stored as plain files on your disk
+                      </p>
+                    </header>
+
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">Protection</h4>
+                      <div className="settings-list">
+                        <div className="settings-row">
+                          <div className="settings-row__info">
+                            <span className="settings-row__label">Credentials</span>
+                            <span className="settings-row__hint">
+                              API keys stay in Windows Credential Manager, never in JSON
+                            </span>
+                          </div>
+                          <span className="provider-state provider-state--ok">
+                            <Check size={16} strokeWidth={1.5} aria-hidden="true" />
+                            <span>Active</span>
+                          </span>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-row__info">
+                            <span className="settings-row__label">Action approvals</span>
+                            <span className="settings-row__hint">
+                              File edits and shell commands always ask first
+                            </span>
+                          </div>
+                          <span className="provider-state provider-state--ok">
+                            <Check size={16} strokeWidth={1.5} aria-hidden="true" />
+                            <span>Enforced</span>
+                          </span>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-row__info">
+                            <span className="settings-row__label">Localhost API</span>
+                            <span className="settings-row__hint">
+                              Bound to 127.0.0.1 with bearer token auth
+                            </span>
+                          </div>
+                          <span
+                            className={`provider-state ${daemonOnline ? "provider-state--ok" : "provider-state--muted"}`}
+                          >
+                            {daemonOnline && (
+                              <span
+                                className="settings-status-dot settings-status-dot--ok"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{daemonOnline ? "Online" : "Offline"}</span>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">Folders</h4>
+                      <div className="settings-list">
+                        <div className="settings-row settings-row--stack">
+                          <div className="settings-row__info">
+                            <span className="settings-row__label">Bots folder</span>
+                            <span className="settings-row__hint">
+                              Bot settings, instructions, memory, chat history, and audit logs
+                            </span>
+                          </div>
+                          <div className="settings-copy-box">
+                            <FolderOpen
+                              size={16}
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                              className="settings-copy-box__icon"
+                            />
+                            <code
+                              className="settings-copy-box__code"
+                              title={workspaceInfo?.bots_dir ?? undefined}
+                            >
+                              {workspaceInfo?.bots_dir ?? "Not available in browser preview"}
+                            </code>
+                            {workspaceInfo && (
+                              <ActionButton
+                                type="button"
+                                variant="secondary"
+                                size="lg"
+                                icon={
+                                  copiedKey === "bots-dir" ? (
+                                    <Check size={16} strokeWidth={1.5} />
+                                  ) : (
+                                    <Copy size={16} strokeWidth={1.5} />
+                                  )
+                                }
+                                onClick={() => void copyText("bots-dir", workspaceInfo.bots_dir)}
+                              >
+                                {copiedKey === "bots-dir" ? "Copied" : "Copy"}
+                              </ActionButton>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="settings-row settings-row--stack">
+                          <div className="settings-row__info">
+                            <span className="settings-row__label">App data folder</span>
+                            <span className="settings-row__hint">
+                              Workspace state, queued approvals, and daemon runtime
+                            </span>
+                          </div>
+                          <div className="settings-copy-box">
+                            <FolderOpen
+                              size={16}
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                              className="settings-copy-box__icon"
+                            />
+                            <code
+                              className="settings-copy-box__code"
+                              title={workspaceInfo?.data_dir ?? undefined}
+                            >
+                              {workspaceInfo?.data_dir ?? "Not available in browser preview"}
+                            </code>
+                            {workspaceInfo && (
+                              <ActionButton
+                                type="button"
+                                variant="secondary"
+                                size="lg"
+                                icon={
+                                  copiedKey === "data-dir" ? (
+                                    <Check size={16} strokeWidth={1.5} />
+                                  ) : (
+                                    <Copy size={16} strokeWidth={1.5} />
+                                  )
+                                }
+                                onClick={() => void copyText("data-dir", workspaceInfo.data_dir)}
+                              >
+                                {copiedKey === "data-dir" ? "Copied" : "Copy"}
+                              </ActionButton>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-row__info">
+                            <span className="settings-row__label">Rescan folders</span>
+                            <span className="settings-row__hint">
+                              Reload bots edited outside WiskBot
+                            </span>
+                          </div>
+                          <ActionButton
+                            type="button"
+                            variant="secondary"
+                            size="lg"
+                            loading={busy}
+                            icon={<RefreshCw size={16} strokeWidth={1.5} />}
+                            onClick={() => {
+                              onRefreshWorkspace();
+                              onClose();
+                            }}
+                          >
+                            Rescan
+                          </ActionButton>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {section === "shortcuts" && (
+                  <section
+                    id="settings-panel-shortcuts"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-shortcuts"
+                    className="settings-pane"
+                  >
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">Shortcuts</h3>
+                      <p className="settings-pane__desc">
+                        Move between bots, panels, and settings with the keyboard
+                      </p>
+                    </header>
+
+                    {SHORTCUT_GROUPS.map((group) => (
+                      <div key={group.heading} className="settings-group">
+                        <h4 className="settings-group__heading">{group.heading}</h4>
+                        <div className="settings-list">
+                          {group.items.map((item) => (
+                            <div key={item.action} className="shortcut-row">
+                              <span className="shortcut-row__label">{item.action}</span>
+                              <span className="shortcut-row__keys">
+                                <Kbd
+                                  keys={item.keys.map((k) => (k === "Ctrl" ? "mod" : k))}
+                                  size="md"
+                                />
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     ))}
-                  </div>
-                </div>
-              ))}
-            </section>
-          )}
-            </div>
-          </ScrollArea>
+                  </section>
+                )}
+              </div>
+            </ScrollArea>
+          </div>
         </div>
-      </div>
       </DialogContent>
     </Dialog>
   );

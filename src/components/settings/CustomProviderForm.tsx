@@ -89,13 +89,13 @@ export function CustomProviderForm({ initial, busy, onSubmit, onCancel }: Custom
       }}
     >
       <div className="custom-provider-form__head">
-        <ProviderLogo provider={initial?.provider ?? "custom"} size={16} tile />
+        <ProviderLogo provider={initial?.provider ?? "custom"} size={14} tile />
         <div className="custom-provider-form__titles">
           <span className="custom-provider-form__title">
             {initial ? `Edit ${initial.name}` : "Add custom provider"}
           </span>
           <span className="custom-provider-form__sub">
-            Any OpenAI- or Anthropic-compatible endpoint. Keys stay in Windows Credential Manager.
+            Any OpenAI- or Anthropic-compatible endpoint. Keys stay in Windows Credential Manager
           </span>
         </div>
       </div>
@@ -107,6 +107,7 @@ export function CustomProviderForm({ initial, busy, onSubmit, onCancel }: Custom
           </label>
           <Input
             id="custom-provider-name"
+            className="settings-input"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="My gateway"
@@ -138,6 +139,7 @@ export function CustomProviderForm({ initial, busy, onSubmit, onCancel }: Custom
         </label>
         <Input
           id="custom-provider-url"
+          className="settings-input"
           value={baseUrl}
           onChange={(e) => setBaseUrl(e.target.value)}
           placeholder={placeholders.url}
@@ -153,6 +155,7 @@ export function CustomProviderForm({ initial, busy, onSubmit, onCancel }: Custom
           </label>
           <Input
             id="custom-provider-model"
+            className="settings-input"
             value={defaultModel}
             onChange={(e) => setDefaultModel(e.target.value)}
             placeholder={placeholders.model}
@@ -165,6 +168,7 @@ export function CustomProviderForm({ initial, busy, onSubmit, onCancel }: Custom
           </label>
           <Input
             id="custom-provider-models"
+            className="settings-input"
             value={extraModels}
             onChange={(e) => setExtraModels(e.target.value)}
             placeholder="Comma separated (optional)"
@@ -187,13 +191,12 @@ export function CustomProviderForm({ initial, busy, onSubmit, onCancel }: Custom
           </label>
           <Input
             id="custom-provider-key"
+            className="settings-input"
             type="password"
             autoComplete="off"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
-            placeholder={
-              initial?.has_api_key ? "Saved in Windows Keyring · paste to replace" : "Paste API key"
-            }
+            placeholder={initial?.has_api_key ? "Saved · paste to replace" : "Paste API key"}
           />
         </div>
       )}
@@ -201,16 +204,16 @@ export function CustomProviderForm({ initial, busy, onSubmit, onCancel }: Custom
       {error && <p className="provider-acc-message">{error}</p>}
 
       <div className="custom-provider-form__actions">
-        <ActionButton type="button" variant="ghost" size="md" disabled={busy} onClick={onCancel}>
+        <ActionButton type="button" variant="ghost" size="lg" disabled={busy} onClick={onCancel}>
           Cancel
         </ActionButton>
         <ActionButton
           type="submit"
           variant="primary"
-          size="md"
+          size="lg"
           loading={busy}
           disabled={!canSubmit}
-          icon={<Check size={13} strokeWidth={1.5} />}
+          icon={<Check size={16} strokeWidth={1.5} />}
         >
           {initial ? "Save changes" : "Add provider"}
         </ActionButton>
