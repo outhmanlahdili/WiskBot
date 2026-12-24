@@ -85,8 +85,13 @@ function parseMemoryPreview(preview: string): {
 } {
   const sep = preview.indexOf("\n\n");
   const header = (sep >= 0 ? preview.slice(0, sep) : preview).trim();
-  const body = sep >= 0 ? preview.slice(sep + 2).trim() : preview.trim();
   const isReplace = /mode:\s*replace/i.test(header);
+  const body =
+    sep >= 0
+      ? preview.slice(sep + 2).trim()
+      : /^mode:\s*(append|replace)\b/i.test(header)
+        ? ""
+        : preview.trim();
   return {
     action: isReplace ? "update" : "save",
     memory: body || undefined,
@@ -114,7 +119,7 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
         path={path}
         content={state === "output-available" ? record.output : undefined}
         defaultOpen={defaultOpen}
-        className="w-full"
+        variant="inline"
       />
     );
   }
@@ -131,7 +136,7 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
         content={content}
         overwrite
         defaultOpen={defaultOpen}
-        className="w-full"
+        variant="inline"
       />
     );
   }
@@ -149,7 +154,7 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
         stderr={state === "output-error" ? record.output : undefined}
         exitCode={exitCode ?? (state === "output-available" ? 0 : undefined)}
         defaultOpen={defaultOpen}
-        className="w-full"
+        variant="inline"
       />
     );
   }
@@ -166,7 +171,7 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
         memory={memory}
         onManage={onOpenMemory}
         defaultOpen={defaultOpen}
-        className="w-full"
+        variant="inline"
       />
     );
   }
@@ -185,7 +190,7 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
         input={record.arguments_preview}
         output={state === "output-available" ? record.output || "(empty)" : undefined}
         defaultOpen={defaultOpen}
-        className="w-full"
+        variant="inline"
       />
     );
   }
@@ -201,7 +206,7 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
       input={record.arguments_preview || undefined}
       output={state === "output-available" ? record.output || "(no output)" : undefined}
       defaultOpen={defaultOpen}
-      className="w-full"
+      variant="inline"
     />
   );
 }

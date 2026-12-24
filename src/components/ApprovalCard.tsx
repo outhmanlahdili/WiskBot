@@ -10,7 +10,6 @@ import {
 } from "@/components/icons";
 import { Button } from "@/components/ui/button-clean";
 import { CopyButton } from "@/components/ui/chatcn/copy-button";
-import { ToolCall } from "@/components/ui/chatcn/tool-call";
 import type { ApprovalDecision, ToolApprovalRequest } from "../types/bot";
 
 interface ApprovalCardProps {
@@ -24,41 +23,74 @@ interface ApprovalCardProps {
   ) => Promise<void>;
 }
 
-function toolMeta(tool: string): { label: string; verb: string; icon: typeof Terminal } {
+function toolMeta(tool: string): { label: string; icon: typeof Terminal } {
   switch (tool) {
     case "write_file":
-      return {
-        label: "Write file",
-        verb: "Wants to write to a file in your workspace",
-        icon: FileEdit,
-      };
+      return { label: "Write file", icon: FileEdit };
     case "run_command":
-      return {
-        label: "Run command",
-        verb: "Wants to run a shell command in your workspace",
-        icon: Terminal,
-      };
+      return { label: "Run command", icon: Terminal };
     case "read_file":
-      return {
-        label: "Read file",
-        verb: "Wants to read a file in your workspace",
-        icon: FileText,
-      };
+      return { label: "Read file", icon: FileText };
     case "list_dir":
-      return {
-        label: "List folder",
-        verb: "Wants to inspect files in a folder",
-        icon: FolderOpen,
-      };
+      return { label: "List folder", icon: FolderOpen };
     case "update_memory":
-      return {
-        label: "Update MEMORY.md",
-        verb: "Wants to update its persistent memory file",
-        icon: Brain,
-      };
+      return { label: "Update MEMORY.md", icon: Brain };
     default:
-      return { label: tool, verb: "Wants to run a local action", icon: ShieldAlert };
+      return { label: tool, icon: ShieldAlert };
   }
+}
+
+/** Splits structured header metadata from body so target/mode is never repeated in the preview. */
+function parseApprovalPreview(
+  tool: string,
+  rawPreview: string,
+): { subtitle: string | null; body: string } {
+  const trimmed = rawPreview.trim();
+  if (!trimmed) return { subtitle: null, body: "" };
+
+  const sep = trimmed.indexOf("\n\n");
+  if (tool === "update_memory") {
+    const header = (sep >= 0 ? trimmed.slice(0, sep) : trimmed).trim();
+    const isReplace = /mode:\s*replace/i.test(header);
+    const modeText = /mode:\s*(append|replace)/i.test(header)
+      ? isReplace
+        ? "Replace MEMORY.md"
+        : "Append to MEMORY.md"
+      : null;
+    if (sep >= 0) {
+      return { subtitle: modeText, body: trimmed.slice(sep + 2).trim() };
+    }
+    return { subtitle: null, body: trimmed };
+  }
+
+  if (tool === "write_file") {
+    if (sep >= 0) {
+      const header = trimmed.slice(0, sep).trim();
+      const match = header.match(/^Path:\s*(.+)$/i);
+      return { subtitle: match?.[1]?.trim() || header, body: trimmed.slice(sep + 2) };
+    }
+    const pathMatch = trimmed.match(/^Path:\s*(.+)$/i);
+    if (pathMatch) {
+      return { subtitle: null, body: pathMatch[1].trim() };
+    }
+  }
+
+  if (tool === "read_file") {
+    const match = trimmed.match(/^Path(?:\s*\([^)]*\))?:\s*(.+)$/i);
+    if (match) return { subtitle: null, body: match[1].trim() };
+  }
+
+  if (tool === "list_dir") {
+    const match = trimmed.match(/^Directory:\s*(.+)$/i);
+    if (match) return { subtitle: null, body: match[1].trim() };
+  }
+
+  if (tool === "run_command") {
+    const match = trimmed.match(/^Command:\s*([\s\S]+)$/i);
+    if (match) return { subtitle: null, body: match[1].trim() };
+  }
+
+  return { subtitle: null, body: trimmed };
 }
 
 export function ApprovalCard({
@@ -67,97 +99,85 @@ export function ApprovalCard({
   sourceLabel,
   onDecide,
 }: ApprovalCardProps) {
-  const { label, verb, icon: Icon } = toolMeta(request.tool);
+  const { label, icon: Icon } = toolMeta(request.tool);
+  const { subtitle, body } = parseApprovalPreview(request.tool, request.arguments_preview);
   const isHigh = request.risk_level === "high";
   const isMedium = request.risk_level === "medium";
   const riskLabel = isHigh ? "High impact" : isMedium ? "Medium impact" : "Read only";
-  const firstLine = request.arguments_preview.split(/\r?\n/)[0]?.trim() ?? "";
+  const riskTone = isHigh ? "high" : isMedium ? "medium" : "low";
+  const contextText = [sourceLabel, subtitle].filter(Boolean).join(" · ");
   const sessionLabel =
     request.tool === "list_dir" ? "Allow listing (session)" : "Allow reads (session)";
 
   return (
-    <div
+    <section
       role="region"
       aria-label={`${label} approval request`}
-      className="w-full"
+      className="approval-card"
+      data-risk={riskTone}
     >
-      <ToolCall
-        name={request.tool}
-        title={label}
-        detail={firstLine || undefined}
-        icon={<Icon size={16} strokeWidth={1.5} aria-hidden="true" />}
-        state="approval-requested"
-        statusLabel={submitting ? "Running" : "Needs approval"}
-        meta={
-          <span
-            className={
-              isHigh
-                ? "text-chatcn-red font-medium"
-                : isMedium
-                  ? "text-chatcn-amber font-medium"
-                  : "text-chatcn-fg-subtle"
-            }
-          >
-            {riskLabel}
+      <div className="approval-card__head">
+        <span className="approval-card__identity">
+          <Icon size={16} strokeWidth={1.5} className="approval-card__icon" aria-hidden="true" />
+          <span className="approval-card__title">{label}</span>
+          <span className={`approval-card__risk approval-card__risk--${riskTone}`}>
+            <span className="approval-card__risk-dot" aria-hidden="true" />
+            <span>{riskLabel}</span>
           </span>
-        }
-        defaultOpen
-        className={isHigh ? "ring-1 ring-chatcn-red-border" : undefined}
-      >
-        <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="chatcn-text-13 text-chatcn-fg-muted text-pretty">
-              {sourceLabel ? `${sourceLabel} · ${verb}` : verb}
-            </p>
-            <CopyButton
-              size="icon-xs"
-              value={request.arguments_preview}
-              label="Copy action preview"
-            />
-          </div>
+        </span>
+        <CopyButton
+          size="icon-xs"
+          value={body || request.arguments_preview}
+          label="Copy action preview"
+        />
+      </div>
 
-          <pre className="rounded-chatcn-md bg-chatcn-inset chatcn-scroll chatcn-text-12 text-chatcn-fg-muted max-h-60 overflow-auto px-3 py-2.5 font-mono [overflow-wrap:anywhere] whitespace-pre-wrap">
-            <code>{request.arguments_preview}</code>
+      {contextText && <p className="approval-card__context">{contextText}</p>}
+
+      {body && (
+        <div className="approval-card__preview-wrap">
+          <pre className="approval-card__preview">
+            <code>{body}</code>
           </pre>
-
-          <div className="border-chatcn-border/70 flex flex-wrap items-center justify-end gap-2 border-t pt-3">
-            {request.allow_session_option && (
-              <Button
-                type="button"
-                size="md"
-                variant="ghost"
-                disabled={submitting}
-                className="mr-auto"
-                onClick={() => void onDecide(request.request_id, request.bot_id, "allow_session")}
-              >
-                {sessionLabel}
-              </Button>
-            )}
-
-            <Button
-              type="button"
-              size="md"
-              variant="destructive"
-              disabled={submitting}
-              icon={<X size={14} strokeWidth={1.5} />}
-              onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
-            >
-              Deny
-            </Button>
-
-            <Button
-              type="button"
-              size="md"
-              variant="primary"
-              loading={submitting}
-              icon={<Check size={14} strokeWidth={1.5} />}
-              onClick={() => void onDecide(request.request_id, request.bot_id, "approve_once")}
-            >
-              {submitting ? "Running" : "Approve once"}
-            </Button>
-          </div>
         </div>
-      </ToolCall>
-    </div>
+      )}
+
+      <div className="approval-card__footer">
+        {request.allow_session_option && (
+          <Button
+            type="button"
+            size="md"
+            variant="ghost"
+            disabled={submitting}
+            className="mr-auto"
+            onClick={() => void onDecide(request.request_id, request.bot_id, "allow_session")}
+          >
+            {sessionLabel}
+          </Button>
+        )}
+
+        <Button
+          type="button"
+          size="md"
+          variant="secondary"
+          disabled={submitting}
+          icon={<X size={14} strokeWidth={1.5} />}
+          onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
+        >
+          Deny
+        </Button>
+
+        <Button
+          type="button"
+          size="md"
+          variant="primary"
+          loading={submitting}
+          icon={<Check size={14} strokeWidth={1.5} />}
+          onClick={() => void onDecide(request.request_id, request.bot_id, "approve_once")}
+        >
+          {submitting ? "Running" : "Approve once"}
+        </Button>
+      </div>
+    </section>
   );
 }

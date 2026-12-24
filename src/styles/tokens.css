@@ -42,8 +42,10 @@
   --success-bg: #f0f9f0;
   --success-border: rgba(77, 159, 70, 0.28);
 
-  --toast-success-bg: #f0f9f0;
-  --toast-error-bg: #fef2f2;
+  --toast-bg: #ffffff;
+  --toast-success-bg: #ffffff;
+  --toast-error-bg: #ffffff;
+  --overlay-backdrop: rgba(15, 15, 18, 0.42);
 
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -51,8 +53,8 @@
   --radius-panel: 16px;
   --radius-pill: 999px;
 
-  --shadow-modal: 0 12px 32px rgba(0, 0, 0, 0.1);
-  --shadow-toast: 0 8px 24px rgba(0, 0, 0, 0.08);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.04);
+  --shadow-toast: 0 8px 24px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.05);
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -97,9 +99,11 @@
   --success-bg: rgba(76, 195, 138, 0.12);
   --success-border: rgba(76, 195, 138, 0.28);
 
-  --toast-success-bg: #0c1410;
-  --toast-error-bg: #170d0e;
+  --toast-bg: #141418;
+  --toast-success-bg: #141418;
+  --toast-error-bg: #141418;
+  --overlay-backdrop: rgba(0, 0, 0, 0.62);
 
-  --shadow-modal: 0 20px 48px rgba(0, 0, 0, 0.68);
-  --shadow-toast: 0 12px 28px rgba(0, 0, 0, 0.56);
+  --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.72);
+  --shadow-toast: 0 12px 28px rgba(0, 0, 0, 0.6);
 }

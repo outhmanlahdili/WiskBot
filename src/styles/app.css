@@ -1266,7 +1266,8 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(6, 20, 8, 0.48);
+  background: var(--overlay-backdrop);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1334,22 +1335,22 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   flex-shrink: 0;
 }
 
-/* Toast Notification */
+/* Toast Notification — opaque surface with subtle semantic icon tint */
 .toast {
   position: fixed;
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
   max-width: min(520px, calc(100vw - 32px));
-  padding: 9px 12px 9px 14px;
-  border-radius: var(--radius-md);
+  padding: 10px 12px 10px 14px;
+  border-radius: 10px;
   border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
+  background: var(--toast-bg);
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
   box-shadow: var(--shadow-toast);
-  z-index: 50;
+  z-index: 60;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1357,14 +1358,24 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
 
 .toast--error {
   border-color: var(--danger-border);
-  background: var(--toast-error-bg);
+  background: var(--toast-bg);
+  color: var(--text-primary);
+}
+
+.toast--error > svg:first-child {
   color: var(--danger-text);
+  flex-shrink: 0;
 }
 
 .toast--success {
-  border-color: var(--success-border);
-  background: var(--toast-success-bg);
+  border-color: var(--border-strong);
+  background: var(--toast-bg);
+  color: var(--text-primary);
+}
+
+.toast--success > svg:first-child {
   color: var(--success-text);
+  flex-shrink: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -5552,6 +5563,7 @@ button.creator-btn--primary:disabled {
 
 .chat-msg__assistant-content .tool-block-list {
   width: 100%;
+  align-items: flex-start;
 }
 
 .chat-prose {
@@ -6095,5 +6107,161 @@ textarea.composer-pill__input:focus-visible {
   font-size: 12.5px;
   color: var(--text-muted);
   line-height: 1.45;
+}
+
+/* Unified Approval Card & Inline Error Recovery Card (Unslop pass) */
+.approval-card {
+  width: 100%;
+  max-width: 68ch;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  overflow: hidden;
+  transition: border-color 150ms var(--ease-out);
+}
+
+.approval-card[data-risk="high"] {
+  border-color: var(--danger-border);
+}
+
+.approval-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 8px;
+}
+
+.approval-card__identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.approval-card__icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.approval-card__title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.approval-card__risk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.approval-card__risk-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.approval-card__risk--medium {
+  color: var(--warning-text);
+}
+
+.approval-card__risk--medium .approval-card__risk-dot {
+  background: var(--warning-text);
+}
+
+.approval-card__risk--high {
+  color: var(--danger-text);
+}
+
+.approval-card__risk--high .approval-card__risk-dot {
+  background: var(--danger-text);
+}
+
+.approval-card__context {
+  margin: 0;
+  padding: 0 16px 10px 40px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.approval-card__preview-wrap {
+  padding: 0 16px 12px;
+}
+
+.approval-card__preview {
+  margin: 0;
+  max-height: 224px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.approval-card__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.inline-error-card {
+  width: 100%;
+  max-width: 68ch;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.inline-error-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 12px 14px 16px;
+}
+
+.inline-error-card__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.wisk-tool-pill {
+  transition:
+    background-color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .approval-card,
+  .wisk-tool-pill {
+    transition: none;
+  }
 }
 

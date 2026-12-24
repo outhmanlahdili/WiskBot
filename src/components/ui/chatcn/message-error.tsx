@@ -159,7 +159,7 @@ function MessageError({
       data-slot="message-error"
       data-kind={kind}
       className={cn(
-        "rounded-chatcn-lg shadow-chatcn-border flex w-full max-w-[68ch] flex-col gap-3 p-4",
+        "rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex w-full max-w-[68ch] flex-col gap-3 p-4",
         className,
       )}
       {...props}
@@ -199,8 +199,9 @@ function ErrorDetails({ details }: { details: string }) {
   return (
     <Collapsible.Root className="contents">
       <Collapsible.Trigger
+        data-slot="error-details-trigger"
         className={cn(
-          "chatcn-focus rounded-chatcn-sm chatcn-text-13 text-chatcn-fg-subtle hover:text-chatcn-fg group/details inline-flex h-7 items-center gap-1 px-2",
+          "chatcn-focus rounded-chatcn-sm chatcn-text-13 text-chatcn-fg-subtle hover:text-chatcn-fg group/details inline-flex h-7 items-center gap-1 border-0 bg-transparent px-2",
           "transition-colors duration-150 [&_svg]:size-3.5",
         )}
       >

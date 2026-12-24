@@ -489,7 +489,7 @@ function ToolCallApproval({
             aria-checked={always}
             onClick={() => setAlways((v) => !v)}
             className={cn(
-              "chatcn-focus group/always rounded-chatcn-sm mr-auto inline-flex h-7 min-w-0 items-center gap-2 pr-2",
+              "chatcn-focus group/always rounded-chatcn-sm mr-auto inline-flex h-7 min-w-0 items-center gap-2 border-0 bg-transparent pr-2",
               "chatcn-text-13 text-chatcn-fg-muted hover:text-chatcn-fg transition-colors duration-150",
             )}
           >
@@ -613,33 +613,37 @@ function ToolCall({
       data-tool-state={state}
       data-variant={variant}
       className={cn(
-        "group/tool-call chatcn-text-14 text-chatcn-fg",
-        isCard && "rounded-chatcn-lg bg-chatcn-card shadow-chatcn-sm overflow-hidden",
+        "group/tool-call chatcn-text-13 text-chatcn-fg wisk-tool-pill",
+        isCard
+          ? "rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
+          : "w-fit max-w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden data-[state=open]:w-full data-[state=open]:max-w-[68ch] data-[state=open]:rounded-[12px]",
         className,
       )}
       {...props}
     >
       <Collapsible.Trigger
+        data-slot="tool-call-trigger"
         className={cn(
-          "flex w-full min-w-0 items-center gap-2.5 text-left outline-none select-none",
+          "flex min-w-0 items-center border-0 bg-transparent text-left text-[var(--text-primary)] outline-none select-none",
           "ease-chatcn-standard transition-colors duration-150",
+          "hover:bg-[var(--bg-surface-hover)]",
           "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
           isCard
-            ? "hover:bg-chatcn-alpha-100 h-10 px-3.5 pointer-coarse:h-11"
-            : "rounded-chatcn-md hover:bg-chatcn-fill-hover h-8 px-2 pointer-coarse:h-11",
+            ? "h-10 w-full gap-2.5 px-3.5 pointer-coarse:h-11"
+            : "h-8 max-w-full gap-2 px-2.5 group-data-[state=open]/tool-call:h-9 group-data-[state=open]/tool-call:w-full group-data-[state=open]/tool-call:px-3 pointer-coarse:h-10",
         )}
       >
         <ToolCallStatus state={state} decision={decision} icon={icon ?? iconFor(name)} />
-        <span className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className="shrink-0 font-medium">{title ?? label}</span>
+        <span className="flex min-w-0 items-baseline gap-2 group-data-[state=open]/tool-call:flex-1">
+          <span className="shrink-0 font-medium text-[var(--text-primary)]">{title ?? label}</span>
           {shownDetail ? (
-            <span className="chatcn-text-12 text-chatcn-fg-subtle truncate font-mono">
+            <span className="chatcn-text-12 text-[var(--text-secondary)] max-w-[28ch] truncate">
               {shownDetail}
             </span>
           ) : null}
         </span>
         {metaSlot ? (
-          <span className="chatcn-text-12 text-chatcn-fg-subtle shrink-0 tabular-nums">
+          <span className="chatcn-text-12 text-[var(--text-muted)] shrink-0 tabular-nums">
             {metaSlot}
           </span>
         ) : null}
@@ -648,8 +652,8 @@ function ToolCall({
           className={cn(
             "chatcn-text-12 shrink-0 tabular-nums",
             state === "output-error" && statusLabelProp === undefined
-              ? "text-chatcn-red"
-              : "text-chatcn-fg-subtle",
+              ? "text-[var(--danger-text)]"
+              : "text-[var(--text-muted)]",
           )}
         >
           {statusLabelProp ?? statusText}
@@ -657,7 +661,7 @@ function ToolCall({
         <ChevronDownIcon
           aria-hidden="true"
           className={cn(
-            "text-chatcn-fg-subtle ease-chatcn-out size-4 shrink-0 transition-transform duration-200",
+            "text-[var(--text-muted)] ease-chatcn-out size-3.5 shrink-0 transition-transform duration-200",
             "group-data-[state=open]/tool-call:rotate-180 motion-reduce:transition-none",
           )}
         />
@@ -674,14 +678,10 @@ function ToolCall({
       >
         <div
           className={cn(
-            "flex flex-col gap-3",
+            "flex flex-col gap-2.5",
             isCard
-              ? "px-3.5 pt-1 pb-3.5"
-              : cn(
-                  "border-chatcn-border ms-[15.5px] mt-1 border-s ps-[17.5px] pt-1",
-                  // An approval below continues the same guide line without a break.
-                  state === "approval-requested" && approval ? "mb-0" : "mb-2",
-                ),
+              ? "border-t border-[var(--border-subtle)] px-3.5 py-3"
+              : "border-t border-[var(--border-subtle)] px-3 py-2.5",
           )}
         >
           {children ?? (

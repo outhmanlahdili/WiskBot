@@ -60,11 +60,11 @@
   --chatcn-radius-lg: 12px;
   --chatcn-radius-xl: 16px;
   --chatcn-radius-2xl: 24px;
-  --chatcn-bg: oklch(1 0 0);
-  --chatcn-bg-subtle: oklch(0.985 0 0);
-  --chatcn-surface: oklch(1 0 0);
-  --chatcn-card: oklch(1 0 0);
-  --chatcn-inset: oklch(0.975 0 0);
+  --chatcn-bg: var(--bg-canvas);
+  --chatcn-bg-subtle: var(--bg-sidebar);
+  --chatcn-surface: var(--bg-surface);
+  --chatcn-card: var(--bg-surface);
+  --chatcn-inset: var(--bg-code);
   --chatcn-on-media: oklch(1 0 0);
   --chatcn-on-media-shadow: oklch(0 0 0 / 0.55);
   --chatcn-scrim: oklch(0 0 0 / 0.32);
@@ -127,16 +127,16 @@
   --chatcn-alpha-400: oklch(0 0 0 / 0.1);
   --chatcn-alpha-500: oklch(0 0 0 / 0.14);
   --chatcn-alpha-600: oklch(0 0 0 / 0.2);
-  --chatcn-fg: var(--chatcn-gray-1000);
-  --chatcn-fg-muted: var(--chatcn-gray-900);
-  --chatcn-fg-subtle: var(--chatcn-gray-800);
+  --chatcn-fg: var(--text-primary);
+  --chatcn-fg-muted: var(--text-secondary);
+  --chatcn-fg-subtle: var(--text-muted);
   --chatcn-fg-faint: var(--chatcn-gray-700);
-  --chatcn-border: var(--chatcn-gray-400);
-  --chatcn-border-hover: var(--chatcn-gray-500);
-  --chatcn-border-strong: var(--chatcn-gray-600);
-  --chatcn-fill: var(--chatcn-gray-100);
-  --chatcn-fill-hover: var(--chatcn-gray-200);
-  --chatcn-fill-active: var(--chatcn-gray-300);
+  --chatcn-border: var(--border-subtle);
+  --chatcn-border-hover: var(--border-strong);
+  --chatcn-border-strong: var(--border-strong);
+  --chatcn-fill: var(--bg-bubble);
+  --chatcn-fill-hover: var(--bg-surface-hover);
+  --chatcn-fill-active: var(--bg-surface-active);
   --chatcn-scrollbar: var(--chatcn-alpha-500);
   --chatcn-scrollbar-hover: var(--chatcn-alpha-600);
   --chatcn-accent: var(--brand-forest);
@@ -144,10 +144,10 @@
   --chatcn-primary: var(--brand-forest);
   --chatcn-primary-fg: #ffffff;
   --chatcn-primary-hover: var(--brand-forest-hover);
-  --chatcn-shadow-border: 0 0 0 1px oklch(0 0 0 / 0.08);
-  --chatcn-shadow-xs: 0 0 0 1px oklch(0 0 0 / 0.08), 0 1px 2px oklch(0 0 0 / 0.04);
-  --chatcn-shadow-sm: 0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px oklch(0 0 0 / 0.04);
-  --chatcn-shadow-sm-hover: 0 0 0 1px oklch(0 0 0 / 0.08), 0 1px 2px -1px oklch(0 0 0 / 0.08), 0 2px 4px oklch(0 0 0 / 0.06);
+  --chatcn-shadow-border: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-xs: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-sm: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-sm-hover: 0 0 0 1px var(--border-strong);
   --chatcn-shadow-md: 0 0 0 1px oklch(0 0 0 / 0.06), 0 2px 4px -1px oklch(0 0 0 / 0.06), 0 8px 16px -4px oklch(0 0 0 / 0.08);
   --chatcn-shadow-lg: 0 0 0 1px oklch(0 0 0 / 0.06), 0 4px 8px -2px oklch(0 0 0 / 0.06), 0 16px 32px -8px oklch(0 0 0 / 0.12);
   --chatcn-shadow-xl: 0 0 0 1px oklch(0 0 0 / 0.06), 0 8px 16px -4px oklch(0 0 0 / 0.08), 0 32px 64px -12px oklch(0 0 0 / 0.18);
@@ -544,13 +544,19 @@
   button[data-slot],
   input[data-slot],
   textarea[data-slot],
-  select[data-slot] {
+  select[data-slot],
+  [data-slot="tool-call"] button,
+  [data-slot="message-error"] button,
+  [data-slot="dialog-content"] button[data-slot] {
     font: inherit;
     color: inherit;
     background-color: transparent;
+    border: 0 solid var(--border);
   }
 
-  button[data-slot] {
+  button[data-slot],
+  [data-slot="tool-call"] button,
+  [data-slot="message-error"] button {
     cursor: pointer;
   }
 
@@ -567,7 +573,7 @@
   --chatcn-bg-subtle: var(--bg-sidebar);
   --chatcn-surface: var(--bg-surface);
   --chatcn-card: var(--bg-surface);
-  --chatcn-inset: var(--bg-bubble);
+  --chatcn-inset: var(--bg-code);
   --chatcn-on-media: oklch(1 0 0);
   --chatcn-on-media-shadow: oklch(0 0 0 / 0.55);
   --chatcn-scrim: oklch(0 0 0 / 0.6);
@@ -630,16 +636,16 @@
   --chatcn-alpha-400: oklch(1 0 0 / 0.11);
   --chatcn-alpha-500: oklch(1 0 0 / 0.16);
   --chatcn-alpha-600: oklch(1 0 0 / 0.24);
-  --chatcn-fg: var(--chatcn-gray-1000);
-  --chatcn-fg-muted: var(--chatcn-gray-900);
-  --chatcn-fg-subtle: var(--chatcn-gray-800);
+  --chatcn-fg: var(--text-primary);
+  --chatcn-fg-muted: var(--text-secondary);
+  --chatcn-fg-subtle: var(--text-muted);
   --chatcn-fg-faint: var(--chatcn-gray-700);
-  --chatcn-border: var(--chatcn-gray-400);
-  --chatcn-border-hover: var(--chatcn-gray-500);
-  --chatcn-border-strong: var(--chatcn-gray-600);
-  --chatcn-fill: var(--chatcn-gray-100);
-  --chatcn-fill-hover: var(--chatcn-gray-200);
-  --chatcn-fill-active: var(--chatcn-gray-300);
+  --chatcn-border: var(--border-subtle);
+  --chatcn-border-hover: var(--border-strong);
+  --chatcn-border-strong: var(--border-strong);
+  --chatcn-fill: var(--bg-bubble);
+  --chatcn-fill-hover: var(--bg-surface-hover);
+  --chatcn-fill-active: var(--bg-surface-active);
   --chatcn-scrollbar: var(--chatcn-alpha-500);
   --chatcn-scrollbar-hover: var(--chatcn-alpha-600);
   --chatcn-accent: var(--brand-emerald);
@@ -647,10 +653,10 @@
   --chatcn-primary: #f0f0f2;
   --chatcn-primary-fg: #050506;
   --chatcn-primary-hover: #dcdce0;
-  --chatcn-shadow-border: 0 0 0 1px oklch(1 0 0 / 0.08);
-  --chatcn-shadow-xs: 0 0 0 1px oklch(1 0 0 / 0.08), 0 1px 2px oklch(0 0 0 / 0.4);
-  --chatcn-shadow-sm: 0 0 0 1px oklch(1 0 0 / 0.08), inset 0 1px 0 oklch(1 0 0 / 0.03), 0 2px 4px oklch(0 0 0 / 0.4);
-  --chatcn-shadow-sm-hover: 0 0 0 1px oklch(1 0 0 / 0.12), inset 0 1px 0 oklch(1 0 0 / 0.04), 0 2px 4px oklch(0 0 0 / 0.4);
+  --chatcn-shadow-border: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-xs: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-sm: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-sm-hover: 0 0 0 1px var(--border-strong);
   --chatcn-shadow-md: 0 0 0 1px oklch(1 0 0 / 0.09), inset 0 1px 0 oklch(1 0 0 / 0.04), 0 8px 16px -4px oklch(0 0 0 / 0.5);
   --chatcn-shadow-lg: 0 0 0 1px oklch(1 0 0 / 0.1), inset 0 1px 0 oklch(1 0 0 / 0.05), 0 16px 32px -8px oklch(0 0 0 / 0.6);
   --chatcn-shadow-xl: 0 0 0 1px oklch(1 0 0 / 0.1), inset 0 1px 0 oklch(1 0 0 / 0.05), 0 32px 64px -12px oklch(0 0 0 / 0.7);

@@ -1123,8 +1123,8 @@ export function CenterWorkspace({
               )}
 
               {streamError && !isStreaming && (
-                <div className="flex w-full max-w-[68ch] flex-col gap-2.5">
-                  <div className="relative">
+                <div className="inline-error-card">
+                  <div className="inline-error-card__head">
                     <MessageError
                       kind={classifyStreamError(streamError.message)}
                       title={`${displayName} couldn't finish`}
@@ -1135,20 +1135,20 @@ export function CenterWorkspace({
                           : undefined
                       }
                       onSwitchModel={() => setModelPopoverOpen(true)}
-                      className="bg-chatcn-card max-w-none pr-10"
+                      className="max-w-none flex-1 border-0 bg-transparent p-0"
                     />
                     <ActionButton
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="absolute top-3 right-3"
+                      className="shrink-0"
                       icon={<X size={14} strokeWidth={1.5} />}
                       onClick={onDismissStreamError}
                       aria-label="Dismiss error"
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-end gap-2">
+                  <div className="inline-error-card__footer">
                     <div className="min-w-[168px] flex-1">
                       <GlassSelect
                         label="Provider"
