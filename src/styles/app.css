@@ -5580,6 +5580,7 @@ button.creator-btn--primary:disabled {
 }
 
 .chat-bubble--user {
+  max-width: min(540px, calc(100% - 34px));
   border-radius: 20px;
   background: var(--bot-bubble-bg, var(--brand-forest));
   color: var(--bot-bubble-fg, var(--text-on-brand));
@@ -5592,7 +5593,7 @@ button.creator-btn--primary:disabled {
 
 .chat-bubble--assistant {
   width: fit-content;
-  max-width: min(68ch, 100%);
+  max-width: min(68ch, calc(100% - 34px));
   border-radius: 18px;
   background: var(--bg-bubble);
   color: var(--text-primary);
@@ -5627,60 +5628,6 @@ button.creator-btn--primary:disabled {
 
 .chat-bubble-row--assistant {
   justify-content: flex-start;
-}
-
-.wisk-bubble {
-  font-family: var(--font-sans);
-  font-size: 14.5px;
-  line-height: 1.55;
-  padding: 10px 15px;
-  max-width: calc(100% - 34px);
-  overflow: visible;
-}
-
-.wisk-bubble--user {
-  max-width: min(540px, calc(100% - 34px));
-  background: var(--bot-bubble-bg, var(--brand-forest));
-  color: var(--bot-bubble-fg, var(--text-on-brand));
-}
-
-.wisk-bubble--user [data-slot="bubble-tail"] path:first-child {
-  fill: var(--bot-bubble-bg, var(--brand-forest));
-}
-
-.wisk-bubble--user .chat-msg__plain {
-  color: inherit;
-}
-
-.wisk-bubble--assistant {
-  max-width: min(68ch, calc(100% - 34px));
-  background: var(--bg-bubble);
-  color: var(--text-primary);
-}
-
-.wisk-bubble--assistant [data-slot="bubble-tail"] path:first-child {
-  fill: var(--bg-bubble);
-}
-
-:root[data-theme="dark"] .wisk-bubble--assistant {
-  background: #1a1a1f;
-}
-
-:root[data-theme="dark"] .wisk-bubble--assistant [data-slot="bubble-tail"] path:first-child {
-  fill: #1a1a1f;
-}
-
-.wisk-bubble--assistant .md-content > :first-child {
-  margin-top: 0;
-}
-
-.wisk-bubble--assistant .md-content > :last-child {
-  margin-bottom: 0;
-}
-
-.wisk-bubble__content {
-  min-width: 0;
-  gap: 0;
 }
 
 .chat-msg-menu {
@@ -5761,8 +5708,7 @@ button.creator-btn--primary:disabled {
   gap: 14px;
 }
 
-.workspace-shell[data-density="compact"] .chat-bubble,
-.workspace-shell[data-density="compact"] .wisk-bubble {
+.workspace-shell[data-density="compact"] .chat-bubble {
   padding: 8px 13px;
   font-size: 13.5px;
 }
