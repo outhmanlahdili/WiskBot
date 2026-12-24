@@ -485,19 +485,26 @@ h4,
   height: 34px;
   padding: 0 12px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  border: 1px solid var(--tactile-raised-border);
+  background: var(--tactile-raised-bg);
+  box-shadow: var(--tactile-raised-shadow);
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out), opacity 120ms;
+  transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out), box-shadow 120ms var(--ease-out), transform 120ms var(--ease-out), opacity 120ms;
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+  background: var(--tactile-raised-bg-hover);
+  box-shadow: var(--tactile-raised-shadow-hover);
+}
+
+.btn:active:not(:disabled) {
+  background: var(--tactile-raised-bg-pressed);
+  box-shadow: var(--tactile-raised-shadow-pressed);
+  transform: translateY(0.5px);
 }
 
 .btn:disabled {
@@ -506,30 +513,60 @@ h4,
 }
 
 .btn--primary {
-  background: var(--brand-forest);
-  border-color: var(--brand-forest);
-  color: var(--text-on-brand);
+  background: var(--tactile-primary-bg);
+  border-color: var(--tactile-primary-border);
+  box-shadow: var(--tactile-primary-shadow);
+  color: var(--tactile-primary-fg);
 }
 
 .btn--primary:hover:not(:disabled) {
-  background: var(--brand-forest-hover);
-  border-color: var(--brand-forest-hover);
+  background: var(--tactile-primary-bg-hover);
+  border-color: var(--tactile-primary-border);
+  box-shadow: var(--tactile-primary-shadow-hover);
+}
+
+.btn--primary:active:not(:disabled) {
+  background: var(--tactile-primary-bg-pressed);
+  box-shadow: var(--tactile-primary-shadow-pressed);
+  transform: translateY(0.5px);
 }
 
 .btn--danger {
-  background: var(--danger-bg);
+  background: var(--tactile-danger-bg);
   border-color: var(--danger-border);
+  box-shadow: var(--tactile-danger-shadow);
   color: var(--danger-text);
 }
 
 .btn--danger:hover:not(:disabled) {
-  filter: brightness(0.95);
+  background: var(--tactile-danger-bg-hover);
+  box-shadow: var(--tactile-danger-shadow);
+}
+
+.btn--danger:active:not(:disabled) {
+  box-shadow: var(--tactile-danger-shadow-pressed);
+  transform: translateY(0.5px);
 }
 
 .btn--icon {
   width: 32px;
   height: 32px;
   padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.btn--icon:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.btn--icon:active:not(:disabled) {
+  background: var(--bg-surface-active);
+  box-shadow: none;
+  transform: scale(0.96);
 }
 
 .btn--ghost-icon {
@@ -538,7 +575,15 @@ h4,
   padding: 0;
   border: none;
   background: transparent;
+  box-shadow: none;
   color: inherit;
+}
+
+.btn--ghost-icon:hover:not(:disabled),
+.btn--ghost-icon:active:not(:disabled) {
+  background: var(--bg-surface-hover);
+  box-shadow: none;
+  transform: none;
 }
 
 .btn--full {
@@ -3490,9 +3535,11 @@ button.settings-nav-item--active:hover {
   background: var(--warning-bg);
 }
 
-.btn--icon-active {
-  background: var(--bg-surface-active);
-  border-color: var(--border-strong);
+.btn--icon-active,
+.btn--icon-active:hover:not(:disabled) {
+  background: var(--tactile-raised-bg);
+  border-color: var(--tactile-raised-border);
+  box-shadow: var(--tactile-raised-shadow);
   color: var(--text-primary);
 }
 
@@ -3805,8 +3852,14 @@ button.settings-nav-item--active:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 4px 16px 12px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  margin: 4px auto 12px;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--tactile-track-bg);
+  box-shadow: 0 0 0 1px var(--tactile-track-border), var(--tactile-track-shadow);
   flex-shrink: 0;
 }
 
@@ -3814,9 +3867,14 @@ button.settings-nav-item--active:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 2px 16px 10px;
-  background: transparent;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  margin: 2px auto 10px;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--tactile-track-bg);
+  box-shadow: 0 0 0 1px var(--tactile-track-border), var(--tactile-track-shadow);
   flex-shrink: 0;
 }
 
@@ -3849,8 +3907,8 @@ button.inspector-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 12px;
+  height: 26px;
+  padding: 0 11px;
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -3861,12 +3919,14 @@ button.inspector-pill {
   cursor: pointer;
   transition:
     background-color 140ms var(--ease-out),
-    color 140ms var(--ease-out);
+    box-shadow 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform 120ms var(--ease-out);
 }
 
 button.inspector-pill--sm {
-  height: 26px;
-  padding: 0 10px;
+  height: 24px;
+  padding: 0 9px;
   font-size: 12px;
 }
 
@@ -3875,12 +3935,15 @@ button.inspector-pill:hover {
 }
 
 button.inspector-pill--active {
-  background: var(--bg-surface-active);
+  background: var(--tactile-raised-bg);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow);
   color: var(--text-primary);
 }
 
-:root[data-theme="dark"] button.inspector-pill--active {
-  background: var(--bg-control-active);
+button.inspector-pill--active:active {
+  background: var(--tactile-raised-bg-pressed);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow-pressed);
+  transform: translateY(0.5px);
 }
 
 button.inspector-pill:not([data-slot]):focus-visible {
@@ -4009,8 +4072,13 @@ input.sidebar__search-input:focus-visible {
 .sidebar__filter-pills {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 12px 6px;
+  width: fit-content;
+  gap: 2px;
+  margin: 2px 12px 6px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--tactile-track-bg);
+  box-shadow: 0 0 0 1px var(--tactile-track-border), var(--tactile-track-shadow);
   flex-shrink: 0;
 }
 
@@ -4018,7 +4086,7 @@ button.filter-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
+  height: 24px;
   padding: 0 10px;
   border: none;
   border-radius: 999px;
@@ -4030,7 +4098,9 @@ button.filter-pill {
   cursor: pointer;
   transition:
     background-color 140ms var(--ease-out),
-    color 140ms var(--ease-out);
+    box-shadow 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform 120ms var(--ease-out);
 }
 
 button.filter-pill:hover {
@@ -4038,12 +4108,15 @@ button.filter-pill:hover {
 }
 
 button.filter-pill--active {
-  background: var(--bg-surface-active);
+  background: var(--tactile-raised-bg);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow);
   color: var(--text-primary);
 }
 
-:root[data-theme="dark"] button.filter-pill--active {
-  background: var(--bg-control-active);
+button.filter-pill--active:active {
+  background: var(--tactile-raised-bg-pressed);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow-pressed);
+  transform: translateY(0.5px);
 }
 
 button.filter-pill:not([data-slot]):focus-visible {
@@ -4640,36 +4713,44 @@ button.creator-btn:not([data-slot]):focus-visible {
 }
 
 button.creator-btn--ghost {
-  background: var(--bg-surface-hover);
-  color: var(--text-secondary);
+  background: var(--tactile-raised-bg);
+  border-color: var(--tactile-raised-border);
+  box-shadow: var(--tactile-raised-shadow);
+  color: var(--text-primary);
 }
 
 button.creator-btn--ghost:hover:not(:disabled) {
-  background: var(--bg-sidebar);
-  color: var(--text-primary);
+  background: var(--tactile-raised-bg-hover);
+  box-shadow: var(--tactile-raised-shadow-hover);
 }
 
-:root[data-theme="dark"] button.creator-btn--ghost {
-  background: var(--bg-control-active);
-  color: var(--text-primary);
-}
-
-:root[data-theme="dark"] button.creator-btn--ghost:hover:not(:disabled) {
-  background: var(--border-strong);
+button.creator-btn--ghost:active:not(:disabled) {
+  background: var(--tactile-raised-bg-pressed);
+  box-shadow: var(--tactile-raised-shadow-pressed);
+  transform: translateY(0.5px);
 }
 
 button.creator-btn--primary {
-  background: var(--text-primary);
-  color: var(--bg-surface);
-  font-weight: 600;
+  background: var(--tactile-primary-bg);
+  border-color: var(--tactile-primary-border);
+  box-shadow: var(--tactile-primary-shadow);
+  color: var(--tactile-primary-fg);
+  font-weight: 500;
 }
 
 button.creator-btn--primary:hover:not(:disabled) {
-  opacity: 0.9;
+  background: var(--tactile-primary-bg-hover);
+  box-shadow: var(--tactile-primary-shadow-hover);
+}
+
+button.creator-btn--primary:active:not(:disabled) {
+  background: var(--tactile-primary-bg-pressed);
+  box-shadow: var(--tactile-primary-shadow-pressed);
+  transform: translateY(0.5px);
 }
 
 button.creator-btn--primary:disabled {
-  opacity: 0.34;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -6559,6 +6640,180 @@ textarea.composer-pill__input:focus-visible {
   .inline-error-card__close,
   .inline-error-card__details-toggle {
     transition: none;
+  }
+}
+
+/* =========================================================================
+   Antigravity Tactile Bevel & Emboss — affectUI & shadcn Overrides
+   (Keeps verbatim *-clean.tsx and ui/button.tsx untouched)
+   ========================================================================= */
+
+div.ui-segc[data-variant="tray"] {
+  --ui-segc-pad: 3px;
+  --ui-segc-h: 34px;
+  --ui-segc-px: 13px;
+  border-radius: 999px;
+  background: var(--tactile-track-bg);
+  box-shadow: 0 0 0 1px var(--tactile-track-border), var(--tactile-track-shadow);
+}
+
+div.ui-segc[data-variant="tray"][data-size="sm"] {
+  --ui-segc-h: 30px;
+  --ui-segc-px: 11px;
+}
+
+div.ui-segc[data-variant="tray"][data-size="lg"] {
+  --ui-segc-h: 38px;
+  --ui-segc-px: 14px;
+}
+
+div.ui-segc[data-variant="tray"] .ui-segc__opt,
+div.ui-segc[data-variant="tray"] .ui-segc__pill {
+  border-radius: 999px;
+}
+
+div.ui-segc[data-variant="tray"] .ui-segc__pill {
+  background: var(--tactile-raised-bg);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow);
+}
+
+div.ui-segc[data-variant="tray"][data-pressed] .ui-segc__pill {
+  background: var(--tactile-raised-bg-pressed);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow-pressed);
+}
+
+@media (hover: hover) {
+  div.ui-segc[data-variant="tray"] .ui-segc__opt:not([data-active]):not(:disabled):hover {
+    background-color: transparent;
+    color: var(--text-primary);
+  }
+}
+
+div.ui-segc[data-variant="buttons"] .ui-segc__pill {
+  background: var(--tactile-raised-bg);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow);
+}
+
+/* affectUI ActionButton */
+:root button.ui-buttonc[data-variant="primary"] {
+  background: var(--tactile-primary-bg);
+  color: var(--tactile-primary-fg);
+  box-shadow: 0 0 0 1px var(--tactile-primary-border), var(--tactile-primary-shadow);
+}
+
+:root button.ui-buttonc[data-variant="primary"]:hover:not(:disabled) {
+  background: var(--tactile-primary-bg-hover);
+  box-shadow: 0 0 0 1px var(--tactile-primary-border), var(--tactile-primary-shadow-hover);
+}
+
+:root button.ui-buttonc[data-variant="primary"]:active:not(:disabled):not([data-loading]) {
+  background: var(--tactile-primary-bg-pressed);
+  box-shadow: 0 0 0 1px var(--tactile-primary-border), var(--tactile-primary-shadow-pressed);
+  transform: translateY(0.5px) scale(0.99);
+}
+
+:root button.ui-buttonc[data-variant="secondary"] {
+  background: var(--tactile-raised-bg);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow);
+}
+
+:root button.ui-buttonc[data-variant="secondary"]:hover:not(:disabled) {
+  background: var(--tactile-raised-bg-hover);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow-hover);
+}
+
+:root button.ui-buttonc[data-variant="secondary"]:active:not(:disabled):not([data-loading]) {
+  background: var(--tactile-raised-bg-pressed);
+  box-shadow: 0 0 0 1px var(--tactile-raised-border), var(--tactile-raised-shadow-pressed);
+  transform: translateY(0.5px) scale(0.99);
+}
+
+:root button.ui-buttonc[data-variant="destructive"] {
+  background: var(--tactile-danger-bg);
+  color: var(--danger-text);
+  box-shadow: 0 0 0 1px var(--danger-border), var(--tactile-danger-shadow);
+}
+
+:root button.ui-buttonc[data-variant="destructive"]:hover:not(:disabled) {
+  background: var(--tactile-danger-bg-hover);
+  box-shadow: 0 0 0 1px var(--danger-border), var(--tactile-danger-shadow);
+}
+
+:root button.ui-buttonc[data-variant="destructive"]:active:not(:disabled):not([data-loading]) {
+  box-shadow: 0 0 0 1px var(--danger-border), var(--tactile-danger-shadow-pressed);
+  transform: translateY(0.5px) scale(0.99);
+}
+
+/* shadcn Button */
+[data-slot="button"][data-variant="default"] {
+  background: var(--tactile-primary-bg);
+  color: var(--tactile-primary-fg);
+  border: 1px solid var(--tactile-primary-border);
+  box-shadow: var(--tactile-primary-shadow);
+}
+
+[data-slot="button"][data-variant="default"]:hover:not(:disabled) {
+  background: var(--tactile-primary-bg-hover);
+  box-shadow: var(--tactile-primary-shadow-hover);
+}
+
+[data-slot="button"][data-variant="default"]:active:not(:disabled) {
+  background: var(--tactile-primary-bg-pressed);
+  box-shadow: var(--tactile-primary-shadow-pressed);
+  transform: translateY(0.5px);
+}
+
+[data-slot="button"][data-variant="outline"],
+[data-slot="button"][data-variant="secondary"] {
+  background: var(--tactile-raised-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--tactile-raised-border);
+  box-shadow: var(--tactile-raised-shadow);
+}
+
+[data-slot="button"][data-variant="outline"]:hover:not(:disabled),
+[data-slot="button"][data-variant="secondary"]:hover:not(:disabled) {
+  background: var(--tactile-raised-bg-hover);
+  box-shadow: var(--tactile-raised-shadow-hover);
+}
+
+[data-slot="button"][data-variant="outline"]:active:not(:disabled),
+[data-slot="button"][data-variant="secondary"]:active:not(:disabled) {
+  background: var(--tactile-raised-bg-pressed);
+  box-shadow: var(--tactile-raised-shadow-pressed);
+  transform: translateY(0.5px);
+}
+
+[data-slot="button"][data-variant="destructive"] {
+  background: var(--tactile-danger-bg);
+  color: var(--danger-text);
+  border: 1px solid var(--danger-border);
+  box-shadow: var(--tactile-danger-shadow);
+}
+
+[data-slot="button"][data-variant="destructive"]:hover:not(:disabled) {
+  background: var(--tactile-danger-bg-hover);
+}
+
+[data-slot="button"][data-variant="destructive"]:active:not(:disabled) {
+  box-shadow: var(--tactile-danger-shadow-pressed);
+  transform: translateY(0.5px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .btn:active:not(:disabled),
+  button.inspector-pill,
+  button.inspector-pill--active:active,
+  button.filter-pill,
+  button.filter-pill--active:active,
+  button.creator-btn:active:not(:disabled),
+  button.ui-buttonc:active:not(:disabled),
+  [data-slot="button"],
+  [data-slot="button"]:active:not(:disabled) {
+    transition: none;
+    transform: none;
   }
 }
 

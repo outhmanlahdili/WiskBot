@@ -67,6 +67,33 @@
   --shadow-modal: 0 16px 40px rgba(14, 18, 14, 0.12), 0 2px 8px rgba(14, 18, 14, 0.04);
   --shadow-toast: 0 8px 24px rgba(14, 18, 14, 0.10), 0 1px 3px rgba(14, 18, 14, 0.05);
 
+  /* Tactile Bevel & Emboss — Light (Matte-Satin Paper) */
+  --tactile-track-bg: #e7eae4;
+  --tactile-track-border: rgba(20, 23, 20, 0.08);
+  --tactile-track-shadow: inset 0 1px 2px rgba(20, 23, 20, 0.07), 0 1px 0 rgba(255, 255, 255, 0.72);
+
+  --tactile-raised-bg: linear-gradient(180deg, #ffffff 0%, #f5f7f4 100%);
+  --tactile-raised-bg-hover: linear-gradient(180deg, #ffffff 0%, #eff2ed 100%);
+  --tactile-raised-bg-pressed: linear-gradient(180deg, #eef1ec 0%, #f5f7f4 100%);
+  --tactile-raised-border: rgba(20, 23, 20, 0.11);
+  --tactile-raised-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(20, 23, 20, 0.05), 0 1px 2px rgba(20, 23, 20, 0.08), 0 1px 4px rgba(20, 23, 20, 0.04);
+  --tactile-raised-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(20, 23, 20, 0.06), 0 2px 4px rgba(20, 23, 20, 0.10), 0 1px 2px rgba(20, 23, 20, 0.05);
+  --tactile-raised-shadow-pressed: inset 0 1px 2px rgba(20, 23, 20, 0.10), inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+
+  --tactile-primary-bg: linear-gradient(180deg, #0c5804 0%, #063d00 100%);
+  --tactile-primary-bg-hover: linear-gradient(180deg, #106707 0%, #094b02 100%);
+  --tactile-primary-bg-pressed: linear-gradient(180deg, #053200 0%, #084802 100%);
+  --tactile-primary-fg: #ffffff;
+  --tactile-primary-border: #053300;
+  --tactile-primary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.28), 0 1px 2px rgba(6, 61, 0, 0.24), 0 2px 4px rgba(6, 61, 0, 0.10);
+  --tactile-primary-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(0, 0, 0, 0.30), 0 2px 5px rgba(6, 61, 0, 0.28);
+  --tactile-primary-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+
+  --tactile-danger-bg: linear-gradient(180deg, #fff5f4 0%, #fce8e6 100%);
+  --tactile-danger-bg-hover: linear-gradient(180deg, #ffecea 0%, #f9dcd9 100%);
+  --tactile-danger-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 -1px 0 rgba(180, 35, 24, 0.08), 0 1px 2px rgba(180, 35, 24, 0.08);
+  --tactile-danger-shadow-pressed: inset 0 1px 2px rgba(180, 35, 24, 0.14);
+
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -129,4 +156,31 @@
 
   --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(236, 240, 236, 0.06);
   --shadow-toast: 0 12px 28px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(236, 240, 236, 0.06);
+
+  /* Tactile Bevel & Emboss — Dark (Matte-Satin Obsidian) */
+  --tactile-track-bg: #0e100e;
+  --tactile-track-border: rgba(236, 240, 236, 0.08);
+  --tactile-track-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.52), 0 1px 0 rgba(255, 255, 255, 0.035);
+
+  --tactile-raised-bg: linear-gradient(180deg, #2a2f2a 0%, #202420 100%);
+  --tactile-raised-bg-hover: linear-gradient(180deg, #313731 0%, #262b26 100%);
+  --tactile-raised-bg-pressed: linear-gradient(180deg, #1d211d 0%, #242924 100%);
+  --tactile-raised-border: rgba(236, 240, 236, 0.13);
+  --tactile-raised-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.48), 0 2px 5px rgba(0, 0, 0, 0.24);
+  --tactile-raised-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(0, 0, 0, 0.45), 0 2px 5px rgba(0, 0, 0, 0.52);
+  --tactile-raised-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.52), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+
+  --tactile-primary-bg: linear-gradient(180deg, #246421 0%, #1a4e17 100%);
+  --tactile-primary-bg-hover: linear-gradient(180deg, #2b7328 0%, #1f5a1c 100%);
+  --tactile-primary-bg-pressed: linear-gradient(180deg, #174414 0%, #1f571b 100%);
+  --tactile-primary-fg: #f2faf1;
+  --tactile-primary-border: rgba(106, 208, 121, 0.32);
+  --tactile-primary-shadow: inset 0 1px 0 rgba(190, 245, 194, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.50), 0 2px 6px rgba(6, 61, 0, 0.28);
+  --tactile-primary-shadow-hover: inset 0 1px 0 rgba(200, 248, 204, 0.28), inset 0 -1px 0 rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.54);
+  --tactile-primary-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.50), inset 0 -1px 0 rgba(190, 245, 194, 0.08);
+
+  --tactile-danger-bg: linear-gradient(180deg, rgba(229, 72, 77, 0.22) 0%, rgba(229, 72, 77, 0.13) 100%);
+  --tactile-danger-bg-hover: linear-gradient(180deg, rgba(229, 72, 77, 0.29) 0%, rgba(229, 72, 77, 0.18) 100%);
+  --tactile-danger-shadow: inset 0 1px 0 rgba(255, 185, 185, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --tactile-danger-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.42);
 }
