@@ -54,3 +54,4 @@
 - **Preserve User Files:** Never silently overwrite or wipe user edits in `config.json`, `SKILL.md`, or `MEMORY.md`; handle invalid JSON or edits safely with clear feedback.
 - **Keep Code Modular:** Avoid dumping everything into one giant file; organize backend modules and UI components cleanly.
 - **Always Commit & Push:** After completing and verifying changes (`tsc` / `npm run build` / `cargo test` as applicable), check `git status`, stage clean project files (never secrets, `.env*`, `bots/`, or `target/`), commit with a concise Conventional Commit message, and push to `origin main` automatically.
+- **Ponytail Mode (Always On):** Apply the `ponytail` skill (`full` by default) on every coding task: smallest complete change, reuse existing code/stdlib/installed deps first, no unrequested abstractions or bloat, and end coding replies with 1–2 lines noting what was skipped/unchecked and any key risk.
