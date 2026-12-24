@@ -16,11 +16,11 @@ export interface BotAccent {
 
 const COLOR_ACCENT_MAP: Record<BotColorId, BotAccent> = {
   emerald: {
-    accentLight: "#063d00",
-    accentDark: "#5cb254",
-    softLight: "rgba(77, 159, 70, 0.12)",
-    softDark: "rgba(92, 178, 84, 0.16)",
-    bubbleBgLight: "#063d00",
+    accentLight: "#1f5f1a",
+    accentDark: "#5cc26c",
+    softLight: "rgba(31, 95, 26, 0.12)",
+    softDark: "rgba(92, 194, 108, 0.16)",
+    bubbleBgLight: "#1e5e18",
     bubbleFgLight: "#ffffff",
     bubbleBgDark: "#1d5c1a",
     bubbleFgDark: "#f0faf0",
@@ -97,13 +97,13 @@ const COLOR_ACCENT_MAP: Record<BotColorId, BotAccent> = {
   },
   slate: {
     accentLight: "#27272a",
-    accentDark: "#a1a1aa",
+    accentDark: "#a7b0a7",
     softLight: "rgba(39, 39, 42, 0.10)",
-    softDark: "rgba(161, 161, 170, 0.14)",
+    softDark: "rgba(167, 176, 167, 0.14)",
     bubbleBgLight: "#27272a",
     bubbleFgLight: "#ffffff",
-    bubbleBgDark: "#2c2c31",
-    bubbleFgDark: "#f4f4f5",
+    bubbleBgDark: "#2b302b",
+    bubbleFgDark: "#f0f4f0",
   },
   ivory: {
     accentLight: "#57534e",
@@ -112,8 +112,8 @@ const COLOR_ACCENT_MAP: Record<BotColorId, BotAccent> = {
     softDark: "rgba(228, 226, 218, 0.14)",
     bubbleBgLight: "#3f3f46",
     bubbleFgLight: "#ffffff",
-    bubbleBgDark: "#333338",
-    bubbleFgDark: "#f4f4f5",
+    bubbleBgDark: "#323531",
+    bubbleFgDark: "#f1f3ef",
   },
 };
 

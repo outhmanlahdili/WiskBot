@@ -746,11 +746,11 @@ h4,
 }
 
 .status-dot--warn {
-  background: #d97706;
+  background: var(--status-warn-dot);
 }
 
 .status-dot--error {
-  background: #dc2626;
+  background: var(--status-danger-dot);
 }
 
 .status-dot--muted {
@@ -1094,13 +1094,13 @@ button.avatar-option:not([data-slot]):focus-visible {
 }
 
 .avatar-option--selected {
-  background: rgba(15, 23, 17, 0.06);
-  border-color: rgba(15, 23, 17, 0.08);
+  background: var(--bg-pill-hover);
+  border-color: var(--border-subtle);
 }
 
 :root[data-theme="dark"] .avatar-option--selected {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--bg-control-active);
+  border-color: var(--border-strong);
 }
 
 .avatar-color-row {
@@ -1120,7 +1120,7 @@ button.avatar-option:not([data-slot]):focus-visible {
   width: 24px;
   height: 24px;
   border-radius: 999px;
-  border: 1px solid rgba(15, 23, 17, 0.12);
+  border: 1px solid var(--border-strong);
   background: var(--swatch-fill);
   cursor: pointer;
   padding: 0;
@@ -1136,7 +1136,7 @@ button.avatar-option:not([data-slot]):focus-visible {
 
 :root[data-theme="dark"] .color-swatch {
   background: var(--swatch-fill-dark);
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: var(--border-strong);
 }
 
 .color-swatch:hover {
@@ -1419,7 +1419,7 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   padding: 11px 14px;
   border-radius: 10px;
   border: 1px solid transparent;
-  background: rgba(15, 23, 17, 0.032);
+  background: var(--bg-card-subtle);
   color: var(--text-primary);
   font-size: 13px;
   text-align: left;
@@ -1430,7 +1430,7 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
 }
 
 :root[data-theme="dark"] .starter-prompt-btn {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-pill-subtle);
 }
 
 .starter-prompt-btn:hover:not(:disabled) {
@@ -1438,7 +1438,7 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
 }
 
 :root[data-theme="dark"] .starter-prompt-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.075);
+  background: var(--bg-pill-hover);
 }
 
 .starter-prompt-btn:active:not(:disabled) {
@@ -1826,7 +1826,7 @@ button.provider-acc-trigger:hover {
 }
 
 :root[data-theme="dark"] button.provider-acc-trigger:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-pill-subtle);
 }
 
 .provider-acc-trigger__left {
@@ -2069,7 +2069,7 @@ button.provider-endpoint-toggle:hover {
   height: 7px;
   margin-left: 6px;
   border-radius: 50%;
-  background: #d97706;
+  background: var(--status-warn-dot);
   vertical-align: middle;
   animation: pulse-dot 1s ease-in-out infinite;
 }
@@ -2255,7 +2255,7 @@ button.provider-endpoint-toggle:hover {
 }
 
 :root[data-theme="dark"] .daemon-pill {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-pill-subtle);
 }
 
 .daemon-pill__info {
@@ -2338,11 +2338,11 @@ button.daemon-pill__btn:hover:not(:disabled) {
 }
 
 :root[data-theme="dark"] button.daemon-pill__btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-control-active);
 }
 
 button.daemon-pill__btn--stop {
-  color: var(--brand-emerald);
+  color: var(--brand-emerald-ink);
 }
 
 button.daemon-pill__btn--stop:hover:not(:disabled) {
@@ -2452,11 +2452,11 @@ button.daemon-pill__btn:not([data-slot]):focus-visible {
   gap: 2px;
   padding: 4px;
   border-radius: 14px;
-  background: rgba(15, 23, 17, 0.028);
+  background: var(--bg-card-subtle);
 }
 
 :root[data-theme="dark"] .schedule-toggles {
-  background: rgba(255, 255, 255, 0.032);
+  background: var(--bg-card-subtle);
 }
 
 .schedule-toggle-row {
@@ -2470,7 +2470,7 @@ button.daemon-pill__btn:not([data-slot]):focus-visible {
 }
 
 :root[data-theme="dark"] .schedule-toggle-row:hover {
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--bg-pill-subtle);
 }
 
 .routine-item__switch {
@@ -2751,7 +2751,7 @@ button.daemon-pill__btn:not([data-slot]):focus-visible {
   padding: 0 8px 0 10px;
   gap: 7px;
   border-radius: 9px;
-  background: rgba(15, 23, 17, 0.04);
+  background: var(--bg-pill-subtle);
   border: 1px solid transparent;
   transition:
     background-color 140ms var(--ease-out),
@@ -2759,15 +2759,15 @@ button.daemon-pill__btn:not([data-slot]):focus-visible {
 }
 
 :root[data-theme="dark"] .settings-search-box {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--bg-card-hover);
 }
 
 .settings-search-box:hover {
-  background: rgba(15, 23, 17, 0.06);
+  background: var(--bg-pill-hover);
 }
 
 :root[data-theme="dark"] .settings-search-box:hover {
-  background: rgba(255, 255, 255, 0.075);
+  background: var(--bg-pill-hover);
 }
 
 .settings-search-box:focus-within {
@@ -2868,7 +2868,7 @@ button.settings-nav-item--active:hover {
 
 :root[data-theme="dark"] button.settings-nav-item--active,
 :root[data-theme="dark"] button.settings-nav-item--active:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-control-active);
 }
 
 .settings-nav-item__icon {
@@ -2878,7 +2878,7 @@ button.settings-nav-item--active:hover {
 }
 
 .settings-nav-item--active .settings-nav-item__icon {
-  color: var(--brand-emerald);
+  color: var(--brand-emerald-ink);
 }
 
 .settings-nav-item__label {
@@ -3006,8 +3006,8 @@ button.settings-nav-item--active:hover {
 }
 
 :root[data-theme="dark"] .settings-group--card {
-  background: rgba(255, 255, 255, 0.028);
-  border-color: rgba(255, 255, 255, 0.075);
+  background: var(--bg-card-subtle);
+  border-color: var(--border-subtle);
 }
 
 .settings-group--card > .settings-row {
@@ -3076,8 +3076,8 @@ button.settings-nav-item--active:hover {
 }
 
 :root[data-theme="dark"] .settings-snapshot-bar {
-  background: rgba(255, 255, 255, 0.028);
-  border-color: rgba(255, 255, 255, 0.075);
+  background: var(--bg-card-subtle);
+  border-color: var(--border-subtle);
 }
 
 .settings-snapshot-bar--inset {
@@ -3131,11 +3131,11 @@ button.settings-nav-item--active:hover {
   padding: 16px;
   border-radius: 12px;
   border: 1px solid var(--border-subtle);
-  background: rgba(15, 23, 17, 0.02);
+  background: var(--bg-card-subtle);
 }
 
 :root[data-theme="dark"] .settings-empty-card {
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--bg-card-subtle);
 }
 
 .settings-empty-card__text {
@@ -3204,8 +3204,8 @@ button.settings-nav-item--active:hover {
 }
 
 :root[data-theme="dark"] .shortcut-list {
-  background: rgba(255, 255, 255, 0.028);
-  border-color: rgba(255, 255, 255, 0.075);
+  background: var(--bg-card-subtle);
+  border-color: var(--border-subtle);
 }
 
 .shortcut-row {
@@ -3400,7 +3400,7 @@ button.settings-nav-item--active:hover {
 }
 
 .pinned-bot__indicator--approval {
-  background: #d97706;
+  background: var(--status-warn-dot);
 }
 
 .pinned-bot__indicator--error {
@@ -3465,7 +3465,7 @@ button.settings-nav-item--active:hover {
 }
 
 .bot-item__mode-icon--remote {
-  color: var(--brand-emerald);
+  color: var(--brand-emerald-ink);
   opacity: 1;
 }
 
@@ -3910,7 +3910,7 @@ button.inspector__folder-link {
 }
 
 button.inspector__folder-link:hover {
-  color: var(--brand-emerald);
+  color: var(--brand-emerald-ink);
   background: var(--brand-emerald-soft);
 }
 
@@ -3954,7 +3954,7 @@ button.inspector-pill--active {
 }
 
 :root[data-theme="dark"] button.inspector-pill--active {
-  background: rgba(255, 255, 255, 0.085);
+  background: var(--bg-control-active);
 }
 
 button.inspector-pill:not([data-slot]):focus-visible {
@@ -4117,7 +4117,7 @@ button.filter-pill--active {
 }
 
 :root[data-theme="dark"] button.filter-pill--active {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-control-active);
 }
 
 button.filter-pill:not([data-slot]):focus-visible {
@@ -4190,11 +4190,11 @@ button.filter-pill:not([data-slot]):focus-visible {
   gap: 1px;
   padding: 4px;
   border-radius: 14px;
-  background: rgba(15, 23, 17, 0.028);
+  background: var(--bg-card-subtle);
 }
 
 :root[data-theme="dark"] .inspector-summary-group {
-  background: rgba(255, 255, 255, 0.032);
+  background: var(--bg-card-subtle);
 }
 
 button.inspector-summary-row {
@@ -4221,7 +4221,7 @@ button.inspector-summary-row--open {
 
 :root[data-theme="dark"] button.inspector-summary-row:hover,
 :root[data-theme="dark"] button.inspector-summary-row--open {
-  background: rgba(255, 255, 255, 0.055);
+  background: var(--bg-card-hover);
 }
 
 button.inspector-summary-row:not([data-slot]):focus-visible {
@@ -4259,7 +4259,7 @@ button.inspector-summary-row:not([data-slot]):focus-visible {
 }
 
 .inspector-summary-row__val--accent {
-  color: var(--brand-emerald);
+  color: var(--brand-emerald-ink);
   font-weight: 500;
 }
 
@@ -4493,18 +4493,18 @@ button.inspector-section__toggle--danger {
 }
 
 :root[data-theme="dark"] .creator-name-pill {
-  background: rgba(255, 255, 255, 0.055);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: var(--bg-card-hover);
+  border-color: var(--border-subtle);
 }
 
 .creator-name-pill:focus-within {
   border-color: var(--border-strong);
-  box-shadow: 0 0 0 3px rgba(77, 159, 70, 0.14);
+  box-shadow: 0 0 0 3px var(--focus-ring-soft);
 }
 
 :root[data-theme="dark"] .creator-name-pill:focus-within {
-  background: rgba(255, 255, 255, 0.075);
-  border-color: rgba(255, 255, 255, 0.18);
+  background: var(--bg-pill-hover);
+  border-color: var(--border-strong);
 }
 
 input.creator-name-pill__input,
@@ -4724,12 +4724,12 @@ button.creator-btn--ghost:hover:not(:disabled) {
 }
 
 :root[data-theme="dark"] button.creator-btn--ghost {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-control-active);
   color: var(--text-primary);
 }
 
 :root[data-theme="dark"] button.creator-btn--ghost:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.13);
+  background: var(--border-strong);
 }
 
 button.creator-btn--primary {
@@ -4945,7 +4945,7 @@ button.creator-btn--primary:disabled {
   height: 16px;
   padding: 0 4px;
   border-radius: var(--radius-sm);
-  background: #d97706;
+  background: var(--status-warn-dot);
   color: #ffffff;
   font-size: 11px;
   font-weight: 600;
@@ -5160,7 +5160,7 @@ button.creator-btn--primary:disabled {
 }
 
 .bot-row__corner-dot--approval {
-  background: #d97706;
+  background: var(--status-warn-dot);
 }
 
 .bot-row__corner-dot--error {
@@ -5217,7 +5217,7 @@ button.creator-btn--primary:disabled {
 }
 
 .bot-row__mode--remote {
-  color: var(--brand-emerald);
+  color: var(--brand-emerald-ink);
   opacity: 0.9;
 }
 
@@ -5601,10 +5601,6 @@ button.creator-btn--primary:disabled {
   padding: 11px 16px;
 }
 
-:root[data-theme="dark"] .chat-bubble--assistant {
-  background: #212121;
-}
-
 .chat-bubble--assistant .md-content > :first-child {
   margin-top: 0;
 }
@@ -5756,6 +5752,10 @@ button.creator-btn--primary:disabled {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   transition: border-color 140ms var(--ease-out);
+}
+
+:root[data-theme="dark"] .composer-pill {
+  --glass-tint: var(--glass-composer-tint);
 }
 
 .composer-pill:focus-within:not([data-glass-ready]) {
@@ -5977,7 +5977,7 @@ textarea.composer-pill__input:focus-visible {
 }
 
 :root[data-theme="dark"] .wisk-glass-trigger:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: var(--bg-control-active) !important;
 }
 
 .wisk-glass-trigger--sm {
@@ -6107,7 +6107,7 @@ textarea.composer-pill__input:focus-visible {
 }
 
 :root[data-theme="dark"] .provider-logo-tile {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--bg-card-subtle);
 }
 
 .provider-option-row {
