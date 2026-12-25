@@ -48,8 +48,11 @@ import { NewBotModal } from "./components/NewBotModal";
 import { RightInspector } from "./components/RightInspector";
 import {
   SettingsModal,
+  type BubbleAccentMode,
   type ChatDensity,
+  type SendKeyMode,
   type SettingsSection,
+  type ThemePreference,
 } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import {
@@ -94,9 +97,24 @@ type PendingNavigation =
   | { type: "refresh" };
 
 export function App() {
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
+  const [themePref, setThemePref] = useState<ThemePreference>(() => {
     const saved = window.localStorage.getItem("wiskbot-theme");
-    return saved === "dark" ? "dark" : "light";
+    return saved === "dark" || saved === "system" ? saved : "light";
+  });
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
+  );
+  const resolvedTheme: "light" | "dark" =
+    themePref === "system" ? (systemDark ? "dark" : "light") : themePref;
+  const [bubbleAccent, setBubbleAccent] = useState<BubbleAccentMode>(() => {
+    const saved = window.localStorage.getItem("wiskbot-bubble-accent");
+    return saved === "neutral" ? "neutral" : "bot";
+  });
+  const [sendKeyMode, setSendKeyMode] = useState<SendKeyMode>(() => {
+    const saved = window.localStorage.getItem("wiskbot-send-key");
+    return saved === "shift_enter" ? "shift_enter" : "enter";
   });
   const [chatDensity, setChatDensity] = useState<ChatDensity>(() => {
     const saved = window.localStorage.getItem("wiskbot-density");
@@ -179,9 +197,18 @@ export function App() {
   }, [streamingByBot]);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    window.localStorage.setItem("wiskbot-theme", theme);
-  }, [theme]);
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    setSystemDark(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", resolvedTheme);
+    window.localStorage.setItem("wiskbot-theme", themePref);
+  }, [resolvedTheme, themePref]);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
@@ -1191,6 +1218,16 @@ export function App() {
     window.localStorage.setItem("wiskbot-density", density);
   }, []);
 
+  const handleChangeBubbleAccent = useCallback((mode: BubbleAccentMode) => {
+    setBubbleAccent(mode);
+    window.localStorage.setItem("wiskbot-bubble-accent", mode);
+  }, []);
+
+  const handleChangeSendKeyMode = useCallback((mode: SendKeyMode) => {
+    setSendKeyMode(mode);
+    window.localStorage.setItem("wiskbot-send-key", mode);
+  }, []);
+
   const handleToggleInspector = useCallback(() => {
     setInspectorOpen((prev) => {
       const next = !prev;
@@ -1319,7 +1356,7 @@ export function App() {
     <TooltipProvider delayDuration={300}>
     <div className={workspaceShellClass} data-density={chatDensity}>
       <IconRail
-        theme={theme}
+        theme={resolvedTheme}
         sidebarOpen={sidebarOpen}
         daemonOnline={Boolean(daemonStatus?.online)}
         pendingCount={pendingApprovalBotIds.length}
@@ -1327,7 +1364,7 @@ export function App() {
         activeSettingsSection={settingsSection}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpenSettings={(sec) => openSettings(sec)}
-        onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+        onToggleTheme={() => setThemePref(resolvedTheme === "light" ? "dark" : "light")}
       />
 
       {sidebarOpen && (
@@ -1356,7 +1393,9 @@ export function App() {
       <CenterWorkspace
         bot={activeBot}
         openTabs={openTabs}
-        theme={theme}
+        theme={resolvedTheme}
+        bubbleAccent={bubbleAccent}
+        sendKeyMode={sendKeyMode}
         messages={activeMessages}
         streamingText={activeStreamingText}
         streamingTools={activeStreamingTools}
@@ -1447,8 +1486,12 @@ export function App() {
       <SettingsModal
         open={settingsOpen}
         initialSection={settingsSection}
-        theme={theme}
+        themePreference={themePref}
+        resolvedTheme={resolvedTheme}
+        bubbleAccent={bubbleAccent}
+        sendKeyMode={sendKeyMode}
         chatDensity={chatDensity}
+        inspectorOpen={inspectorOpen}
         workspaceInfo={workspaceInfo}
         bots={bots}
         providers={providerSettings}
@@ -1457,8 +1500,11 @@ export function App() {
         daemonBusy={daemonBusy}
         busy={busy}
         onClose={() => setSettingsOpen(false)}
-        onChangeTheme={setTheme}
+        onChangeTheme={setThemePref}
+        onChangeBubbleAccent={handleChangeBubbleAccent}
+        onChangeSendKeyMode={handleChangeSendKeyMode}
         onChangeChatDensity={handleChangeChatDensity}
+        onToggleInspector={handleToggleInspector}
         onSaveProvider={handleSaveProvider}
         onUpsertCustomProvider={handleUpsertCustomProvider}
         onDeleteCustomProvider={handleDeleteCustomProvider}
@@ -1473,7 +1519,7 @@ export function App() {
         open={paletteOpen}
         bots={bots}
         selectedBotId={selectedBotId}
-        theme={theme}
+        theme={resolvedTheme}
         onOpenChange={setPaletteOpen}
         onSelectBot={handleRequestSelectBot}
         onOpenSettings={(sec) => openSettings(sec)}
@@ -1482,7 +1528,7 @@ export function App() {
           setModalOpen(true);
         }}
         onToggleInspector={handleToggleInspector}
-        onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+        onToggleTheme={() => setThemePref(resolvedTheme === "light" ? "dark" : "light")}
       />
 
       <Dialog

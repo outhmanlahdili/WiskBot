@@ -10,6 +10,7 @@ import {
   Info,
   KeyRound,
   Keyboard,
+  MessageSquare,
   Moon,
   PencilEdit,
   Plug,
@@ -45,6 +46,7 @@ import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd-clean";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export type SettingsSection =
@@ -56,13 +58,28 @@ export type SettingsSection =
   | "shortcuts"
   | "about";
 
+export type ThemePreference = "light" | "dark" | "system";
+export type BubbleAccentMode = "bot" | "neutral";
+export type SendKeyMode = "enter" | "shift_enter";
 export type ChatDensity = "comfortable" | "compact";
+
+export type SettingsNavGroup = "workspace" | "bots" | "app";
+
+const NAV_GROUP_LABELS: Record<SettingsNavGroup, string> = {
+  workspace: "Workspace",
+  bots: "Your bots",
+  app: "This app",
+};
 
 interface SettingsModalProps {
   open: boolean;
   initialSection: SettingsSection;
-  theme: "light" | "dark";
+  themePreference: ThemePreference;
+  resolvedTheme: "light" | "dark";
+  bubbleAccent: BubbleAccentMode;
+  sendKeyMode: SendKeyMode;
   chatDensity: ChatDensity;
+  inspectorOpen: boolean;
   workspaceInfo: WorkspaceInfo | null;
   bots: BotSummary[];
   providers: ProviderSettingsSummary[];
@@ -71,8 +88,11 @@ interface SettingsModalProps {
   daemonBusy: boolean;
   busy: boolean;
   onClose: () => void;
-  onChangeTheme: (theme: "light" | "dark") => void;
+  onChangeTheme: (theme: ThemePreference) => void;
+  onChangeBubbleAccent: (mode: BubbleAccentMode) => void;
+  onChangeSendKeyMode: (mode: SendKeyMode) => void;
   onChangeChatDensity: (density: ChatDensity) => void;
+  onToggleInspector: () => void;
   onSaveProvider: (
     provider: string,
     baseUrl: string | null,
@@ -94,57 +114,59 @@ export const NAV_ITEMS: Array<{
   id: SettingsSection;
   label: string;
   keywords: string;
-  group: 1 | 2 | 3;
+  group: SettingsNavGroup;
   icon: typeof SlidersHorizontal;
 }> = [
   {
     id: "general",
     label: "General",
-    keywords: "workspace bots summary api keys daemon shortcuts overview",
-    group: 1,
+    keywords:
+      "workspace bots summary api keys daemon enter shift send inspector panel overview typing",
+    group: "workspace",
     icon: SlidersHorizontal,
   },
   {
     id: "appearance",
     label: "Appearance",
-    keywords: "theme dark light density compact comfortable screen",
-    group: 1,
+    keywords:
+      "theme dark light system bubble color neutral accent density compact comfortable screen",
+    group: "workspace",
     icon: Sun,
+  },
+  {
+    id: "shortcuts",
+    label: "Shortcuts",
+    keywords: "keyboard hotkeys ctrl keys enter shift escape search",
+    group: "workspace",
+    icon: Keyboard,
   },
   {
     id: "providers",
     label: "Providers & Keys",
     keywords:
       "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key credential url models",
-    group: 2,
+    group: "bots",
     icon: Plug,
   },
   {
     id: "daemon",
     label: "24/7 Daemon",
     keywords: "daemon background worker schedule routine vps port uptime approvals",
-    group: 2,
+    group: "bots",
     icon: Server,
   },
   {
     id: "workspace",
     label: "Workspace & Safety",
     keywords: "folder disk path bots config skill memory permissions safety credential audit",
-    group: 3,
+    group: "bots",
     icon: ShieldCheck,
-  },
-  {
-    id: "shortcuts",
-    label: "Shortcuts",
-    keywords: "keyboard hotkeys ctrl keys enter escape search",
-    group: 3,
-    icon: Keyboard,
   },
   {
     id: "about",
     label: "About",
     keywords: "version architecture ownership platform wiskbot local-first",
-    group: 3,
+    group: "app",
     icon: Info,
   },
 ];
@@ -208,8 +230,12 @@ function formatHost(url: string): string {
 export function SettingsModal({
   open,
   initialSection,
-  theme,
+  themePreference,
+  resolvedTheme,
+  bubbleAccent,
+  sendKeyMode,
   chatDensity,
+  inspectorOpen,
   workspaceInfo,
   bots,
   providers,
@@ -219,7 +245,10 @@ export function SettingsModal({
   busy,
   onClose,
   onChangeTheme,
+  onChangeBubbleAccent,
+  onChangeSendKeyMode,
   onChangeChatDensity,
+  onToggleInspector,
   onSaveProvider,
   onUpsertCustomProvider,
   onDeleteCustomProvider,
@@ -404,6 +433,29 @@ export function SettingsModal({
       setTestingProvider(null);
     }
   }
+
+  const shortcutGroups = useMemo(
+    () =>
+      SHORTCUT_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.map((item) => {
+          if (item.action === "Send message") {
+            return {
+              ...item,
+              keys: sendKeyMode === "shift_enter" ? ["Shift", "Enter"] : ["Enter"],
+            };
+          }
+          if (item.action === "New line") {
+            return {
+              ...item,
+              keys: sendKeyMode === "shift_enter" ? ["Enter"] : ["Shift", "Enter"],
+            };
+          }
+          return item;
+        }),
+      })),
+    [sendKeyMode],
+  );
 
   const daemonOnline = Boolean(daemonStatus?.online);
   const remoteBotsCount = bots.filter((b) => b.execution_target === "remote").length;
@@ -818,10 +870,14 @@ export function SettingsModal({
                   const Icon = item.icon;
                   const active = section === item.id;
                   const prev = idx > 0 ? filteredNavItems[idx - 1] : null;
-                  const showSpacer = prev && prev.group !== item.group;
+                  const showGroupLabel = !prev || prev.group !== item.group;
                   return (
                     <div key={item.id} className="settings-nav-entry">
-                      {showSpacer && <div className="settings-nav-spacer" aria-hidden="true" />}
+                      {showGroupLabel && (
+                        <div className="settings-nav-group-label" aria-hidden="true">
+                          {NAV_GROUP_LABELS[item.group]}
+                        </div>
+                      )}
                       <button
                         ref={(el) => {
                           navRefs.current[item.id] = el;
@@ -881,6 +937,64 @@ export function SettingsModal({
                     <header className="settings-pane__header">
                       <h3 className="settings-pane__title">General</h3>
                     </header>
+
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">Typing and sending</h4>
+                      <div className="settings-card">
+                        <div className="settings-row">
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <Keyboard size={16} strokeWidth={1.5} />
+                            </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label" id="settings-send-key-label">
+                                Send message with
+                              </span>
+                              <span className="settings-row__hint">
+                                {sendKeyMode === "shift_enter"
+                                  ? "Enter adds a new line, Shift+Enter sends"
+                                  : "Enter sends, Shift+Enter adds a new line"}
+                              </span>
+                            </div>
+                          </div>
+                          <SegmentedControl<SendKeyMode>
+                            aria-labelledby="settings-send-key-label"
+                            variant="tray"
+                            size="sm"
+                            value={sendKeyMode}
+                            onChange={onChangeSendKeyMode}
+                            options={[
+                              { value: "enter", label: "Enter" },
+                              { value: "shift_enter", label: "Shift+Enter" },
+                            ]}
+                          />
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <SlidersHorizontal size={16} strokeWidth={1.5} />
+                            </span>
+                            <div className="settings-row__info">
+                              <label
+                                className="settings-row__label"
+                                htmlFor="settings-inspector-switch"
+                              >
+                                Bot inspector panel
+                              </label>
+                              <span className="settings-row__hint">
+                                Show bot details, routines, and files on the right
+                              </span>
+                            </div>
+                          </div>
+                          <Switch
+                            id="settings-inspector-switch"
+                            checked={inspectorOpen}
+                            onCheckedChange={() => onToggleInspector()}
+                          />
+                        </div>
+                      </div>
+                    </div>
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Workspace</h4>
@@ -960,36 +1074,6 @@ export function SettingsModal({
                         </div>
                       </div>
                     </div>
-
-                    <div className="settings-group">
-                      <div className="settings-group__head">
-                        <h4 className="settings-group__heading">Shortcuts</h4>
-                        <button
-                          type="button"
-                          className="settings-link-btn"
-                          onClick={() => setSection("shortcuts")}
-                        >
-                          View all
-                        </button>
-                      </div>
-                      <div className="settings-card">
-                        {SHORTCUT_GROUPS[0].items
-                          .filter((it) =>
-                            ["Quick switcher", "Settings", "New bot"].includes(it.action),
-                          )
-                          .map((item) => (
-                            <div key={item.action} className="shortcut-row">
-                              <span className="shortcut-row__label">{item.action}</span>
-                              <span className="shortcut-row__keys">
-                                <Kbd
-                                  keys={item.keys.map((k) => (k === "Ctrl" ? "mod" : k))}
-                                  size="md"
-                                />
-                              </span>
-                            </div>
-                          ))}
-                      </div>
-                    </div>
                   </section>
                 )}
 
@@ -1005,12 +1089,12 @@ export function SettingsModal({
                     </header>
 
                     <div className="settings-group">
-                      <h4 className="settings-group__heading">On your screen</h4>
+                      <h4 className="settings-group__heading">How it looks</h4>
                       <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              {theme === "dark" ? (
+                              {resolvedTheme === "dark" ? (
                                 <Moon size={16} strokeWidth={1.5} />
                               ) : (
                                 <Sun size={16} strokeWidth={1.5} />
@@ -1021,27 +1105,47 @@ export function SettingsModal({
                                 Theme
                               </span>
                               <span className="settings-row__hint">
-                                Light paper or dark obsidian surfaces
+                                Match Windows or pick Light or Dark
                               </span>
                             </div>
                           </div>
-                          <SegmentedControl<"light" | "dark">
+                          <SegmentedControl<ThemePreference>
                             aria-labelledby="settings-theme-label"
                             variant="tray"
                             size="sm"
-                            value={theme}
+                            value={themePreference}
                             onChange={onChangeTheme}
                             options={[
-                              {
-                                value: "light",
-                                label: "Light",
-                                icon: <Sun size={16} strokeWidth={1.5} />,
-                              },
-                              {
-                                value: "dark",
-                                label: "Dark",
-                                icon: <Moon size={16} strokeWidth={1.5} />,
-                              },
+                              { value: "light", label: "Light" },
+                              { value: "dark", label: "Dark" },
+                              { value: "system", label: "System" },
+                            ]}
+                          />
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <MessageSquare size={16} strokeWidth={1.5} />
+                            </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label" id="settings-bubble-label">
+                                Your message bubbles
+                              </span>
+                              <span className="settings-row__hint">
+                                Tint with each bot's color or stay neutral
+                              </span>
+                            </div>
+                          </div>
+                          <SegmentedControl<BubbleAccentMode>
+                            aria-labelledby="settings-bubble-label"
+                            variant="tray"
+                            size="sm"
+                            value={bubbleAccent}
+                            onChange={onChangeBubbleAccent}
+                            options={[
+                              { value: "bot", label: "Bot color" },
+                              { value: "neutral", label: "Neutral" },
                             ]}
                           />
                         </div>
@@ -1056,7 +1160,7 @@ export function SettingsModal({
                                 Chat density
                               </span>
                               <span className="settings-row__hint">
-                                Space between messages
+                                Adjust spacing between messages
                               </span>
                             </div>
                           </div>
@@ -1517,7 +1621,7 @@ export function SettingsModal({
                       </p>
                     </header>
 
-                    {SHORTCUT_GROUPS.map((group) => (
+                    {shortcutGroups.map((group) => (
                       <div key={group.heading} className="settings-group">
                         <h4 className="settings-group__heading">{group.heading}</h4>
                         <div className="settings-card">

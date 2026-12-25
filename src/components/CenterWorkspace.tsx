@@ -69,6 +69,7 @@ import { InlineErrorCard } from "./InlineErrorCard";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { MessageActionMenu } from "./MessageActionMenu";
 import { ProviderLogo } from "./ProviderLogo";
+import type { BubbleAccentMode, SendKeyMode } from "./SettingsModal";
 import { deriveWorkingPhase, extractReasoning, ThinkingStatus } from "./ThinkingStatus";
 import { ToolCallBlock } from "./ToolCallBlock";
 import { useSmoothedStreamText } from "../hooks/useSmoothedStreamText";
@@ -298,6 +299,8 @@ interface CenterWorkspaceProps {
   bot: BotDetails | null;
   openTabs: BotSummary[];
   theme: "light" | "dark";
+  bubbleAccent: BubbleAccentMode;
+  sendKeyMode: SendKeyMode;
   messages: ChatMessage[];
   streamingText: string | null;
   streamingTools: ToolCallRecord[];
@@ -345,6 +348,8 @@ export function CenterWorkspace({
   bot,
   openTabs,
   theme,
+  bubbleAccent,
+  sendKeyMode,
   messages,
   streamingText,
   streamingTools,
@@ -561,7 +566,11 @@ export function CenterWorkspace({
   submitMessageRef.current = submitMessage;
 
   function handleComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
+    const shouldSend =
+      sendKeyMode === "shift_enter"
+        ? e.key === "Enter" && e.shiftKey
+        : e.key === "Enter" && !e.shiftKey;
+    if (shouldSend) {
       e.preventDefault();
       void submitMessage(draft, true);
     }
@@ -674,8 +683,22 @@ export function CenterWorkspace({
   const botThemeStyle = {
     "--bot-accent": theme === "dark" ? accent.accentDark : accent.accentLight,
     "--bot-accent-soft": theme === "dark" ? accent.softDark : accent.softLight,
-    "--bot-bubble-bg": theme === "dark" ? accent.bubbleBgDark : accent.bubbleBgLight,
-    "--bot-bubble-fg": theme === "dark" ? accent.bubbleFgDark : accent.bubbleFgLight,
+    "--bot-bubble-bg":
+      bubbleAccent === "neutral"
+        ? theme === "dark"
+          ? "#27272c"
+          : "#18181b"
+        : theme === "dark"
+          ? accent.bubbleBgDark
+          : accent.bubbleBgLight,
+    "--bot-bubble-fg":
+      bubbleAccent === "neutral"
+        ? theme === "dark"
+          ? "#f0f0f2"
+          : "#ffffff"
+        : theme === "dark"
+          ? accent.bubbleFgDark
+          : accent.bubbleFgLight,
   } as CSSProperties;
 
   const configErrorMessage =
@@ -1484,7 +1507,11 @@ export function CenterWorkspace({
                 </button>
               </TooltipTrigger>
               <TooltipContent>
-                {isStreaming ? "Stop generating" : "Send (Enter)"}
+                {isStreaming
+                  ? "Stop generating"
+                  : sendKeyMode === "shift_enter"
+                    ? "Send (Shift+Enter)"
+                    : "Send (Enter)"}
               </TooltipContent>
             </Tooltip>
           </div>

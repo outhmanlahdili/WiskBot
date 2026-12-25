@@ -3195,9 +3195,9 @@ button.daemon-pill__btn:not([data-slot]):focus-visible {
   display: flex;
   align-items: center;
   height: 34px;
-  padding: 0 10px;
+  padding: 0 8px 0 11px;
   gap: 8px;
-  border-radius: 10px;
+  border-radius: 999px;
   background: var(--bg-bubble);
   border: 0;
   transition: background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
@@ -3277,12 +3277,25 @@ button.settings-search-box__clear:hover {
   flex-shrink: 0;
 }
 
+.settings-nav-group-label {
+  padding: 14px 10px 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.settings-nav-entry:first-child .settings-nav-group-label {
+  padding-top: 2px;
+}
+
 button.settings-nav-item {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 34px;
+  height: 33px;
   padding: 0 10px;
   border: none;
   border-radius: 9px;
@@ -3539,6 +3552,22 @@ button.settings-nav-item--active:hover {
   border-bottom: none;
 }
 
+.settings-card [data-slot="switch"][data-state="unchecked"] {
+  background: #d8d8de;
+}
+
+:root[data-theme="dark"] .settings-card [data-slot="switch"][data-state="unchecked"] {
+  background: #2e2e34;
+}
+
+.settings-card [data-slot="switch"][data-state="checked"] {
+  background: var(--brand-forest);
+}
+
+:root[data-theme="dark"] .settings-card [data-slot="switch"][data-state="checked"] {
+  background: var(--brand-emerald);
+}
+
 .settings-list {
   display: flex;
   flex-direction: column;
@@ -3772,6 +3801,10 @@ button.settings-nav-item--active:hover {
     flex-direction: row;
     overflow-x: auto;
     gap: 4px;
+  }
+
+  .settings-nav-group-label {
+    display: none;
   }
 
   button.settings-nav-item {
