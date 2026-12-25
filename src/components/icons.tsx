@@ -9,8 +9,10 @@ import {
   File02Icon,
   InboxIcon,
   InformationCircleIcon,
-  KeyboardIcon,
   LaptopIcon,
+  PaintBoardIcon,
+  ParagraphSpacingIcon,
+  SentIcon,
   ServerStack01Icon,
   Shield01Icon,
   StopIcon,
@@ -190,13 +192,14 @@ export const FolderOpen = makeAnimatedIcon(AnimatedFolderOpen, "FolderOpen");
 export const Inbox = makeFallbackIcon(InboxIcon, "Inbox", "nudge");
 export const Info = makeFallbackIcon(InformationCircleIcon, "Info", "pulse", false);
 export const KeyRound = makeAnimatedIcon(Key01, "KeyRound");
-export const Keyboard = makeFallbackIcon(KeyboardIcon, "Keyboard", "nudge");
 export const Laptop = makeFallbackIcon(LaptopIcon, "Laptop", "nudge");
 export const MessageSquare = makeAnimatedIcon(Message01, "MessageSquare");
 export const Moon = makeAnimatedIcon(Moon02, "Moon");
 export const MoreHorizontal = makeAnimatedIcon(AnimatedMoreHorizontal, "MoreHorizontal");
+export const PaintBoard = makeFallbackIcon(PaintBoardIcon, "PaintBoard", "tilt");
 export const PanelLeft = makeAnimatedIcon(AnimatedPanelLeft, "PanelLeft");
 export const PanelRight = makeAnimatedIcon(AnimatedPanelRight, "PanelRight");
+export const ParagraphSpacing = makeFallbackIcon(ParagraphSpacingIcon, "ParagraphSpacing", "nudge");
 export const PencilEdit = makeAnimatedIcon(PencilEdit02, "PencilEdit");
 export const Play = makeAnimatedIcon(AnimatedPlay, "Play");
 export const Plug = makeAnimatedIcon(PlugZap, "Plug");
@@ -207,6 +210,7 @@ export const RotateCcw = makeAnimatedIcon(AnimatedRotateCcw, "RotateCcw");
 export const Save = makeAnimatedIcon(AnimatedSave, "Save");
 export const Search = makeAnimatedIcon(Search01, "Search");
 export const SearchIcon = Search;
+export const Sent = makeFallbackIcon(SentIcon, "Sent", "nudge");
 export const Server = makeFallbackIcon(ServerStack01Icon, "Server", "pulse");
 export const Settings = makeAnimatedIcon(Settings02, "Settings");
 export const ShieldAlert = makeFallbackIcon(Shield01Icon, "ShieldAlert", "tilt");

@@ -5,22 +5,26 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Command,
   Copy,
   FolderOpen,
   Info,
   KeyRound,
-  Keyboard,
   MessageSquare,
   Moon,
+  PaintBoard,
+  PanelRight,
+  ParagraphSpacing,
   PencilEdit,
   Plug,
   Plus,
   Power,
   RefreshCw,
   Search,
+  Sent,
   Server,
+  Settings,
   ShieldCheck,
-  SlidersHorizontal,
   Sun,
   Trash2,
   X,
@@ -115,7 +119,7 @@ export const NAV_ITEMS: Array<{
   label: string;
   keywords: string;
   group: SettingsNavGroup;
-  icon: typeof SlidersHorizontal;
+  icon: typeof Settings;
 }> = [
   {
     id: "general",
@@ -123,7 +127,7 @@ export const NAV_ITEMS: Array<{
     keywords:
       "workspace bots summary api keys daemon enter shift send inspector panel overview typing",
     group: "workspace",
-    icon: SlidersHorizontal,
+    icon: Settings,
   },
   {
     id: "appearance",
@@ -131,14 +135,14 @@ export const NAV_ITEMS: Array<{
     keywords:
       "theme dark light system bubble color neutral accent density compact comfortable screen",
     group: "workspace",
-    icon: Sun,
+    icon: PaintBoard,
   },
   {
     id: "shortcuts",
     label: "Shortcuts",
     keywords: "keyboard hotkeys ctrl keys enter shift escape search",
     group: "workspace",
-    icon: Keyboard,
+    icon: Command,
   },
   {
     id: "providers",
@@ -943,8 +947,8 @@ export function SettingsModal({
                       <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <Keyboard size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="blue" aria-hidden="true">
+                              <Sent size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label" id="settings-send-key-label">
@@ -972,8 +976,8 @@ export function SettingsModal({
 
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <SlidersHorizontal size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="indigo" aria-hidden="true">
+                              <PanelRight size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <label
@@ -1001,8 +1005,8 @@ export function SettingsModal({
                       <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <Bot size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="emerald" aria-hidden="true">
+                              <Bot size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Bots</span>
@@ -1029,8 +1033,8 @@ export function SettingsModal({
 
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <KeyRound size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="amber" aria-hidden="true">
+                              <KeyRound size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Saved API keys</span>
@@ -1051,8 +1055,8 @@ export function SettingsModal({
 
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <Server size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="teal" aria-hidden="true">
+                              <Server size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Background daemon</span>
@@ -1093,11 +1097,15 @@ export function SettingsModal({
                       <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
+                            <span
+                              className="settings-row__leading"
+                              data-tone={resolvedTheme === "dark" ? "indigo" : "amber"}
+                              aria-hidden="true"
+                            >
                               {resolvedTheme === "dark" ? (
-                                <Moon size={16} strokeWidth={1.5} />
+                                <Moon size={15} strokeWidth={1.75} />
                               ) : (
-                                <Sun size={16} strokeWidth={1.5} />
+                                <Sun size={15} strokeWidth={1.75} />
                               )}
                             </span>
                             <div className="settings-row__info">
@@ -1125,8 +1133,8 @@ export function SettingsModal({
 
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <MessageSquare size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="emerald" aria-hidden="true">
+                              <MessageSquare size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label" id="settings-bubble-label">
@@ -1152,8 +1160,8 @@ export function SettingsModal({
 
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <SlidersHorizontal size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="slate" aria-hidden="true">
+                              <ParagraphSpacing size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label" id="settings-density-label">
@@ -1440,8 +1448,8 @@ export function SettingsModal({
                       <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <KeyRound size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="amber" aria-hidden="true">
+                              <KeyRound size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Credentials</span>
@@ -1458,8 +1466,8 @@ export function SettingsModal({
 
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <ShieldCheck size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="emerald" aria-hidden="true">
+                              <ShieldCheck size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Action approvals</span>
@@ -1476,8 +1484,8 @@ export function SettingsModal({
 
                         <div className="settings-row">
                           <div className="settings-row__main">
-                            <span className="settings-row__leading" aria-hidden="true">
-                              <Server size={16} strokeWidth={1.5} />
+                            <span className="settings-row__leading" data-tone="blue" aria-hidden="true">
+                              <Server size={15} strokeWidth={1.75} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Localhost API</span>
