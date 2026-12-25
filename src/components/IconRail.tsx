@@ -172,7 +172,10 @@ export function IconRail({
               type="button"
               className={`rail-btn ${
                 settingsOpen &&
-                (activeSettingsSection === "general" || activeSettingsSection === "shortcuts")
+                (activeSettingsSection === "general" ||
+                  activeSettingsSection === "appearance" ||
+                  activeSettingsSection === "shortcuts" ||
+                  activeSettingsSection === "about")
                   ? "rail-btn--active"
                   : ""
               }`}

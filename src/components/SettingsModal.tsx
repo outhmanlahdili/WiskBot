@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
   FolderOpen,
+  Info,
+  KeyRound,
   Keyboard,
   Moon,
   PencilEdit,
@@ -46,10 +49,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 export type SettingsSection =
   | "general"
+  | "appearance"
   | "providers"
   | "daemon"
   | "workspace"
-  | "shortcuts";
+  | "shortcuts"
+  | "about";
 
 export type ChatDensity = "comfortable" | "compact";
 
@@ -89,38 +94,58 @@ export const NAV_ITEMS: Array<{
   id: SettingsSection;
   label: string;
   keywords: string;
+  group: 1 | 2 | 3;
   icon: typeof SlidersHorizontal;
 }> = [
   {
     id: "general",
     label: "General",
-    keywords: "theme dark light appearance density compact comfortable summary",
+    keywords: "workspace bots summary api keys daemon shortcuts overview",
+    group: 1,
     icon: SlidersHorizontal,
+  },
+  {
+    id: "appearance",
+    label: "Appearance",
+    keywords: "theme dark light density compact comfortable screen",
+    group: 1,
+    icon: Sun,
   },
   {
     id: "providers",
     label: "Providers & Keys",
     keywords:
       "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key credential url models",
+    group: 2,
     icon: Plug,
   },
   {
     id: "daemon",
     label: "24/7 Daemon",
     keywords: "daemon background worker schedule routine vps port uptime approvals",
+    group: 2,
     icon: Server,
   },
   {
     id: "workspace",
     label: "Workspace & Safety",
     keywords: "folder disk path bots config skill memory permissions safety credential audit",
+    group: 3,
     icon: ShieldCheck,
   },
   {
     id: "shortcuts",
     label: "Shortcuts",
     keywords: "keyboard hotkeys ctrl keys enter escape search",
+    group: 3,
     icon: Keyboard,
+  },
+  {
+    id: "about",
+    label: "About",
+    keywords: "version architecture ownership platform wiskbot local-first",
+    group: 3,
+    icon: Info,
   },
 ];
 
@@ -219,10 +244,12 @@ export function SettingsModal({
   const searchRef = useRef<HTMLInputElement>(null);
   const navRefs = useRef<Record<SettingsSection, HTMLButtonElement | null>>({
     general: null,
+    appearance: null,
     providers: null,
     daemon: null,
     workspace: null,
     shortcuts: null,
+    about: null,
   });
   const wasOpenRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -747,15 +774,9 @@ export function SettingsModal({
         </DialogDescription>
         <div className="settings-modal">
           <aside className="settings-modal__nav" aria-label="Settings sections">
-            <div className="settings-modal__nav-header">
-              <h2 id="settings-modal-title" className="settings-modal__title">
-                Settings
-              </h2>
-            </div>
-
             <div className="settings-search-box">
               <Search
-                size={16}
+                size={15}
                 strokeWidth={1.5}
                 className="settings-search-box__icon"
                 aria-hidden="true"
@@ -796,47 +817,37 @@ export function SettingsModal({
                 filteredNavItems.map((item, idx) => {
                   const Icon = item.icon;
                   const active = section === item.id;
+                  const prev = idx > 0 ? filteredNavItems[idx - 1] : null;
+                  const showSpacer = prev && prev.group !== item.group;
                   return (
-                    <button
-                      key={item.id}
-                      ref={(el) => {
-                        navRefs.current[item.id] = el;
-                      }}
-                      type="button"
-                      role="tab"
-                      id={`settings-tab-${item.id}`}
-                      aria-selected={active}
-                      aria-controls={`settings-panel-${item.id}`}
-                      tabIndex={active ? 0 : -1}
-                      className={`settings-nav-item ${active ? "settings-nav-item--active" : ""}`}
-                      onClick={() => setSection(item.id)}
-                      onKeyDown={(e) => handleNavKeyDown(e, idx)}
-                    >
-                      <Icon
-                        size={16}
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                        className="settings-nav-item__icon"
-                      />
-                      <span className="settings-nav-item__label">{item.label}</span>
-                      {item.id === "daemon" && (
-                        <span
-                          className={`settings-status-dot ${daemonOnline ? "settings-status-dot--ok" : "settings-status-dot--muted"}`}
+                    <div key={item.id} className="settings-nav-entry">
+                      {showSpacer && <div className="settings-nav-spacer" aria-hidden="true" />}
+                      <button
+                        ref={(el) => {
+                          navRefs.current[item.id] = el;
+                        }}
+                        type="button"
+                        role="tab"
+                        id={`settings-tab-${item.id}`}
+                        aria-selected={active}
+                        aria-controls={`settings-panel-${item.id}`}
+                        tabIndex={active ? 0 : -1}
+                        className={`settings-nav-item ${active ? "settings-nav-item--active" : ""}`}
+                        onClick={() => setSection(item.id)}
+                        onKeyDown={(e) => handleNavKeyDown(e, idx)}
+                      >
+                        <Icon
+                          size={16}
+                          strokeWidth={1.5}
                           aria-hidden="true"
+                          className="settings-nav-item__icon"
                         />
-                      )}
-                      {item.id === "providers" && configuredKeysCount > 0 && (
-                        <span className="settings-nav-item__count">{configuredKeysCount}</span>
-                      )}
-                    </button>
+                        <span className="settings-nav-item__label">{item.label}</span>
+                      </button>
+                    </div>
                   );
                 })
               )}
-            </div>
-
-            <div className="settings-modal__nav-footer">
-              <span>WiskBot v0.1.0</span>
-              <span>Local-first</span>
             </div>
           </aside>
 
@@ -869,91 +880,199 @@ export function SettingsModal({
                   >
                     <header className="settings-pane__header">
                       <h3 className="settings-pane__title">General</h3>
-                      <p className="settings-pane__desc">
-                        Appearance and message spacing
-                      </p>
                     </header>
 
-                    <div className="settings-list">
-                      <div className="settings-row">
-                        <div className="settings-row__info">
-                          <span className="settings-row__label" id="settings-theme-label">
-                            Theme
-                          </span>
-                          <span className="settings-row__hint">
-                            Light paper or dark obsidian surfaces
-                          </span>
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">Workspace</h4>
+                      <div className="settings-card">
+                        <div className="settings-row">
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <Bot size={16} strokeWidth={1.5} />
+                            </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label">Bots</span>
+                              <span className="settings-row__hint settings-tabular">
+                                {bots.length} local {bots.length === 1 ? "bot" : "bots"} ·{" "}
+                                {remoteBotsCount} always-on
+                              </span>
+                            </div>
+                          </div>
+                          <ActionButton
+                            type="button"
+                            variant="secondary"
+                            size="lg"
+                            loading={busy}
+                            icon={<RefreshCw size={15} strokeWidth={1.5} />}
+                            onClick={() => {
+                              onRefreshWorkspace();
+                              onClose();
+                            }}
+                          >
+                            Rescan
+                          </ActionButton>
                         </div>
-                        <SegmentedControl<"light" | "dark">
-                          aria-labelledby="settings-theme-label"
-                          variant="tray"
-                          size="sm"
-                          value={theme}
-                          onChange={onChangeTheme}
-                          options={[
-                            {
-                              value: "light",
-                              label: "Light",
-                              icon: <Sun size={16} strokeWidth={1.5} />,
-                            },
-                            {
-                              value: "dark",
-                              label: "Dark",
-                              icon: <Moon size={16} strokeWidth={1.5} />,
-                            },
-                          ]}
-                        />
-                      </div>
 
-                      <div className="settings-row">
-                        <div className="settings-row__info">
-                          <span className="settings-row__label" id="settings-density-label">
-                            Chat density
-                          </span>
-                          <span className="settings-row__hint">
-                            Space between messages
-                          </span>
+                        <div className="settings-row">
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <KeyRound size={16} strokeWidth={1.5} />
+                            </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label">Saved API keys</span>
+                              <span className="settings-row__hint settings-tabular">
+                                {configuredKeysCount} saved in Windows Credential Manager
+                              </span>
+                            </div>
+                          </div>
+                          <ActionButton
+                            type="button"
+                            variant="secondary"
+                            size="lg"
+                            onClick={() => setSection("providers")}
+                          >
+                            Manage
+                          </ActionButton>
                         </div>
-                        <SegmentedControl<ChatDensity>
-                          aria-labelledby="settings-density-label"
-                          variant="tray"
-                          size="sm"
-                          value={chatDensity}
-                          onChange={onChangeChatDensity}
-                          options={[
-                            { value: "comfortable", label: "Comfortable" },
-                            { value: "compact", label: "Compact" },
-                          ]}
-                        />
+
+                        <div className="settings-row">
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <Server size={16} strokeWidth={1.5} />
+                            </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label">Background daemon</span>
+                              <span className="settings-row__hint settings-tabular">
+                                {daemonOnline && daemonStatus
+                                  ? `Running on 127.0.0.1:${daemonStatus.port}`
+                                  : "Stopped"}
+                              </span>
+                            </div>
+                          </div>
+                          <ActionButton
+                            type="button"
+                            variant="secondary"
+                            size="lg"
+                            onClick={() => setSection("daemon")}
+                          >
+                            Manage
+                          </ActionButton>
+                        </div>
                       </div>
                     </div>
 
-                    <div className="settings-summary-strip" aria-label="Workspace summary">
-                      <span>
-                        {bots.length} {bots.length === 1 ? "bot" : "bots"}
-                      </span>
-                      <span className="settings-summary-strip__sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <span>{remoteBotsCount} always-on</span>
-                      <span className="settings-summary-strip__sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <span>
-                        {configuredKeysCount} saved {configuredKeysCount === 1 ? "key" : "keys"}
-                      </span>
-                      <span className="settings-summary-strip__sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="settings-summary-strip__state">
-                        {daemonOnline && (
-                          <span
-                            className="settings-status-dot settings-status-dot--ok"
-                            aria-hidden="true"
+                    <div className="settings-group">
+                      <div className="settings-group__head">
+                        <h4 className="settings-group__heading">Shortcuts</h4>
+                        <button
+                          type="button"
+                          className="settings-link-btn"
+                          onClick={() => setSection("shortcuts")}
+                        >
+                          View all
+                        </button>
+                      </div>
+                      <div className="settings-card">
+                        {SHORTCUT_GROUPS[0].items
+                          .filter((it) =>
+                            ["Quick switcher", "Settings", "New bot"].includes(it.action),
+                          )
+                          .map((item) => (
+                            <div key={item.action} className="shortcut-row">
+                              <span className="shortcut-row__label">{item.action}</span>
+                              <span className="shortcut-row__keys">
+                                <Kbd
+                                  keys={item.keys.map((k) => (k === "Ctrl" ? "mod" : k))}
+                                  size="md"
+                                />
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {section === "appearance" && (
+                  <section
+                    id="settings-panel-appearance"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-appearance"
+                    className="settings-pane"
+                  >
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">Appearance</h3>
+                    </header>
+
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">On your screen</h4>
+                      <div className="settings-card">
+                        <div className="settings-row">
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              {theme === "dark" ? (
+                                <Moon size={16} strokeWidth={1.5} />
+                              ) : (
+                                <Sun size={16} strokeWidth={1.5} />
+                              )}
+                            </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label" id="settings-theme-label">
+                                Theme
+                              </span>
+                              <span className="settings-row__hint">
+                                Light paper or dark obsidian surfaces
+                              </span>
+                            </div>
+                          </div>
+                          <SegmentedControl<"light" | "dark">
+                            aria-labelledby="settings-theme-label"
+                            variant="tray"
+                            size="sm"
+                            value={theme}
+                            onChange={onChangeTheme}
+                            options={[
+                              {
+                                value: "light",
+                                label: "Light",
+                                icon: <Sun size={16} strokeWidth={1.5} />,
+                              },
+                              {
+                                value: "dark",
+                                label: "Dark",
+                                icon: <Moon size={16} strokeWidth={1.5} />,
+                              },
+                            ]}
                           />
-                        )}
-                        <span>{daemonOnline ? "Daemon online" : "Daemon offline"}</span>
-                      </span>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <SlidersHorizontal size={16} strokeWidth={1.5} />
+                            </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label" id="settings-density-label">
+                                Chat density
+                              </span>
+                              <span className="settings-row__hint">
+                                Space between messages
+                              </span>
+                            </div>
+                          </div>
+                          <SegmentedControl<ChatDensity>
+                            aria-labelledby="settings-density-label"
+                            variant="tray"
+                            size="sm"
+                            value={chatDensity}
+                            onChange={onChangeChatDensity}
+                            options={[
+                              { value: "comfortable", label: "Comfortable" },
+                              { value: "compact", label: "Compact" },
+                            ]}
+                          />
+                        </div>
+                      </div>
                     </div>
                   </section>
                 )}
@@ -973,10 +1092,12 @@ export function SettingsModal({
                     </header>
 
                     {providers.length === 0 ? (
-                      <div className="settings-notice">
-                        <p className="settings-notice__text">
-                          Provider settings require the Tauri desktop app (npm run tauri dev)
-                        </p>
+                      <div className="settings-card">
+                        <div className="settings-row">
+                          <p className="settings-notice__text">
+                            Provider settings require the Tauri desktop app (npm run tauri dev)
+                          </p>
+                        </div>
                       </div>
                     ) : (
                       <>
@@ -986,7 +1107,7 @@ export function SettingsModal({
                               <h4 className="settings-group__heading">Local</h4>
                               <span className="settings-group__meta">Runs on this PC</span>
                             </div>
-                            <div className="settings-list provider-acc-list">
+                            <div className="settings-card provider-acc-list">
                               {localProviders.map(renderProviderRow)}
                             </div>
                           </div>
@@ -1003,18 +1124,18 @@ export function SettingsModal({
                             {splitCloudGroups ? (
                               <div className="provider-cloud-split">
                                 <div className="provider-subhead">Configured</div>
-                                <div className="settings-list provider-acc-list">
+                                <div className="settings-card provider-acc-list">
                                   {configuredCloudProviders.map(renderProviderRow)}
                                 </div>
                                 <div className="provider-subhead provider-subhead--spaced">
                                   Available
                                 </div>
-                                <div className="settings-list provider-acc-list">
+                                <div className="settings-card provider-acc-list">
                                   {availableCloudProviders.map(renderProviderRow)}
                                 </div>
                               </div>
                             ) : (
-                              <div className="settings-list provider-acc-list">
+                              <div className="settings-card provider-acc-list">
                                 {[...configuredCloudProviders, ...availableCloudProviders].map(
                                   renderProviderRow,
                                 )}
@@ -1050,7 +1171,7 @@ export function SettingsModal({
                           )}
 
                           {customProviders.length > 0 ? (
-                            <div className="settings-list provider-acc-list">
+                            <div className="settings-card provider-acc-list">
                               {customProviders.map(renderProviderRow)}
                             </div>
                           ) : (
@@ -1081,44 +1202,49 @@ export function SettingsModal({
                       </p>
                     </header>
 
-                    <div className="settings-daemon-banner">
-                      <div className="settings-row__info">
-                        <span className="settings-row__label">
-                          <span
-                            className={`settings-status-dot ${daemonOnline ? "settings-status-dot--ok" : "settings-status-dot--muted"}`}
-                            aria-hidden="true"
-                          />
-                          <span>{daemonOnline ? "Running" : "Stopped"}</span>
-                        </span>
-                        <span className="settings-daemon-banner__meta">
-                          {daemonOnline && daemonStatus
-                            ? `127.0.0.1:${daemonStatus.port} · Up ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} ${daemonStatus.active_bots.length === 1 ? "bot" : "bots"} · ${daemonStatus.total_pending_approvals} queued`
-                            : "Start to run routines for bots set to 24/7 Daemon"}
-                        </span>
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">Background worker</h4>
+                      <div className="settings-card">
+                        <div className="settings-row">
+                          <div className="settings-row__info">
+                            <span className="settings-row__label">
+                              <span
+                                className={`settings-status-dot ${daemonOnline ? "settings-status-dot--ok" : "settings-status-dot--muted"}`}
+                                aria-hidden="true"
+                              />
+                              <span>{daemonOnline ? "Running" : "Stopped"}</span>
+                            </span>
+                            <span className="settings-daemon-banner__meta">
+                              {daemonOnline && daemonStatus
+                                ? `127.0.0.1:${daemonStatus.port} · Up ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} ${daemonStatus.active_bots.length === 1 ? "bot" : "bots"} · ${daemonStatus.total_pending_approvals} queued`
+                                : "Start to run routines for bots set to 24/7 Daemon"}
+                            </span>
+                          </div>
+                          <ActionButton
+                            type="button"
+                            variant={daemonOnline ? "destructive" : "primary"}
+                            size="lg"
+                            loading={daemonBusy}
+                            icon={<Power size={16} strokeWidth={1.5} />}
+                            onClick={onToggleDaemon}
+                          >
+                            {daemonBusy
+                              ? daemonOnline
+                                ? "Stopping"
+                                : "Starting"
+                              : daemonOnline
+                                ? "Stop daemon"
+                                : "Start daemon"}
+                          </ActionButton>
+                        </div>
                       </div>
-                      <ActionButton
-                        type="button"
-                        variant={daemonOnline ? "destructive" : "primary"}
-                        size="lg"
-                        loading={daemonBusy}
-                        icon={<Power size={16} strokeWidth={1.5} />}
-                        onClick={onToggleDaemon}
-                      >
-                        {daemonBusy
-                          ? daemonOnline
-                            ? "Stopping"
-                            : "Starting"
-                          : daemonOnline
-                            ? "Stop daemon"
-                            : "Start daemon"}
-                      </ActionButton>
                     </div>
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Active 24/7 bots</h4>
-                      {daemonStatus && daemonStatus.active_bots.length > 0 ? (
-                        <div className="settings-list">
-                          {daemonStatus.active_bots.map((bot) => {
+                      <div className="settings-card">
+                        {daemonStatus && daemonStatus.active_bots.length > 0 ? (
+                          daemonStatus.active_bots.map((bot) => {
                             const activeRoutines = bot.routines.filter((r) => r.enabled).length;
                             return (
                               <div key={bot.id} className="settings-row">
@@ -1145,42 +1271,48 @@ export function SettingsModal({
                                 </ActionButton>
                               </div>
                             );
-                          })}
-                        </div>
-                      ) : (
-                        <p className="settings-empty-note">
-                          No bots use the daemon yet. Switch a bot in its Routines tab to 24/7
-                          Daemon
-                        </p>
-                      )}
+                          })
+                        ) : (
+                          <div className="settings-row">
+                            <span className="settings-row__hint">
+                              No bots use the daemon yet. Switch a bot in its Routines tab to
+                              24/7 Daemon.
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Run on another machine</h4>
-                      <div className="settings-copy-box">
-                        <code className="settings-copy-box__code" title={daemonCliCommand}>
-                          {daemonCliCommand}
-                        </code>
-                        <ActionButton
-                          type="button"
-                          variant="secondary"
-                          size="lg"
-                          icon={
-                            copiedKey === "daemon-cmd" ? (
-                              <Check size={16} strokeWidth={1.5} />
-                            ) : (
-                              <Copy size={16} strokeWidth={1.5} />
-                            )
-                          }
-                          onClick={() => void copyText("daemon-cmd", daemonCliCommand)}
-                        >
-                          {copiedKey === "daemon-cmd" ? "Copied" : "Copy"}
-                        </ActionButton>
+                      <div className="settings-card">
+                        <div className="settings-row settings-row--stack">
+                          <div className="settings-copy-box">
+                            <code className="settings-copy-box__code" title={daemonCliCommand}>
+                              {daemonCliCommand}
+                            </code>
+                            <ActionButton
+                              type="button"
+                              variant="secondary"
+                              size="lg"
+                              icon={
+                                copiedKey === "daemon-cmd" ? (
+                                  <Check size={16} strokeWidth={1.5} />
+                                ) : (
+                                  <Copy size={16} strokeWidth={1.5} />
+                                )
+                              }
+                              onClick={() => void copyText("daemon-cmd", daemonCliCommand)}
+                            >
+                              {copiedKey === "daemon-cmd" ? "Copied" : "Copy"}
+                            </ActionButton>
+                          </div>
+                          <p className="field__hint">
+                            Write and shell actions pause in pending_approvals.json until you
+                            review them here
+                          </p>
+                        </div>
                       </div>
-                      <p className="field__hint">
-                        Write and shell actions pause in pending_approvals.json until you review
-                        them here
-                      </p>
                     </div>
                   </section>
                 )}
@@ -1201,48 +1333,60 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Protection</h4>
-                      <div className="settings-list">
+                      <div className="settings-card">
                         <div className="settings-row">
-                          <div className="settings-row__info">
-                            <span className="settings-row__label">Credentials</span>
-                            <span className="settings-row__hint">
-                              API keys stay in Windows Credential Manager, never in JSON
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <KeyRound size={16} strokeWidth={1.5} />
                             </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label">Credentials</span>
+                              <span className="settings-row__hint">
+                                API keys stay in Windows Credential Manager, never in JSON
+                              </span>
+                            </div>
                           </div>
                           <span className="provider-state provider-state--ok">
-                            <Check size={16} strokeWidth={1.5} aria-hidden="true" />
+                            <Check size={15} strokeWidth={1.5} aria-hidden="true" />
                             <span>Active</span>
                           </span>
                         </div>
 
                         <div className="settings-row">
-                          <div className="settings-row__info">
-                            <span className="settings-row__label">Action approvals</span>
-                            <span className="settings-row__hint">
-                              File edits and shell commands always ask first
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <ShieldCheck size={16} strokeWidth={1.5} />
                             </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label">Action approvals</span>
+                              <span className="settings-row__hint">
+                                File edits and shell commands always ask first
+                              </span>
+                            </div>
                           </div>
                           <span className="provider-state provider-state--ok">
-                            <Check size={16} strokeWidth={1.5} aria-hidden="true" />
+                            <Check size={15} strokeWidth={1.5} aria-hidden="true" />
                             <span>Enforced</span>
                           </span>
                         </div>
 
                         <div className="settings-row">
-                          <div className="settings-row__info">
-                            <span className="settings-row__label">Localhost API</span>
-                            <span className="settings-row__hint">
-                              Bound to 127.0.0.1 with bearer token auth
+                          <div className="settings-row__main">
+                            <span className="settings-row__leading" aria-hidden="true">
+                              <Server size={16} strokeWidth={1.5} />
                             </span>
+                            <div className="settings-row__info">
+                              <span className="settings-row__label">Localhost API</span>
+                              <span className="settings-row__hint">
+                                Bound to 127.0.0.1 with bearer token auth
+                              </span>
+                            </div>
                           </div>
                           <span
                             className={`provider-state ${daemonOnline ? "provider-state--ok" : "provider-state--muted"}`}
                           >
                             {daemonOnline && (
-                              <span
-                                className="settings-status-dot settings-status-dot--ok"
-                                aria-hidden="true"
-                              />
+                              <Check size={15} strokeWidth={1.5} aria-hidden="true" />
                             )}
                             <span>{daemonOnline ? "Online" : "Offline"}</span>
                           </span>
@@ -1251,8 +1395,8 @@ export function SettingsModal({
                     </div>
 
                     <div className="settings-group">
-                      <h4 className="settings-group__heading">Folders</h4>
-                      <div className="settings-list">
+                      <h4 className="settings-group__heading">Storage</h4>
+                      <div className="settings-card">
                         <div className="settings-row settings-row--stack">
                           <div className="settings-row__info">
                             <span className="settings-row__label">Bots folder</span>
@@ -1376,7 +1520,7 @@ export function SettingsModal({
                     {SHORTCUT_GROUPS.map((group) => (
                       <div key={group.heading} className="settings-group">
                         <h4 className="settings-group__heading">{group.heading}</h4>
-                        <div className="settings-list">
+                        <div className="settings-card">
                           {group.items.map((item) => (
                             <div key={item.action} className="shortcut-row">
                               <span className="shortcut-row__label">{item.action}</span>
@@ -1391,6 +1535,44 @@ export function SettingsModal({
                         </div>
                       </div>
                     ))}
+                  </section>
+                )}
+
+                {section === "about" && (
+                  <section
+                    id="settings-panel-about"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-about"
+                    className="settings-pane"
+                  >
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">About</h3>
+                      <p className="settings-pane__desc">
+                        Open, local-first multi-agent workspace
+                      </p>
+                    </header>
+
+                    <div className="settings-group">
+                      <h4 className="settings-group__heading">WiskBot</h4>
+                      <div className="settings-card">
+                        <div className="settings-row">
+                          <span className="settings-row__label">Version</span>
+                          <span className="settings-row__value">v0.1.0</span>
+                        </div>
+                        <div className="settings-row">
+                          <span className="settings-row__label">Architecture</span>
+                          <span className="settings-row__value">Local-first · Folder-as-a-Bot</span>
+                        </div>
+                        <div className="settings-row">
+                          <span className="settings-row__label">Data ownership</span>
+                          <span className="settings-row__value">Plain Markdown &amp; JSON on disk</span>
+                        </div>
+                        <div className="settings-row">
+                          <span className="settings-row__label">Platform</span>
+                          <span className="settings-row__value">Windows · Rust + Tauri v2</span>
+                        </div>
+                      </div>
+                    </div>
                   </section>
                 )}
               </div>
