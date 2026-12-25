@@ -796,95 +796,121 @@ function TableBlock({
   );
 }
 
-function renderBlocks(text: string, segIdx: number, showInlineCaret: boolean) {
-  const blocks = parseTextBlocks(text);
+const MemoBlock = memo(function MemoBlock({
+  block,
+  keyPrefix,
+  showCaret,
+}: {
+  block: TextBlock;
+  keyPrefix: string;
+  showCaret: boolean;
+}) {
+  const caret = showCaret ? <StreamingCaret status="streaming" /> : null;
 
-  return blocks.map((block, bIdx) => {
-    const key = `s${segIdx}-b${bIdx}`;
-    const isLastBlock = showInlineCaret && bIdx === blocks.length - 1;
-    const caret = isLastBlock ? <StreamingCaret status="streaming" /> : null;
-
-    switch (block.type) {
-      case "hr":
-        return <hr key={key} className="md-hr" />;
-      case "heading": {
-        const cls =
-          block.level === 1
-            ? "md-heading md-heading--lg"
-            : block.level >= 3
-              ? "md-heading md-heading--sm"
-              : "md-heading";
-        return (
-          <h4 key={key} className={cls}>
-            {renderInline(block.text, key)}
-            {caret}
-          </h4>
-        );
-      }
-      case "ul":
-        return (
-          <ul key={key} className="md-list">
-            {block.items.map((item, idx) => (
-              <li key={`${key}-li-${idx}`}>
-                {renderInline(item, `${key}-li-${idx}`)}
-                {isLastBlock && idx === block.items.length - 1 ? caret : null}
-              </li>
-            ))}
-          </ul>
-        );
-      case "ol":
-        return (
-          <ol key={key} className="md-list">
-            {block.items.map((item, idx) => (
-              <li key={`${key}-ol-${idx}`}>
-                {renderInline(item, `${key}-ol-${idx}`)}
-                {isLastBlock && idx === block.items.length - 1 ? caret : null}
-              </li>
-            ))}
-          </ol>
-        );
-      case "quote":
-        return (
-          <blockquote key={key} className="md-quote">
-            {block.lines.map((line, idx) => (
-              <Fragment key={`${key}-q-${idx}`}>
-                {idx > 0 && <br />}
-                {renderInline(line, `${key}-q-${idx}`)}
-                {isLastBlock && idx === block.lines.length - 1 ? caret : null}
-              </Fragment>
-            ))}
-          </blockquote>
-        );
-      case "table":
-        return (
-          <TableBlock
-            key={key}
-            headers={block.headers}
-            rows={block.rows}
-            keyPrefix={key}
-          />
-        );
-      case "paragraph":
-        return (
-          <p key={key} className="md-paragraph">
-            {block.lines.map((line, lIdx) => (
-              <Fragment key={`${key}-l-${lIdx}`}>
-                {lIdx > 0 && <br />}
-                {renderInline(line, `${key}-l-${lIdx}`)}
-                {isLastBlock && lIdx === block.lines.length - 1 ? caret : null}
-              </Fragment>
-            ))}
-          </p>
-        );
+  switch (block.type) {
+    case "hr":
+      return <hr className="md-hr" />;
+    case "heading": {
+      const cls =
+        block.level === 1
+          ? "md-heading md-heading--lg"
+          : block.level >= 3
+            ? "md-heading md-heading--sm"
+            : "md-heading";
+      return (
+        <h4 className={cls}>
+          {renderInline(block.text, keyPrefix)}
+          {caret}
+        </h4>
+      );
     }
-  });
-}
+    case "ul":
+      return (
+        <ul className="md-list">
+          {block.items.map((item, idx) => (
+            <li key={`${keyPrefix}-li-${idx}`}>
+              {renderInline(item, `${keyPrefix}-li-${idx}`)}
+              {showCaret && idx === block.items.length - 1 ? caret : null}
+            </li>
+          ))}
+        </ul>
+      );
+    case "ol":
+      return (
+        <ol className="md-list">
+          {block.items.map((item, idx) => (
+            <li key={`${keyPrefix}-ol-${idx}`}>
+              {renderInline(item, `${keyPrefix}-ol-${idx}`)}
+              {showCaret && idx === block.items.length - 1 ? caret : null}
+            </li>
+          ))}
+        </ol>
+      );
+    case "quote":
+      return (
+        <blockquote className="md-quote">
+          {block.lines.map((line, idx) => (
+            <Fragment key={`${keyPrefix}-q-${idx}`}>
+              {idx > 0 && <br />}
+              {renderInline(line, `${keyPrefix}-q-${idx}`)}
+              {showCaret && idx === block.lines.length - 1 ? caret : null}
+            </Fragment>
+          ))}
+        </blockquote>
+      );
+    case "table":
+      return (
+        <TableBlock
+          headers={block.headers}
+          rows={block.rows}
+          keyPrefix={keyPrefix}
+        />
+      );
+    case "paragraph":
+      return (
+        <p className="md-paragraph">
+          {block.lines.map((line, lIdx) => (
+            <Fragment key={`${keyPrefix}-l-${lIdx}`}>
+              {lIdx > 0 && <br />}
+              {renderInline(line, `${keyPrefix}-l-${lIdx}`)}
+              {showCaret && lIdx === block.lines.length - 1 ? caret : null}
+            </Fragment>
+          ))}
+        </p>
+      );
+  }
+});
+
+const MemoTextSegment = memo(function MemoTextSegment({
+  text,
+  segIdx,
+  showInlineCaret,
+}: {
+  text: string;
+  segIdx: number;
+  showInlineCaret: boolean;
+}) {
+  const blocks = useMemo(() => parseTextBlocks(text), [text]);
+
+  return (
+    <>
+      {blocks.map((block, bIdx) => (
+        <MemoBlock
+          key={`s${segIdx}-b${bIdx}`}
+          block={block}
+          keyPrefix={`s${segIdx}-b${bIdx}`}
+          showCaret={showInlineCaret && bIdx === blocks.length - 1}
+        />
+      ))}
+    </>
+  );
+});
 
 export const MarkdownMessage = memo(function MarkdownMessage({
   content,
   streaming = false,
 }: MarkdownMessageProps) {
-  const segments = splitCodeBlocks(content);
+  const segments = useMemo(() => splitCodeBlocks(content), [content]);
   const lastSeg = segments[segments.length - 1];
   const trailingCaretOutside =
     streaming && (!lastSeg || lastSeg.type === "code" || !lastSeg.text.trim());
@@ -900,9 +926,12 @@ export const MarkdownMessage = memo(function MarkdownMessage({
             closed={seg.closed}
           />
         ) : (
-          <Fragment key={`text-${idx}`}>
-            {renderBlocks(seg.text, idx, streaming && idx === segments.length - 1)}
-          </Fragment>
+          <MemoTextSegment
+            key={`text-${idx}`}
+            text={seg.text}
+            segIdx={idx}
+            showInlineCaret={streaming && idx === segments.length - 1}
+          />
         ),
       )}
       {trailingCaretOutside && (

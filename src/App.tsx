@@ -362,24 +362,50 @@ export function App() {
     if (!isTauriRuntime()) return;
     let active = true;
     const unlisteners: Array<() => void> = [];
+    const pendingDeltas: Record<string, { streamId: string; delta: string }> = {};
+    let deltaRafId: number | null = null;
+
+    const flushPendingDeltas = () => {
+      if (deltaRafId !== null) {
+        window.cancelAnimationFrame(deltaRafId);
+        deltaRafId = null;
+      }
+      const entries = Object.entries(pendingDeltas);
+      if (entries.length === 0) return;
+      for (const key of Object.keys(pendingDeltas)) {
+        delete pendingDeltas[key];
+      }
+      setStreamingByBot((prev) => {
+        let next: typeof prev | null = null;
+        for (const [botId, { streamId, delta }] of entries) {
+          const base = next ?? prev;
+          const current = base[botId];
+          if (current && current.streamId !== streamId) continue;
+          if (!next) next = { ...prev };
+          next[botId] = {
+            streamId,
+            text: (current?.text ?? "") + delta,
+            tools: current?.tools ?? [],
+          };
+        }
+        return next ?? prev;
+      });
+    };
 
     async function subscribe() {
       const u1 = await listen<ChatStreamChunkEvent>("chat-stream-chunk", (event) => {
         if (!active) return;
         const { bot_id, stream_id, delta } = event.payload;
         if (finishedStreamsRef.current.has(stream_id)) return;
-        setStreamingByBot((prev) => {
-          const current = prev[bot_id];
-          if (current && current.streamId !== stream_id) return prev;
-          return {
-            ...prev,
-            [bot_id]: {
-              streamId: stream_id,
-              text: (current?.text ?? "") + delta,
-              tools: current?.tools ?? [],
-            },
-          };
-        });
+        const queued = pendingDeltas[bot_id];
+        if (queued && queued.streamId !== stream_id) return;
+        pendingDeltas[bot_id] = {
+          streamId: stream_id,
+          delta: (queued?.delta ?? "") + delta,
+        };
+        if (deltaRafId === null) {
+          deltaRafId = window.requestAnimationFrame(flushPendingDeltas);
+        }
       });
       if (!active) {
         u1();
@@ -389,7 +415,9 @@ export function App() {
 
       const uReset = await listen<ChatStreamResetEvent>("chat-stream-reset", (event) => {
         if (!active) return;
+        flushPendingDeltas();
         const { bot_id, stream_id } = event.payload;
+        delete pendingDeltas[bot_id];
         setStreamingByBot((prev) => {
           const current = prev[bot_id];
           if (!current || current.streamId !== stream_id) return prev;
@@ -407,6 +435,7 @@ export function App() {
 
       const uTool = await listen<ChatToolEvent>("chat-tool-event", (event) => {
         if (!active) return;
+        flushPendingDeltas();
         const { bot_id, stream_id, record } = event.payload;
         if (finishedStreamsRef.current.has(stream_id)) return;
         setStreamingByBot((prev) => {
@@ -476,7 +505,9 @@ export function App() {
 
       const u2 = await listen<ChatStreamDoneEvent>("chat-stream-done", (event) => {
         if (!active) return;
+        flushPendingDeltas();
         const { bot_id, stream_id, message, cancelled, context_budget } = event.payload;
+        delete pendingDeltas[bot_id];
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
           if (prev[bot_id] && prev[bot_id].streamId !== stream_id) return prev;
@@ -512,7 +543,9 @@ export function App() {
 
       const u3 = await listen<ChatStreamErrorEvent>("chat-stream-error", (event) => {
         if (!active) return;
+        flushPendingDeltas();
         const { bot_id, stream_id, error, partial_message, context_budget } = event.payload;
+        delete pendingDeltas[bot_id];
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
           if (prev[bot_id] && prev[bot_id].streamId !== stream_id) return prev;
@@ -557,6 +590,10 @@ export function App() {
     void subscribe();
     return () => {
       active = false;
+      if (deltaRafId !== null) {
+        window.cancelAnimationFrame(deltaRafId);
+        deltaRafId = null;
+      }
       for (const unlisten of unlisteners) {
         unlisten();
       }

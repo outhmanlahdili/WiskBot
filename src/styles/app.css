@@ -2034,7 +2034,7 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  padding: 3px 0;
+  padding: 10px 0 0 16px;
 }
 
 .thinking-status__row,
@@ -2144,8 +2144,18 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   }
 }
 
+@keyframes streamBubbleIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .streaming-body {
   position: relative;
+  animation: streamBubbleIn 140ms var(--ease-out);
 }
 
 .stream-cursor {
@@ -5824,7 +5834,7 @@ button.creator-btn--primary:disabled {
 }
 
 .chat-msg__avatar {
-  padding-top: 5px;
+  padding-top: 8px;
   flex-shrink: 0;
 }
 
@@ -6066,6 +6076,14 @@ button.creator-btn--primary:disabled {
   font-size: 13.5px;
 }
 
+.workspace-shell[data-density="compact"] .chat-msg__avatar {
+  padding-top: 5px;
+}
+
+.workspace-shell[data-density="compact"] .thinking-status {
+  padding: 7px 0 0 13px;
+}
+
 .workspace-shell[data-density="compact"] .md-content {
   font-size: 13.5px;
   line-height: 1.58;
@@ -6074,7 +6092,8 @@ button.creator-btn--primary:disabled {
 @media (prefers-reduced-motion: reduce) {
   .chat-turn,
   .chat-msg--streaming,
-  .chat-msg-menu {
+  .chat-msg-menu,
+  .streaming-body {
     animation: none;
     transition: none;
   }

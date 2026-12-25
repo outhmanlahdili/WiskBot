@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type WheelEvent,
+} from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -62,6 +71,7 @@ import { MessageActionMenu } from "./MessageActionMenu";
 import { ProviderLogo } from "./ProviderLogo";
 import { deriveWorkingPhase, extractReasoning, ThinkingStatus } from "./ThinkingStatus";
 import { ToolCallBlock } from "./ToolCallBlock";
+import { useSmoothedStreamText } from "../hooks/useSmoothedStreamText";
 
 const COMPOSER_GLASS_OPTICS: GlassOptics = {
   rim: 1.05,
@@ -167,6 +177,120 @@ function cleanStreamingPreview(text: string, hideToolBlock: boolean): string {
   return text.slice(0, idx).trim();
 }
 
+interface ChatMessageItemProps {
+  msg: ChatMessage;
+  showDivider: boolean;
+  avatarId: string;
+  displayName: string;
+  isLast: boolean;
+  hasStreamError: boolean;
+  justFinished: boolean;
+  retryPrompt: string | null;
+  retryDisabled: boolean;
+  onRetry: (prompt: string) => void;
+  onOpenMemory: () => void;
+}
+
+const ChatMessageItem = memo(function ChatMessageItem({
+  msg,
+  showDivider,
+  avatarId,
+  displayName,
+  isLast,
+  hasStreamError,
+  justFinished,
+  retryPrompt,
+  retryDisabled,
+  onRetry,
+  onOpenMemory,
+}: ChatMessageItemProps) {
+  const parsed = useMemo(
+    () => (msg.role === "assistant" && msg.content ? extractReasoning(msg.content) : null),
+    [msg.role, msg.content],
+  );
+
+  return (
+    <div className="chat-turn">
+      {showDivider && (
+        <div className="chat-divider">
+          <span>{formatThreadDivider(msg.created_at)}</span>
+        </div>
+      )}
+
+      <article
+        className={`chat-msg ${msg.role === "user" ? "chat-msg--user" : "chat-msg--assistant"}`}
+      >
+        {msg.role === "assistant" && (
+          <div className="chat-msg__avatar">
+            <BotAvatar
+              avatarId={avatarId}
+              name={displayName}
+              size="sm"
+              mood={
+                isLast
+                  ? hasStreamError
+                    ? "error"
+                    : justFinished
+                      ? "done"
+                      : "idle"
+                  : "idle"
+              }
+              animated={isLast}
+              decorative
+            />
+          </div>
+        )}
+
+        <div className="chat-msg__stack">
+          {msg.role === "user" ? (
+            <div className="chat-bubble-row chat-bubble-row--user">
+              <MessageActionMenu content={msg.content} placement="left" />
+              <div className="chat-bubble chat-bubble--user">
+                <p className="chat-msg__plain">{msg.content}</p>
+              </div>
+            </div>
+          ) : (
+            <div className="chat-msg__assistant-content" data-ui-message>
+              {msg.tool_calls && msg.tool_calls.length > 0 && (
+                <div className="tool-block-list">
+                  {msg.tool_calls.map((tc) => (
+                    <ToolCallBlock
+                      key={tc.id}
+                      record={tc}
+                      onOpenMemory={onOpenMemory}
+                    />
+                  ))}
+                </div>
+              )}
+              {parsed && (
+                <>
+                  {parsed.reasoning.length > 0 && (
+                    <ThinkingStatus active={false} reasoning={parsed.reasoning} />
+                  )}
+                  {parsed.answer.length > 0 && (
+                    <div className="chat-bubble-row chat-bubble-row--assistant">
+                      <div className="chat-bubble chat-bubble--assistant">
+                        <MarkdownMessage content={parsed.answer} />
+                      </div>
+                      <MessageActionMenu
+                        content={parsed.answer}
+                        placement="right"
+                        canRetry={Boolean(retryPrompt)}
+                        retryDisabled={retryDisabled}
+                        onRetry={retryPrompt ? () => onRetry(retryPrompt) : undefined}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </article>
+    </div>
+  );
+});
+
 interface CenterWorkspaceProps {
   bot: BotDetails | null;
   openTabs: BotSummary[];
@@ -264,6 +388,11 @@ export function CenterWorkspace({
   const composerHostRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const stickToBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const scrollRafRef = useRef<number | null>(null);
+  const submitMessageRef = useRef<(text: string, fromDraft: boolean) => Promise<void>>(
+    async () => {},
+  );
   const cancelCustomModelRef = useRef(false);
   const doneTimerRef = useRef<number | null>(null);
   const prevStreamingRef = useRef(false);
@@ -272,6 +401,23 @@ export function CenterWorkspace({
   const currentBotId = bot?.id ?? "";
   const draft = currentBotId ? draftByBot[currentBotId] ?? "" : "";
 
+  const visibleStreamTextRaw =
+    streamingText !== null
+      ? cleanStreamingPreview(streamingText, Boolean(pendingApproval))
+      : "";
+  const rawStreamParsed = useMemo(
+    () => extractReasoning(visibleStreamTextRaw),
+    [visibleStreamTextRaw],
+  );
+  const smoothedStreamAnswer = useSmoothedStreamText(
+    rawStreamParsed.answer,
+    isStreaming && !pendingApproval,
+  );
+  const smoothedStreamReasoning = useSmoothedStreamText(
+    rawStreamParsed.reasoning,
+    isStreaming && rawStreamParsed.reasoningActive && !pendingApproval,
+  );
+
   const setCurrentDraft = (value: string) => {
     if (!currentBotId) return;
     setDraftByBot((prev) => ({ ...prev, [currentBotId]: value }));
@@ -279,7 +425,14 @@ export function CenterWorkspace({
 
   useEffect(() => {
     return () => {
-      if (doneTimerRef.current !== null) window.clearTimeout(doneTimerRef.current);
+      if (doneTimerRef.current !== null) {
+        window.clearTimeout(doneTimerRef.current);
+        doneTimerRef.current = null;
+      }
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
     };
   }, []);
 
@@ -289,17 +442,25 @@ export function CenterWorkspace({
     setModelPopoverOpen(false);
     setJustFinished(false);
     stickToBottomRef.current = true;
+    lastScrollTopRef.current = 0;
     setShowScrollBottom(false);
   }, [bot?.id]);
 
   useEffect(() => {
-    const el = threadRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    if (!stickToBottomRef.current) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = threadRef.current;
+      if (!el || !stickToBottomRef.current) return;
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    });
   }, [
     bot?.id,
     messages.length,
-    streamingText,
+    smoothedStreamAnswer,
+    smoothedStreamReasoning,
     streamingTools.length,
     pendingApproval?.request_id,
     queuedApprovals.length,
@@ -326,11 +487,32 @@ export function CenterWorkspace({
     prevStreamingRef.current = isStreaming;
   }, [isStreaming, streamError]);
 
-  function handleThreadScroll() {
+  function handleThreadWheel(e: WheelEvent<HTMLDivElement>) {
+    if (e.deltaY < 0) {
+      stickToBottomRef.current = false;
+    }
+  }
+
+  function handleThreadTouchMove() {
     const el = threadRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distanceFromBottom < 48;
+    if (distanceFromBottom > 12) {
+      stickToBottomRef.current = false;
+    }
+  }
+
+  function handleThreadScroll() {
+    const el = threadRef.current;
+    if (!el) return;
+    const currentTop = el.scrollTop;
+    const distanceFromBottom = el.scrollHeight - currentTop - el.clientHeight;
+    if (currentTop < lastScrollTopRef.current - 1) {
+      stickToBottomRef.current = false;
+    } else if (distanceFromBottom < 36) {
+      stickToBottomRef.current = true;
+    }
+    lastScrollTopRef.current = currentTop;
     setShowScrollBottom(distanceFromBottom > 180);
   }
 
@@ -340,7 +522,16 @@ export function CenterWorkspace({
     stickToBottomRef.current = true;
     setShowScrollBottom(false);
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    lastScrollTopRef.current = Math.max(0, el.scrollHeight - el.clientHeight);
   }
+
+  const handleOpenMemory = useCallback(() => {
+    onOpenInspectorTab("memory");
+  }, [onOpenInspectorTab]);
+
+  const handleRetryPrompt = useCallback((prompt: string) => {
+    void submitMessageRef.current(prompt, false);
+  }, []);
 
   async function submitMessage(text: string, fromDraft: boolean) {
     const trimmed = text.trim();
@@ -358,6 +549,7 @@ export function CenterWorkspace({
       setSending(false);
     }
   }
+  submitMessageRef.current = submitMessage;
 
   function handleComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -499,10 +691,6 @@ export function CenterWorkspace({
   const budgetHigh = budgetRatio > 0.8 || (contextBudget?.compacted_count ?? 0) > 0;
 
   const isEmptyThread = messages.length === 0 && !isStreaming && !streamError;
-  const visibleStreamText =
-    streamingText !== null
-      ? cleanStreamingPreview(streamingText, Boolean(pendingApproval))
-      : "";
 
   const healthDotClass = checkingHealth
     ? "status-dot--warn"
@@ -870,6 +1058,8 @@ export function CenterWorkspace({
           ref={threadRef}
           className="center-pane__body"
           onScroll={handleThreadScroll}
+          onWheel={handleThreadWheel}
+          onTouchMove={handleThreadTouchMove}
         >
           {runtimeWarning && (
             <div className="banner banner--warning" role="status">
@@ -995,118 +1185,38 @@ export function CenterWorkspace({
             </section>
           ) : (
             <div className="chat-thread" role="log" aria-label="Conversation">
-              {messages.map((msg, idx) => {
-                const showDivider = shouldShowTimeDivider(messages, idx);
-                const retryPrompt =
-                  msg.role === "assistant"
-                    ? findPrecedingUserPrompt(messages, idx)
-                    : null;
-                return (
-                  <div key={msg.id} className="chat-turn">
-                    {showDivider && (
-                      <div className="chat-divider">
-                        <span>{formatThreadDivider(msg.created_at)}</span>
-                      </div>
-                    )}
-
-                    <article
-                      className={`chat-msg ${
-                        msg.role === "user" ? "chat-msg--user" : "chat-msg--assistant"
-                      }`}
-                    >
-                      {msg.role === "assistant" && (
-                        <div className="chat-msg__avatar">
-                          <BotAvatar
-                            avatarId={avatarId}
-                            name={displayName}
-                            size="sm"
-                            mood={
-                              idx === messages.length - 1
-                                ? streamError
-                                  ? "error"
-                                  : justFinished
-                                    ? "done"
-                                    : "idle"
-                                : "idle"
-                            }
-                            animated={idx === messages.length - 1}
-                            decorative
-                          />
-                        </div>
-                      )}
-
-                      <div className="chat-msg__stack">
-                        {msg.role === "user" ? (
-                          <div className="chat-bubble-row chat-bubble-row--user">
-                            <MessageActionMenu content={msg.content} placement="left" />
-                            <div className="chat-bubble chat-bubble--user">
-                              <p className="chat-msg__plain">{msg.content}</p>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="chat-msg__assistant-content" data-ui-message>
-                            {msg.tool_calls && msg.tool_calls.length > 0 && (
-                              <div className="tool-block-list">
-                                {msg.tool_calls.map((tc) => (
-                                  <ToolCallBlock
-                                    key={tc.id}
-                                    record={tc}
-                                    onOpenMemory={() => onOpenInspectorTab("memory")}
-                                  />
-                                ))}
-                              </div>
-                            )}
-                            {msg.content && (() => {
-                              const parsed = extractReasoning(msg.content);
-                              return (
-                                <>
-                                  {parsed.reasoning.length > 0 && (
-                                    <ThinkingStatus
-                                      active={false}
-                                      reasoning={parsed.reasoning}
-                                    />
-                                  )}
-                                  {parsed.answer.length > 0 && (
-                                    <div className="chat-bubble-row chat-bubble-row--assistant">
-                                      <div className="chat-bubble chat-bubble--assistant">
-                                        <MarkdownMessage content={parsed.answer} />
-                                      </div>
-                                      <MessageActionMenu
-                                        content={parsed.answer}
-                                        placement="right"
-                                        canRetry={Boolean(retryPrompt)}
-                                        retryDisabled={isStreaming || sending || hasConfigError}
-                                        onRetry={
-                                          retryPrompt
-                                            ? () => void submitMessage(retryPrompt, false)
-                                            : undefined
-                                        }
-                                      />
-                                    </div>
-                                  )}
-                                </>
-                              );
-                            })()}
-                          </div>
-                        )}
-                      </div>
-                    </article>
-                  </div>
-                );
-              })}
+              {messages.map((msg, idx) => (
+                <ChatMessageItem
+                  key={msg.id}
+                  msg={msg}
+                  showDivider={shouldShowTimeDivider(messages, idx)}
+                  avatarId={avatarId}
+                  displayName={displayName}
+                  isLast={idx === messages.length - 1}
+                  hasStreamError={Boolean(streamError)}
+                  justFinished={justFinished}
+                  retryPrompt={
+                    msg.role === "assistant"
+                      ? findPrecedingUserPrompt(messages, idx)
+                      : null
+                  }
+                  retryDisabled={isStreaming || sending || hasConfigError}
+                  onRetry={handleRetryPrompt}
+                  onOpenMemory={handleOpenMemory}
+                />
+              ))}
 
               {isStreaming && (() => {
-                const streamParsed = extractReasoning(visibleStreamText);
                 const workingPhase = deriveWorkingPhase({
                   streamingText,
                   streamingTools,
-                  reasoningActive: streamParsed.reasoningActive,
+                  reasoningActive: rawStreamParsed.reasoningActive,
                 });
                 const showThinking =
                   !pendingApproval &&
-                  (streamParsed.answer.length === 0 || streamParsed.reasoning.length > 0);
+                  (smoothedStreamAnswer.length === 0 || smoothedStreamReasoning.length > 0);
                 const thinkingActive =
-                  streamParsed.answer.length === 0 || streamParsed.reasoningActive;
+                  smoothedStreamAnswer.length === 0 || rawStreamParsed.reasoningActive;
 
                 return (
                   <article className="chat-msg chat-msg--assistant chat-msg--streaming">
@@ -1127,7 +1237,7 @@ export function CenterWorkspace({
                               <ToolCallBlock
                                 key={tc.id}
                                 record={tc}
-                                onOpenMemory={() => onOpenInspectorTab("memory")}
+                                onOpenMemory={handleOpenMemory}
                               />
                             ))}
                           </div>
@@ -1143,15 +1253,15 @@ export function CenterWorkspace({
                           <ThinkingStatus
                             active={thinkingActive}
                             phase={workingPhase}
-                            reasoning={streamParsed.reasoning}
-                            reasoningActive={streamParsed.reasoningActive}
+                            reasoning={smoothedStreamReasoning}
+                            reasoningActive={rawStreamParsed.reasoningActive}
                           />
                         )}
-                        {streamParsed.answer.length > 0 && (
+                        {smoothedStreamAnswer.length > 0 && (
                           <div className="chat-bubble-row chat-bubble-row--assistant">
                             <div className="chat-bubble chat-bubble--assistant streaming-body">
                               <MarkdownMessage
-                                content={streamParsed.answer}
+                                content={smoothedStreamAnswer}
                                 streaming={!pendingApproval}
                               />
                             </div>
