@@ -283,6 +283,25 @@ pub async fn resolve_daemon_approval(
     decode_response(resp).await
 }
 
+pub async fn cancel_daemon_run(
+    data_dir: &Path,
+    bot_id: &str,
+    routine_id: &str,
+) -> Result<(), CoreError> {
+    validate_bot_id(bot_id)?;
+    let (port, token) = resolve_endpoint_and_token(data_dir).await?;
+    let url = build_daemon_url(port, &["bots", bot_id, "cancel", routine_id], &[])?;
+    let resp = http_client()?
+        .post(url)
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(classify_send_error)?;
+    decode_response::<bool>(resp).await?;
+    Ok(())
+}
+
 pub async fn request_daemon_shutdown(data_dir: &Path) -> Result<(), CoreError> {
     let Ok((port, token)) = resolve_endpoint_and_token(data_dir).await else {
         return Ok(());

@@ -1,60 +1,14 @@
 pub mod api;
 pub mod auth;
-pub mod runner;
 pub mod scheduler;
-
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-use tokio::task::JoinHandle;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tokio_util::sync::CancellationToken;
-use wiskbot_core::{BotStore, CoreError};
-
-/// Offloads blocking `BotStore` disk/lock operations onto Tokio's blocking thread pool.
-pub async fn with_store<T, F>(store: Arc<Mutex<BotStore>>, op: F) -> Result<T, CoreError>
-where
-    T: Send + 'static,
-    F: FnOnce(&BotStore) -> Result<T, CoreError> + Send + 'static,
-{
-    tokio::task::spawn_blocking(move || {
-        let guard = store
-            .lock()
-            .map_err(|_| CoreError::Validation("Internal BotStore lock poisoned".to_string()))?;
-        op(&guard)
-    })
-    .await
-    .map_err(|e| CoreError::Validation(format!("Background workspace task failed: {e}")))?
-}
-
-/// RAII drop guard ensuring `running_bots` entries are always released on return, panic, or future drop.
-pub struct RunningBotGuard {
-    set: Arc<Mutex<HashSet<String>>>,
-    bot_id: String,
-}
-
-impl RunningBotGuard {
-    pub fn try_acquire(set: Arc<Mutex<HashSet<String>>>, bot_id: &str) -> Option<Self> {
-        let mut guard = set.lock().ok()?;
-        if guard.insert(bot_id.to_string()) {
-            Some(Self {
-                set: Arc::clone(&set),
-                bot_id: bot_id.to_string(),
-            })
-        } else {
-            None
-        }
-    }
-}
-
-impl Drop for RunningBotGuard {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.set.lock() {
-            guard.remove(&self.bot_id);
-        }
-    }
-}
+pub use wiskbot_core::scheduler::with_store;
+use wiskbot_core::{scheduler::Scheduler, BotStore, ExecutionTarget};
 
 pub struct DaemonState {
     pub data_dir: PathBuf,
@@ -63,54 +17,34 @@ pub struct DaemonState {
     pub port: u16,
     pub started_at: Instant,
     pub last_tick_at: Arc<Mutex<Option<String>>>,
-    pub running_bots: Arc<Mutex<HashSet<String>>>,
-    pub routine_backoff: Arc<Mutex<HashMap<(String, String), Instant>>>,
-    in_flight_tasks: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
+    pub scheduler: Arc<Scheduler>,
     pub shutdown: CancellationToken,
 }
 
 impl DaemonState {
     pub fn new(data_dir: PathBuf, store: BotStore, auth_token: String, port: u16) -> Self {
+        let store = Arc::new(Mutex::new(store));
+        let scheduler = Scheduler::new(
+            store.clone(),
+            data_dir.clone(),
+            ExecutionTarget::Remote,
+            |provider| Ok(auth::resolve_provider_secret_headless(provider).0),
+            |_| {},
+        );
         Self {
             data_dir,
-            store: Arc::new(Mutex::new(store)),
+            store,
             auth_token,
             port,
             started_at: Instant::now(),
             last_tick_at: Arc::new(Mutex::new(None)),
-            running_bots: Arc::new(Mutex::new(HashSet::new())),
-            routine_backoff: Arc::new(Mutex::new(HashMap::new())),
-            in_flight_tasks: tokio::sync::Mutex::new(Vec::new()),
-            shutdown: CancellationToken::new(),
+            shutdown: scheduler.shutdown.clone(),
+            scheduler,
         }
     }
 
-    pub async fn track_task(&self, handle: JoinHandle<()>) {
-        let mut tasks = self.in_flight_tasks.lock().await;
-        tasks.retain(|h| !h.is_finished());
-        tasks.push(handle);
-    }
-
-    pub async fn prune_finished_tasks(&self) {
-        let mut tasks = self.in_flight_tasks.lock().await;
-        tasks.retain(|h| !h.is_finished());
-    }
-
-    /// Awaits all currently tracked background routine tasks up to `max_wait`.
     pub async fn wait_for_in_flight_tasks(&self, max_wait: Duration) {
-        let handles: Vec<JoinHandle<()>> = {
-            let mut tasks = self.in_flight_tasks.lock().await;
-            std::mem::take(&mut *tasks)
-        };
-        if handles.is_empty() {
-            return;
-        }
-        let join_all = async move {
-            for h in handles {
-                let _ = h.await;
-            }
-        };
-        let _ = tokio::time::timeout(max_wait, join_all).await;
+        self.scheduler.drain(max_wait).await;
     }
 }
 
@@ -467,14 +401,10 @@ mod tests {
         );
         drop(guard);
 
-        // RAII RunningBotGuard releases bot on drop.
-        {
-            let _g1 = RunningBotGuard::try_acquire(Arc::clone(&state.running_bots), "wisk")
-                .expect("acquire");
-            assert!(
-                RunningBotGuard::try_acquire(Arc::clone(&state.running_bots), "wisk").is_none()
-            );
-        }
-        assert!(RunningBotGuard::try_acquire(Arc::clone(&state.running_bots), "wisk").is_some());
+        let store = state.store.lock().unwrap();
+        let guard = store.try_run_lock("wisk").unwrap();
+        assert!(store.try_run_lock("wisk").is_err());
+        drop(guard);
+        assert!(store.try_run_lock("wisk").is_ok());
     }
 }

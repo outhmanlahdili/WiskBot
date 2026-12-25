@@ -11,6 +11,9 @@ import {
   getBot,
   getContextBudget,
   getDaemonStatus,
+  getRoutineStatus,
+  activateLocalSchedules,
+  cancelRoutineRun,
   getProviderSettings,
   getWorkspaceInfo,
   isTauriRuntime,
@@ -74,6 +77,7 @@ import type {
   ContextBudget,
   CreateBotRequest,
   DaemonStatusResponse,
+  BotRoutineStatus,
   InspectorTab,
   ProviderHealth,
   ProviderSettingsSummary,
@@ -143,6 +147,7 @@ export function App() {
   const [submittingApprovalId, setSubmittingApprovalId] = useState<string | null>(null);
   const [queuedApprovals, setQueuedApprovals] = useState<QueuedApproval[]>([]);
   const [resolvingQueuedIds, setResolvingQueuedIds] = useState<Record<string, boolean>>({});
+  const [routineStatus, setRoutineStatus] = useState<Record<string, BotRoutineStatus>>({});
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatusResponse | null>(null);
   const [daemonBusy, setDaemonBusy] = useState(false);
   const [runningRoutines, setRunningRoutines] = useState<Record<string, boolean>>({});
@@ -329,48 +334,60 @@ export function App() {
     [loadBotChatState, refreshProviderHealth, showToast],
   );
 
-  const lastDaemonRunByBotRef = useRef<Record<string, string | null>>({});
+  const lastRunState = useRef<Record<string, string>>({});
+  const dirtyRef = useRef(inspectorDirty);
+  dirtyRef.current = inspectorDirty;
+  const pollError = useRef("");
 
   const refreshDaemonState = useCallback(async () => {
     if (!isTauriRuntime()) return;
     const pollSeq = ++daemonPollSeqRef.current;
     try {
-      const [status, pending] = await Promise.all([
+      const [status, pending, runtime] = await Promise.all([
         getDaemonStatus(),
         listQueuedApprovals(null),
+        getRoutineStatus(),
       ]);
       // Drop stale poll results if a newer poll or start/stop action ran in the meantime.
       if (daemonPollSeqRef.current !== pollSeq) return;
 
+      pollError.current = "";
+      setRoutineStatus(runtime);
       setDaemonStatus(status);
       setQueuedApprovals(pending);
 
       if (pending.length > prevQueuedCountRef.current) {
         setStreamAnnouncement(
-          `${pending.length} queued 24/7 daemon approval${pending.length === 1 ? "" : "s"} awaiting review.`,
+          `${pending.length} queued routine approval${pending.length === 1 ? "" : "s"} awaiting review.`,
         );
       }
       prevQueuedCountRef.current = pending.length;
 
-      // If the active 24/7 bot completed a background routine since last poll, refresh its chat thread
-      // (only when no live desktop stream is active on that bot).
       const currentId = selectedBotIdRef.current;
-      for (const botInfo of status.active_bots) {
-        const prevRun = lastDaemonRunByBotRef.current[botInfo.id];
-        if (
-          botInfo.last_run_at &&
-          botInfo.last_run_at !== prevRun &&
-          botInfo.id === currentId &&
-          !streamingByBotRef.current[botInfo.id]
-        ) {
-          void loadBotChatState(botInfo.id);
+      for (const [id, snapshot] of Object.entries(runtime)) {
+        const signature = JSON.stringify(snapshot.routines);
+        if (lastRunState.current[id] !== signature && id === currentId && !streamingByBotRef.current[id]) {
+          void loadBotChatState(id);
         }
-        lastDaemonRunByBotRef.current[botInfo.id] = botInfo.last_run_at;
+        lastRunState.current[id] = signature;
       }
-    } catch {
-      // Non-fatal: daemon may simply be offline.
+    } catch (err) {
+      const message = formatBackendError(err);
+      if (message !== pollError.current) showToast("error", message);
+      pollError.current = message;
     }
-  }, [loadBotChatState]);
+  }, [loadBotChatState, showToast]);
+
+  const handleRoutineControl = useCallback(async (botId: string, routineId?: string) => {
+    try {
+      if (routineId) await cancelRoutineRun(botId, routineId);
+      else await activateLocalSchedules(botId);
+      await refreshDaemonState();
+      showToast("info", routineId ? "Cancellation requested" : "Local schedules activated");
+    } catch (err) {
+      showToast("error", formatBackendError(err));
+    }
+  }, [refreshDaemonState, showToast]);
 
   useEffect(() => {
     void refreshWorkspace();
@@ -382,7 +399,11 @@ export function App() {
     const timer = window.setInterval(() => {
       void refreshDaemonState();
     }, 10000);
-    return () => window.clearInterval(timer);
+    const unlisten = listen<string>("routine-state-changed", () => void refreshDaemonState());
+    return () => {
+      window.clearInterval(timer);
+      void unlisten.then((stop) => stop());
+    };
   }, [refreshDaemonState]);
 
   // Listen for streamed chat tokens & completion events from Tauri backend (StrictMode leak-safe).
@@ -730,7 +751,6 @@ export function App() {
         setBots(botList);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
         if (updated.config) {
-          lastDaemonRunByBotRef.current[botId] = updated.config.schedule.last_run_at;
           void refreshProviderHealth(
             updated.config.model.provider,
             updated.config.model.base_url,
@@ -761,7 +781,6 @@ export function App() {
         setBots(botList);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
         if (updated.config) {
-          lastDaemonRunByBotRef.current[botId] = updated.config.schedule.last_run_at;
           void refreshProviderHealth(
             updated.config.model.provider,
             updated.config.model.base_url,
@@ -1148,21 +1167,14 @@ export function App() {
       try {
         const result = await triggerBotRoutine(botId, routineId);
         await Promise.all([loadBotChatState(botId), refreshDaemonState()]);
-        if (selectedBotIdRef.current === botId) {
-          const fresh = await getBot(botId);
-          // Re-check after await so switching bots mid-request never overwrites activeBot.
-          if (selectedBotIdRef.current === botId) {
-            setActiveBot(fresh);
-            setConfigSyncVersion((v) => v + 1);
-          }
-        }
         if (result.queued_approvals.length > 0 || result.status === "awaiting_approval") {
           showToast(
             "warning",
             `Routine paused — ${result.queued_approvals.length} action(s) need approval`,
           );
         } else {
-          showToast("success", "Routine finished");
+          if (result.status === "completed") showToast("success", "Routine finished");
+          else showToast("error", "Routine stopped. Check its status in Routines.");
         }
       } catch (err) {
         showToast("error", formatBackendError(err));
@@ -1188,7 +1200,7 @@ export function App() {
         if (selectedBotIdRef.current === botId) {
           const fresh = await getBot(botId);
           // Re-check after await so switching bots mid-request never overwrites activeBot.
-          if (selectedBotIdRef.current === botId) {
+          if (selectedBotIdRef.current === botId && !dirtyRef.current) {
             setActiveBot(fresh);
             setMemorySyncVersion((v) => v + 1);
           }
@@ -1463,6 +1475,8 @@ export function App() {
           providers={providerSettings}
           daemonStatus={daemonStatus}
           runningRoutines={runningRoutines}
+          runtime={activeBot ? routineStatus[activeBot.id] : undefined}
+          onRoutineControl={handleRoutineControl}
           onClose={handleToggleInspector}
           onTabChange={setInspectorTab}
           onDirtyChange={setInspectorDirty}

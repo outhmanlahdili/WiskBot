@@ -321,8 +321,8 @@ export function Sidebar({
             {(daemonStatus?.total_pending_approvals ?? 0) > 0 && (
               <span
                 className="daemon-pill__pending"
-                aria-label={`${daemonStatus?.total_pending_approvals} queued headless approvals`}
-                title={`${daemonStatus?.total_pending_approvals} queued headless approval(s)`}
+                aria-label={`${daemonStatus?.total_pending_approvals} queued 24/7 approvals`}
+                title={`${daemonStatus?.total_pending_approvals} queued 24/7 approval(s)`}
               >
                 {daemonStatus?.total_pending_approvals}
               </span>

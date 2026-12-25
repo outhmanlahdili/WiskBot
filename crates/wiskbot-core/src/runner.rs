@@ -2,23 +2,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio_util::sync::CancellationToken;
-use tracing::warn;
-use wiskbot_core::{
+use crate::run_state::Progress;
+use crate::scheduler::{with_store, Scheduler};
+use crate::{
     evaluate_tool_policy, execute_command_tool, execute_sync_tool, is_builtin_provider,
     now_rfc3339, parse_tool_call_from_response, prepare_context_messages,
     provider_requires_api_key, resolve_and_validate_provider_url, stream_chat, validate_bot_id,
-    validate_model_id, validate_request_id, ApprovalDecision, ApprovalOutcome, AuditEntry,
-    BotStore, ChatMessage, ChatRole, CoreError, PolicyVerdict, ProviderApiFormat,
-    ProviderMessage, ProviderRequestConfig, ProviderStore, QueuedApproval, QueuedApprovalStatus,
-    ResolveQueuedApprovalResponse, RoutineConfig, ToolCallRecord, ToolRiskLevel,
-    TriggerRunResponse,
+    validate_request_id, ApprovalDecision, ApprovalOutcome, AuditEntry, BotStore, ChatMessage,
+    ChatRole, CoreError, PolicyVerdict, ProviderApiFormat, ProviderMessage, ProviderRequestConfig,
+    ProviderStore, QueuedApproval, QueuedApprovalStatus, ResolveQueuedApprovalResponse,
+    RoutineConfig, ToolCallRecord, ToolRiskLevel, TriggerRunResponse,
 };
+use tokio_util::sync::CancellationToken;
 
-use crate::auth::resolve_provider_secret_headless;
-use crate::with_store;
-
-const MAX_HEADLESS_TOOL_TURNS: usize = 6;
+pub(crate) const MAX_HEADLESS_TOOL_TURNS: usize = 6;
 const MAX_HISTORY_OUTPUT_CHARS: usize = 16_384;
 
 static DAEMON_TOOL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -43,7 +40,7 @@ async fn log_audit_async(
     bot_id: &str,
     record: &ToolCallRecord,
     status_label: &str,
-) {
+) -> Result<(), CoreError> {
     let entry = AuditEntry::new(
         bot_id.to_string(),
         record.tool.clone(),
@@ -54,28 +51,29 @@ async fn log_audit_async(
         record.output.clone(),
     );
     let bot_owned = bot_id.to_string();
-    if let Err(err) = with_store(Arc::clone(store), move |s| {
+    with_store(Arc::clone(store), move |s| {
         s.append_audit_entry(&bot_owned, &entry)
     })
     .await
-    {
-        warn!(bot_id = %bot_id, error = %err, "Failed to write audit.jsonl entry");
-    }
 }
 
 /// Runs a scheduled or manually triggered job for a bot headlessly.
 /// Safe read-only tools allowed by policy execute automatically; any action requiring user approval
 /// (such as `write_file`, `run_command`, sensitive reads, or memory replacement) is NEVER executed
 /// headlessly—it is queued into `<data_dir>/pending_approvals.json` for desktop review.
-pub async fn execute_headless_run(
-    store: Arc<Mutex<BotStore>>,
-    data_dir: PathBuf,
+pub(crate) async fn execute_headless_run(
+    host: &Scheduler,
+    progress: &mut Progress,
+    resume: Option<String>,
     bot_id: String,
     routine: Option<RoutineConfig>,
     prompt_override: Option<String>,
     cancel: CancellationToken,
 ) -> Result<TriggerRunResponse, CoreError> {
     validate_bot_id(&bot_id)?;
+    let store = host.store.clone();
+    let data_dir = host.data_dir.clone();
+    let secret = host.secret;
 
     let bot_id_load = bot_id.clone();
     let (bot, history) = with_store(Arc::clone(&store), move |s| {
@@ -91,7 +89,19 @@ pub async fn execute_headless_run(
         ))
     })?;
 
-    validate_model_id(&cfg.model.provider, &cfg.model.model_id)?;
+    if cfg.execution_target != host.target {
+        return Err(CoreError::Validation(
+            "Routine execution target changed".into(),
+        ));
+    }
+    crate::validation::validate_bot_config(&cfg)?;
+    if let Some(r) = routine.as_ref() {
+        if !cfg.schedule.routines.contains(r) {
+            return Err(CoreError::Validation(
+                "The routine changed during dispatch.".into(),
+            ));
+        }
+    }
 
     let provider_for_meta = cfg.model.provider.clone();
     let bot_base_override = cfg.model.base_url.clone();
@@ -137,22 +147,17 @@ pub async fn execute_headless_run(
         resolve_and_validate_provider_url(&cfg.model.provider, effective_base_url.as_deref())?;
 
     let provider_for_secret = cfg.model.provider.clone();
-    let (api_key, _) = tokio::task::spawn_blocking(move || {
-        resolve_provider_secret_headless(&provider_for_secret)
-    })
-    .await
-    .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))?;
+    let api_key = tokio::task::spawn_blocking(move || secret(&provider_for_secret))
+        .await
+        .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))??;
 
     let requires_key =
         requires_key_override.unwrap_or_else(|| provider_requires_api_key(&cfg.model.provider));
     if requires_key && api_key.is_none() {
-        return Err(CoreError::Provider {
-            provider: cfg.model.provider.clone(),
-            message: format!(
-                "Missing API key for '{}' (configure in OS keyring or environment variable)",
-                cfg.model.provider
-            ),
-        });
+        return Err(CoreError::Validation(format!(
+            "Missing API key for '{}' (configure in OS keyring or environment variable)",
+            cfg.model.provider
+        )));
     }
 
     let routine_id = routine.as_ref().map(|r| r.id.clone());
@@ -164,15 +169,42 @@ pub async fn execute_headless_run(
     {
         custom
     } else if let Some(ref r) = routine {
-        format!("[Scheduled Routine: {}]\n{}", r.name, r.prompt)
+        let label = match progress.trigger {
+            crate::run_state::Trigger::Manual => "Manual routine",
+            crate::run_state::Trigger::Scheduled => "Scheduled routine",
+            crate::run_state::Trigger::CatchUp => "Catch-up",
+        };
+        format!("[{label}: {}]\n{}", r.name, r.prompt)
     } else {
-        "[Manual 24/7 Run]\nReview your active context in SKILL.md and MEMORY.md and report any updates or recommended next steps.".to_string()
+        "[Manual run]\nReview your active context in SKILL.md and MEMORY.md and report any updates or recommended next steps.".to_string()
     };
 
     // Prepare context in memory first so a failing/offline provider never spams `history.jsonl`.
     let user_msg = ChatMessage::new(ChatRole::User, user_prompt, None, None);
     let mut history_with_prompt = history;
-    history_with_prompt.push(user_msg.clone());
+    if resume.is_some() {
+        let start = history_with_prompt
+            .iter()
+            .position(|m| Some(&m.id) == progress.trigger_message_id.as_ref());
+        let paused = history_with_prompt
+            .iter()
+            .position(|m| Some(&m.id) == progress.paused_message_id.as_ref());
+        let (Some(start), Some(paused)) = (start, paused) else {
+            return Err(CoreError::Validation(
+                "Routine history is no longer available.".into(),
+            ));
+        };
+        if paused <= start {
+            return Err(CoreError::Validation(
+                "Invalid routine history order.".into(),
+            ));
+        }
+        // Keep the original request in focus even if another routine ran during review.
+        history_with_prompt.truncate(start + 1);
+    } else {
+        progress.trigger_message_id = Some(user_msg.id.clone());
+        history_with_prompt.push(user_msg.clone());
+    }
     let prepared = prepare_context_messages(&bot, &history_with_prompt);
 
     let req_cfg = ProviderRequestConfig {
@@ -189,10 +221,18 @@ pub async fn execute_headless_run(
     let mut collected_tools: Vec<ToolCallRecord> = Vec::new();
     let mut queued_approvals: Vec<QueuedApproval> = Vec::new();
     let mut final_text = String::new();
-    let mut status_label = "completed".to_string();
-    let mut user_msg_persisted = false;
+    let mut status_label = "failed".to_string();
+    let mut user_msg_persisted = resume.is_some();
+    if let Some(result) = resume {
+        let instruction = "Continue the original routine. Do not repeat the action.";
+        conversation_messages.push(ProviderMessage {
+            role: ChatRole::User,
+            content: format!("[Approved Tool Result] {result}\n{instruction}"),
+        });
+    }
 
-    for turn in 0..MAX_HEADLESS_TOOL_TURNS {
+    for turn in MAX_HEADLESS_TOOL_TURNS - progress.remaining_tool_turns..MAX_HEADLESS_TOOL_TURNS {
+        progress.remaining_tool_turns = MAX_HEADLESS_TOOL_TURNS - turn - 1;
         if cancel.is_cancelled() {
             return Err(CoreError::Cancelled);
         }
@@ -213,6 +253,7 @@ pub async fn execute_headless_run(
 
         match parse_tool_call_from_response(&turn_output) {
             Ok(None) => {
+                status_label = "completed".into();
                 final_text = turn_output;
                 break;
             }
@@ -226,7 +267,7 @@ pub async fn execute_headless_run(
                     ok: false,
                     output: validation_err.to_string(),
                 };
-                log_audit_async(&store, &bot_id, &record, "blocked").await;
+                log_audit_async(&store, &bot_id, &record, "blocked").await?;
                 collected_tools.push(record);
 
                 conversation_messages.push(ProviderMessage {
@@ -262,7 +303,7 @@ pub async fn execute_headless_run(
                 })
                 .await?;
 
-                match evaluate_tool_policy(&parsed.call, &fresh_perms, false) {
+                match crate::tools::background_policy(&parsed.call, &fresh_perms) {
                     PolicyVerdict::AutoAllow => {
                         let allowed_root = fresh_perms
                             .allowed_root
@@ -309,7 +350,7 @@ pub async fn execute_headless_run(
                             &record,
                             if ok { "success" } else { "error" },
                         )
-                        .await;
+                        .await?;
                         collected_tools.push(record);
 
                         conversation_messages.push(ProviderMessage {
@@ -340,7 +381,7 @@ pub async fn execute_headless_run(
                             ok: false,
                             output: reason.clone(),
                         };
-                        log_audit_async(&store, &bot_id, &record, "blocked").await;
+                        log_audit_async(&store, &bot_id, &record, "blocked").await?;
                         collected_tools.push(record);
 
                         conversation_messages.push(ProviderMessage {
@@ -360,12 +401,20 @@ pub async fn execute_headless_run(
                     }
                     PolicyVerdict::RequireApproval { .. } => {
                         // Safety first: NEVER execute gated actions headlessly.
-                        let queued = QueuedApproval::new(
+                        let mut queued = QueuedApproval::new(
                             bot_id.clone(),
                             routine_id.clone(),
                             routine_name.clone(),
                             parsed.call.clone(),
                         );
+                        if let Some(r) = routine.as_ref() {
+                            progress.context_tag =
+                                Some(crate::scheduler::context_tag(&bot, r, &parsed.call)?);
+                        }
+                        queued.trigger = Some(progress.trigger);
+                        queued.execution_target = Some(host.target);
+                        queued.run_id = routine_id.as_ref().and(progress.run_id.clone());
+                        progress.pending_approval_id = Some(queued.request_id.clone());
                         let saved_queued =
                             with_store(Arc::clone(&store), move |s| s.enqueue_approval(queued))
                                 .await?;
@@ -382,18 +431,18 @@ pub async fn execute_headless_run(
                                 saved_queued.request_id
                             ),
                         };
-                        log_audit_async(&store, &bot_id, &record, "queued_for_approval").await;
+                        log_audit_async(&store, &bot_id, &record, "queued_for_approval").await?;
                         collected_tools.push(record);
                         queued_approvals.push(saved_queued);
 
                         status_label = "awaiting_approval".to_string();
                         final_text = if parsed.preamble.is_empty() {
                             format!(
-                                "Paused headless run: `{tool_name}` requires your explicit approval in WiskBot Desktop."
+                                "Routine paused: `{tool_name}` requires your explicit approval in WiskBot Desktop."
                             )
                         } else {
                             format!(
-                                "{}\n\n_Paused headless run: `{tool_name}` is queued for your approval._",
+                                "{}\n\n_Routine paused: `{tool_name}` is queued for your approval._",
                                 parsed.preamble
                             )
                         };
@@ -406,8 +455,6 @@ pub async fn execute_headless_run(
 
     let ran_at = now_rfc3339();
     let bot_id_finish = bot_id.clone();
-    let routine_id_finish = routine_id.clone();
-    let ran_at_finish = ran_at.clone();
     let provider_finish = req_cfg.provider;
     let model_finish = req_cfg.model_id;
     let tools_finish = collected_tools.clone();
@@ -427,17 +474,11 @@ pub async fn execute_headless_run(
             None
         };
 
-        if let Err(err) = s.mark_routine_run(
-            &bot_id_finish,
-            routine_id_finish.as_deref(),
-            &ran_at_finish,
-        ) {
-            warn!(bot_id = %bot_id_finish, error = %err, "Failed to update routine last_run_at");
-        }
         Ok(saved_msg)
     })
     .await?;
 
+    progress.paused_message_id = assistant_message.as_ref().map(|m| m.id.clone());
     Ok(TriggerRunResponse {
         bot_id,
         routine_id,
@@ -452,13 +493,14 @@ pub async fn execute_headless_run(
 /// Atomically claims and resolves a queued headless approval.
 /// Uses `claim_pending_approval` (`Pending -> Approved`) BEFORE execution to prevent TOCTOU
 /// double-execution and enforces `bot_id` ownership to prevent cross-bot confusion.
-pub async fn resolve_and_execute_queued_approval(
+pub(crate) async fn resolve_and_execute_queued_approval(
     store: Arc<Mutex<BotStore>>,
     data_dir: &Path,
     request_id: &str,
     expected_bot_id: &str,
     decision: ApprovalDecision,
     cancel: CancellationToken,
+    expected: QueuedApproval,
 ) -> Result<ResolveQueuedApprovalResponse, CoreError> {
     validate_request_id(request_id)?;
     validate_bot_id(expected_bot_id)?;
@@ -466,7 +508,7 @@ pub async fn resolve_and_execute_queued_approval(
     let req_id_claim = request_id.to_string();
     let bot_id_claim = expected_bot_id.to_string();
     let claimed = with_store(Arc::clone(&store), move |s| {
-        s.claim_pending_approval(&req_id_claim, &bot_id_claim)
+        s.claim_checked(&req_id_claim, &bot_id_claim, Some(&expected))
     })
     .await?;
 
@@ -487,7 +529,7 @@ pub async fn resolve_and_execute_queued_approval(
             ok: false,
             output: output.clone(),
         };
-        log_audit_async(&store, &bot_id, &record, "denied").await;
+        log_audit_async(&store, &bot_id, &record, "denied").await?;
 
         let req_id_upd = request_id.to_string();
         let out_clone = output.clone();
@@ -495,19 +537,13 @@ pub async fn resolve_and_execute_queued_approval(
         let updated = with_store(Arc::clone(&store), move |s| {
             let msg = ChatMessage::with_tools(
                 ChatRole::Assistant,
-                format!("Denied queued 24/7 action `{tool_name}`."),
+                format!("Denied queued routine action `{tool_name}`."),
                 None,
                 None,
                 vec![record],
             );
-            if let Err(err) = s.append_message(&bot_upd, &msg) {
-                warn!(bot_id = %bot_upd, error = %err, "Failed to append denied queued action to history");
-            }
-            s.update_queued_approval(
-                &req_id_upd,
-                QueuedApprovalStatus::Denied,
-                Some(out_clone),
-            )
+            s.append_message(&bot_upd, &msg)?;
+            s.update_queued_approval(&req_id_upd, QueuedApprovalStatus::Denied, Some(out_clone))
         })
         .await?;
 
@@ -540,7 +576,7 @@ pub async fn resolve_and_execute_queued_approval(
             ok: false,
             output: reason.clone(),
         };
-        log_audit_async(&store, &bot_id, &record, "blocked").await;
+        log_audit_async(&store, &bot_id, &record, "blocked").await?;
 
         let req_id_upd = request_id.to_string();
         let reason_clone = reason.clone();
@@ -568,7 +604,7 @@ pub async fn resolve_and_execute_queued_approval(
         .map(PathBuf::from);
 
     let exec_res = match &claimed.tool_call {
-        wiskbot_core::ToolCall::RunCommand { command } => {
+        crate::ToolCall::RunCommand { command } => {
             execute_command_tool(command, allowed_root.as_deref(), Some(data_dir), cancel).await
         }
         _ => {
@@ -604,7 +640,13 @@ pub async fn resolve_and_execute_queued_approval(
         ok,
         output: truncate_output(&output_text),
     };
-    log_audit_async(&store, &bot_id, &record, if ok { "success" } else { "error" }).await;
+    log_audit_async(
+        &store,
+        &bot_id,
+        &record,
+        if ok { "success" } else { "error" },
+    )
+    .await?;
 
     let next_status = if ok {
         QueuedApprovalStatus::Executed
@@ -615,16 +657,14 @@ pub async fn resolve_and_execute_queued_approval(
     let bot_upd = bot_id.clone();
     let out_for_store = truncate_output(&output_text);
     let summary = if ok {
-        format!("Executed approved 24/7 action `{tool_name}`.")
+        format!("Executed approved routine action `{tool_name}`.")
     } else {
-        format!("Approved 24/7 action `{tool_name}` failed: {output_text}")
+        format!("Approved routine action `{tool_name}` failed: {output_text}")
     };
 
     let updated = with_store(Arc::clone(&store), move |s| {
         let msg = ChatMessage::with_tools(ChatRole::Assistant, summary, None, None, vec![record]);
-        if let Err(err) = s.append_message(&bot_upd, &msg) {
-            warn!(bot_id = %bot_upd, error = %err, "Failed to append executed queued action to history");
-        }
+        s.append_message(&bot_upd, &msg)?;
         s.update_queued_approval(&req_id_upd, next_status, Some(out_for_store))
     })
     .await?;

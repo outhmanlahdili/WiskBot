@@ -55,6 +55,12 @@ pub struct QueuedApproval {
     pub routine_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_target: Option<crate::ExecutionTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<crate::run_state::Trigger>,
     pub tool_call: ToolCall,
     pub tool: String,
     pub arguments_preview: String,
@@ -82,6 +88,9 @@ impl QueuedApproval {
         let risk_level = tool_call.risk_level();
 
         Self {
+            run_id: None,
+            execution_target: None,
+            trigger: None,
             request_id: format!("qappr_{millis}_{pid}_{seq}"),
             bot_id,
             routine_id,
@@ -145,13 +154,22 @@ impl BotStore {
                 message: e.to_string(),
             })?;
 
-        let mut valid_items = Vec::with_capacity(parsed.items.len());
-        for mut item in parsed.items {
-            if item.sanitize_from_tool_call().is_ok() {
-                valid_items.push(item);
+        if parsed.version != 1 {
+            return Err(CoreError::Validation(
+                "Unsupported approval queue version".into(),
+            ));
+        }
+        let mut items = parsed.items;
+        let mut ids = std::collections::HashSet::new();
+        for item in &mut items {
+            item.sanitize_from_tool_call()?;
+            if !ids.insert(item.request_id.clone()) {
+                return Err(CoreError::Validation(
+                    "Duplicate approval request ID".into(),
+                ));
             }
         }
-        Ok(valid_items)
+        Ok(items)
     }
 
     /// Loads all queued approval records from `<data_dir>/pending_approvals.json`,
@@ -198,34 +216,28 @@ impl BotStore {
 
         with_file_lock(&self.approvals_lock_path(), || {
             let mut items = self.load_queued_approvals_unlocked()?;
-            items.push(item.clone());
-
-            // Keep pending items prioritized and bound resolved history so the queue file stays small.
-            if items.len() > MAX_QUEUED_ITEMS {
-                let mut pending: Vec<QueuedApproval> = Vec::new();
-                let mut resolved: Vec<QueuedApproval> = Vec::new();
-                for entry in items {
-                    if entry.status == QueuedApprovalStatus::Pending
-                        || entry.status == QueuedApprovalStatus::Approved
-                    {
-                        pending.push(entry);
-                    } else {
-                        resolved.push(entry);
-                    }
-                }
-                let keep_resolved = MAX_QUEUED_ITEMS.saturating_sub(pending.len());
-                if resolved.len() > keep_resolved {
-                    let drop_count = resolved.len() - keep_resolved;
-                    resolved.drain(..drop_count);
-                }
-                if pending.len() > MAX_QUEUED_ITEMS {
-                    let drop_count = pending.len() - MAX_QUEUED_ITEMS;
-                    pending.drain(..drop_count);
-                }
-                resolved.extend(pending);
-                items = resolved;
+            if items.iter().any(|i| i.request_id == item.request_id) {
+                return Err(CoreError::Validation(
+                    "Duplicate approval request ID".into(),
+                ));
             }
-
+            items.push(item.clone());
+            // Leave room for the claim and terminal status even when the queue is near full.
+            while items.len() > MAX_QUEUED_ITEMS
+                || Self::encode_queue(&items)?.len() > MAX_QUEUE_BYTES - 65536
+            {
+                let Some(index) = items.iter().position(|i| {
+                    !matches!(
+                        i.status,
+                        QueuedApprovalStatus::Pending | QueuedApprovalStatus::Approved
+                    )
+                }) else {
+                    return Err(CoreError::Validation(
+                        "Approval queue full. Review pending actions before retrying.".into(),
+                    ));
+                };
+                items.remove(index);
+            }
             self.save_approval_queue(&items)?;
             Ok(item)
         })
@@ -239,6 +251,15 @@ impl BotStore {
         request_id: &str,
         expected_bot_id: &str,
     ) -> Result<QueuedApproval, CoreError> {
+        self.claim_checked(request_id, expected_bot_id, None)
+    }
+
+    pub(crate) fn claim_checked(
+        &self,
+        request_id: &str,
+        expected_bot_id: &str,
+        expected: Option<&QueuedApproval>,
+    ) -> Result<QueuedApproval, CoreError> {
         validate_request_id(request_id)?;
         validate_bot_id(expected_bot_id)?;
 
@@ -250,6 +271,11 @@ impl BotStore {
                 )));
             };
 
+            if expected.is_some_and(|item| item != target) {
+                return Err(CoreError::Validation(
+                    "Pending action changed during review".into(),
+                ));
+            }
             if target.bot_id != expected_bot_id {
                 return Err(CoreError::Validation(
                     "Queued approval does not belong to the specified bot".to_string(),
@@ -314,7 +340,7 @@ impl BotStore {
         })
     }
 
-    fn save_approval_queue(&self, items: &[QueuedApproval]) -> Result<(), CoreError> {
+    fn encode_queue(items: &[QueuedApproval]) -> Result<String, CoreError> {
         let payload = ApprovalQueueFile {
             version: 1,
             items: items.to_vec(),
@@ -323,7 +349,27 @@ impl BotStore {
             file: PENDING_APPROVALS_FILE.to_string(),
             message: e.to_string(),
         })?;
-        write_string_safely(&self.pending_approvals_path(), &format!("{pretty}\n"))
+        Ok(format!("{pretty}\n"))
+    }
+
+    fn save_approval_queue(&self, items: &[QueuedApproval]) -> Result<(), CoreError> {
+        let mut compact = items.to_vec();
+        let mut text = Self::encode_queue(&compact)?;
+        if text.len() > MAX_QUEUE_BYTES {
+            // Execution outputs also live in history. Never sacrifice pending work for them.
+            for item in &mut compact {
+                if item.resolved_at.is_some() {
+                    item.execution_output = None;
+                }
+            }
+            text = Self::encode_queue(&compact)?;
+        }
+        if text.len() > MAX_QUEUE_BYTES {
+            return Err(CoreError::Validation(
+                "Approval queue exceeds the 4 MiB limit".into(),
+            ));
+        }
+        write_string_safely(&self.pending_approvals_path(), &text)
     }
 }
 
@@ -331,6 +377,34 @@ impl BotStore {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn saturation_preserves_all_unresolved_items() {
+        let dir = tempdir().unwrap();
+        let store = BotStore::new(dir.path().into());
+        let make = || {
+            QueuedApproval::new(
+                "wisk".into(),
+                None,
+                None,
+                ToolCall::RunCommand {
+                    command: "echo hi".into(),
+                },
+            )
+        };
+        let pending: Vec<_> = (0..MAX_QUEUED_ITEMS).map(|_| make()).collect();
+        store.save_approval_queue(&pending).unwrap();
+        assert!(store.enqueue_approval(make()).is_err());
+        assert_eq!(store.load_pending_approvals(None).unwrap(), pending);
+        store
+            .update_queued_approval(&pending[0].request_id, QueuedApprovalStatus::Denied, None)
+            .unwrap();
+        store.enqueue_approval(make()).unwrap();
+        assert_eq!(
+            store.load_pending_approvals(None).unwrap().len(),
+            MAX_QUEUED_ITEMS
+        );
+    }
 
     #[test]
     fn enqueue_claim_replay_block_and_preview_sanitization() {

@@ -1,0 +1,150 @@
+use crate::AppState;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tauri::{Emitter, State};
+use wiskbot_core::{
+    run_state::{Status, Trigger},
+    scheduler::{with_store, Scheduler},
+    BotStore, CoreError, ErrorPayload, ExecutionTarget,
+};
+
+pub fn start(
+    app: tauri::AppHandle,
+    store: Arc<Mutex<BotStore>>,
+    data_dir: PathBuf,
+) -> Arc<Scheduler> {
+    let scheduler = Scheduler::new(
+        store,
+        data_dir,
+        ExecutionTarget::Local,
+        |provider| crate::secrets::resolve_provider_secret(provider).map(|(key, _)| key),
+        move |bot| {
+            let _ = app.emit("routine-state-changed", bot);
+        },
+    );
+    let host = scheduler.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = host.shutdown.cancelled() => break,
+                _ = ticker.tick() => {
+                    if let Err(e) = host.tick().await {
+                        eprintln!("Local schedule check failed: {e}");
+                    }
+                }
+            }
+        }
+    });
+    scheduler
+}
+
+#[derive(serde::Serialize)]
+pub struct RuntimeStatus {
+    status: Status,
+    trigger: Trigger,
+    last_completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    next_run_at: Option<String>,
+    last_error: Option<String>,
+    retry_after: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Default, serde::Serialize)]
+pub struct BotStatus {
+    needs_activation: bool,
+    error: Option<String>,
+    routines: BTreeMap<String, RuntimeStatus>,
+}
+
+#[tauri::command]
+pub async fn get_routine_status(
+    state: State<'_, AppState>,
+) -> Result<BTreeMap<String, BotStatus>, ErrorPayload> {
+    with_store(state.store.clone(), |s| {
+        let mut reports = BTreeMap::new();
+        let now = chrono::Utc::now();
+        for bot in s.list_bots()? {
+            let Ok(Some(cfg)) = s.get_bot(&bot.id).map(|details| details.config) else {
+                continue;
+            };
+            if cfg.schedule.routines.is_empty() {
+                continue;
+            }
+            let mut report = BotStatus::default();
+            match s.routine_state(&cfg) {
+                Ok(mut data) => {
+                    data.sync(&cfg, now);
+                    report.needs_activation = data.needs_activation(&cfg);
+                    for (id, p) in data.routines {
+                        let next_run_at = if report.needs_activation
+                            || matches!(p.status, Status::Interrupted | Status::AwaitingApproval)
+                        {
+                            None
+                        } else {
+                            p.next(now)
+                        };
+                        report.routines.insert(
+                            id,
+                            RuntimeStatus {
+                                status: p.status,
+                                trigger: p.trigger,
+                                last_completed_at: p.last_completed_at,
+                                next_run_at,
+                                last_error: p.last_error,
+                                retry_after: p.retry_after,
+                            },
+                        );
+                    }
+                }
+                Err(e) => report.error = Some(e.to_string()),
+            }
+            reports.insert(bot.id, report);
+        }
+        Ok(reports)
+    })
+    .await
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn activate_local_schedules(
+    bot_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), ErrorPayload> {
+    with_store(state.store.clone(), move |s| s.activate_local(&bot_id))
+        .await
+        .map_err(Into::into)
+}
+
+pub async fn target(state: &AppState, id: &str) -> Result<ExecutionTarget, CoreError> {
+    let id = id.to_owned();
+    with_store(state.store.clone(), move |s| {
+        s.get_bot(&id)?
+            .config
+            .map(|cfg| cfg.execution_target)
+            .ok_or_else(|| {
+                CoreError::Validation("Repair bot configuration before running routines.".into())
+            })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_routine_run(
+    bot_id: String,
+    routine_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), ErrorPayload> {
+    match target(&state, &bot_id).await? {
+        ExecutionTarget::Local => state.scheduler.cancel(&bot_id, &routine_id),
+        ExecutionTarget::Remote => {
+            crate::daemon_client::cancel_daemon_run(&state.data_dir, &bot_id, &routine_id).await
+        }
+    }
+    .map_err(Into::into)
+}

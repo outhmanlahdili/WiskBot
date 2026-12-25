@@ -23,9 +23,9 @@ use wiskbot_core::{
     CreateBotRequest, CustomProviderConfig, DaemonBotStatus, DaemonRoutineStatus,
     DaemonStatusResponse, ErrorPayload, ExecutionTarget, PolicyVerdict, ProviderApiFormat,
     ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, ProviderStore,
-    QueuedApproval, QueuedApprovalStatus, ResolveQueuedApprovalResponse,
-    ScheduleValidationResult, ToolCallRecord, ToolRiskLevel, TriggerRunResponse,
-    UpdateBotConfigRequest, UpsertCustomProviderRequest, WorkspaceInfo, KNOWN_PROVIDERS,
+    QueuedApproval, ResolveQueuedApprovalResponse, ScheduleValidationResult, ToolCallRecord,
+    ToolRiskLevel, TriggerRunResponse, UpdateBotConfigRequest, UpsertCustomProviderRequest,
+    WorkspaceInfo, KNOWN_PROVIDERS,
 };
 
 use crate::daemon_client::{
@@ -447,6 +447,7 @@ pub async fn clear_chat_history(
 ) -> Result<(), ErrorPayload> {
     let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
     with_store(Arc::clone(&state.store), move |store| {
+        let _execution_lock = store.try_run_lock(&bot_id)?;
         store.clear_history(&bot_id).map_err(ErrorPayload::from)
     })
     .await
@@ -898,19 +899,21 @@ pub async fn send_chat_message(
 
     let bot_id_for_append = bot_id.clone();
     let trimmed_for_append = trimmed.clone();
-    let (user_message, prepared) = with_store(Arc::clone(&state.store), move |store| {
-        let user_msg = ChatMessage::new(ChatRole::User, trimmed_for_append, None, None);
-        store
-            .append_message(&bot_id_for_append, &user_msg)
-            .map_err(ErrorPayload::from)?;
+    let (user_message, prepared, execution_lock) =
+        with_store(Arc::clone(&state.store), move |store| {
+            let execution_lock = store.try_run_lock(&bot_id_for_append)?;
+            let user_msg = ChatMessage::new(ChatRole::User, trimmed_for_append, None, None);
+            store
+                .append_message(&bot_id_for_append, &user_msg)
+                .map_err(ErrorPayload::from)?;
 
-        let history = store
-            .load_messages(&bot_id_for_append)
-            .map_err(ErrorPayload::from)?;
-        let prepared = prepare_context_messages(&bot, &history);
-        Ok((user_msg, prepared))
-    })
-    .await?;
+            let history = store
+                .load_messages(&bot_id_for_append)
+                .map_err(ErrorPayload::from)?;
+            let prepared = prepare_context_messages(&bot, &history);
+            Ok((user_msg, prepared, execution_lock))
+        })
+        .await?;
 
     let req_cfg = ProviderRequestConfig {
         provider: cfg.model.provider.clone(),
@@ -957,6 +960,7 @@ pub async fn send_chat_message(
     let mut conversation_messages: Vec<ProviderMessage> = prepared.messages;
 
     tauri::async_runtime::spawn(async move {
+        let _execution_lock = execution_lock;
         let mut collected_tools: Vec<ToolCallRecord> = Vec::new();
         let mut last_turn_text = String::new();
         let mut final_text = String::new();
@@ -1682,19 +1686,16 @@ async fn build_offline_daemon_status(
             let Some(cfg) = details.config else {
                 continue;
             };
+            let runtime = store.routine_state(&cfg).ok();
             let routines = cfg
                 .schedule
                 .routines
                 .iter()
                 .map(|r| {
-                    let next = if cfg.schedule.enabled && r.enabled {
-                        next_run_after(&r.cron, now, r.last_run_at.as_deref())
-                            .ok()
-                            .flatten()
-                            .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-                    } else {
-                        None
-                    };
+                    let next = runtime
+                        .as_ref()
+                        .and_then(|s| s.routines.get(&r.id))
+                        .and_then(|p| p.next(now));
                     DaemonRoutineStatus {
                         id: r.id.clone(),
                         name: r.name.clone(),
@@ -1726,7 +1727,10 @@ async fn build_offline_daemon_status(
             port,
             data_dir: data_dir.to_string_lossy().to_string(),
             active_bots,
-            total_pending_approvals: pending.len(),
+            total_pending_approvals: pending
+                .iter()
+                .filter(|a| a.execution_target != Some(ExecutionTarget::Local))
+                .count(),
             last_tick_at: None,
         })
     })
@@ -1825,6 +1829,13 @@ pub async fn trigger_bot_routine(
     state: State<'_, AppState>,
 ) -> Result<TriggerRunResponse, ErrorPayload> {
     validate_bot_id(&bot_id).map_err(ErrorPayload::from)?;
+    if crate::local_scheduler::target(&state, &bot_id).await? == ExecutionTarget::Local {
+        return state
+            .scheduler
+            .manual(&bot_id, routine_id, prompt)
+            .await
+            .map_err(Into::into);
+    }
     trigger_daemon_run(&state.data_dir, &bot_id, routine_id, prompt)
         .await
         .map_err(ErrorPayload::from)
@@ -1860,205 +1871,26 @@ pub async fn resolve_queued_approval(
     validate_request_id(&request_id).map_err(ErrorPayload::from)?;
     validate_bot_id(&bot_id).map_err(ErrorPayload::from)?;
 
-    // Delegate to running daemon; ONLY fall back to offline execution when the daemon is unreachable
-    // (never on HTTP 4xx/5xx or read timeout while the daemon may already be executing the tool).
-    match resolve_daemon_approval(&state.data_dir, &request_id, &bot_id, decision).await {
-        Ok(resp) => return Ok(resp),
-        Err(DaemonClientError::Remote(err)) => return Err(ErrorPayload::from(err)),
-        Err(DaemonClientError::Unreachable(_)) => {}
-    }
-
-    // Atomically claim Pending -> Approved under cross-process file lock before executing locally.
-    let req_id_claim = request_id.clone();
-    let bot_id_claim = bot_id.clone();
-    let claimed = with_store(Arc::clone(&state.store), move |store| {
-        store
-            .claim_pending_approval(&req_id_claim, &bot_id_claim)
-            .map_err(ErrorPayload::from)
+    let key = request_id.clone();
+    let queued = wiskbot_core::scheduler::with_store(state.store.clone(), move |s| {
+        s.get_queued_approval(&key)?
+            .ok_or_else(|| CoreError::Validation("Approval missing".into()))
     })
     .await?;
-
-    // Re-derive metadata directly from validated `tool_call` (never trust raw disk preview strings).
-    let tool_name = claimed.tool_call.name().to_string();
-    let args_preview = claimed.tool_call.arguments_preview();
-    let risk_level = claimed.tool_call.risk_level();
-
-    if decision == ApprovalDecision::Deny {
-        let output = "User denied this queued headless action.".to_string();
-        let record = ToolCallRecord {
-            id: format!(
-                "tool_{}",
-                TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
-            ),
-            tool: tool_name.clone(),
-            arguments_preview: args_preview,
-            risk_level,
-            decision: ApprovalOutcome::Denied,
-            ok: false,
-            output: output.clone(),
-        };
-        let _ = log_audit_async(Arc::clone(&state.store), bot_id.clone(), &record, "denied").await;
-
-        let req_id_upd = request_id.clone();
-        let out_clone = output.clone();
-        let updated = with_store(Arc::clone(&state.store), move |store| {
-            let msg = ChatMessage::with_tools(
-                ChatRole::Assistant,
-                format!("Denied queued 24/7 action `{tool_name}`."),
-                None,
-                None,
-                vec![record],
-            );
-            let _ = store.append_message(&bot_id, &msg);
-            store
-                .update_queued_approval(&req_id_upd, QueuedApprovalStatus::Denied, Some(out_clone))
-                .map_err(ErrorPayload::from)
-        })
-        .await?;
-
-        return Ok(ResolveQueuedApprovalResponse {
-            approval: updated,
-            executed: false,
-            output,
-        });
-    }
-
-    let bot_id_perm = bot_id.clone();
-    let fresh_perms = with_store(Arc::clone(&state.store), move |store| {
-        let details = store.get_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
-        details
-            .config
-            .map(|c| c.permissions)
-            .ok_or_else(|| ErrorPayload {
-                code: "INVALID_CONFIG".to_string(),
-                message: "Bot config.json is invalid".to_string(),
-                details: None,
-            })
-    })
-    .await?;
-
-    if let PolicyVerdict::Deny { reason } =
-        evaluate_tool_policy(&claimed.tool_call, &fresh_perms, false)
-    {
-        let record = ToolCallRecord {
-            id: format!(
-                "tool_{}",
-                TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
-            ),
-            tool: tool_name,
-            arguments_preview: args_preview,
-            risk_level,
-            decision: ApprovalOutcome::Blocked,
-            ok: false,
-            output: reason.clone(),
-        };
-        let _ =
-            log_audit_async(Arc::clone(&state.store), bot_id.clone(), &record, "blocked").await;
-        let reason_clone = reason.clone();
-        let updated = with_store(Arc::clone(&state.store), move |store| {
-            store
-                .update_queued_approval(&request_id, QueuedApprovalStatus::Failed, Some(reason_clone))
-                .map_err(ErrorPayload::from)
-        })
-        .await?;
-
-        return Ok(ResolveQueuedApprovalResponse {
-            approval: updated,
-            executed: false,
-            output: reason,
-        });
-    }
-
-    let allowed_root = fresh_perms
-        .allowed_root
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let cancel = CancellationToken::new();
-
-    let exec_res = match &claimed.tool_call {
-        wiskbot_core::ToolCall::RunCommand { command } => {
-            execute_command_tool(
-                command,
-                allowed_root.as_deref(),
-                Some(state.data_dir.as_path()),
-                cancel,
-            )
-            .await
+    if queued.execution_target != Some(ExecutionTarget::Local) {
+        match resolve_daemon_approval(&state.data_dir, &request_id, &bot_id, decision).await {
+            Ok(resp) => return Ok(resp),
+            Err(DaemonClientError::Remote(err)) => return Err(err.into()),
+            // Only legacy requests can be executed offline by the desktop.
+            Err(DaemonClientError::Unreachable(_)) if queued.execution_target.is_none() => {}
+            Err(err) => return Err(CoreError::from(err).into()),
         }
-        _ => {
-            let call_clone = claimed.tool_call.clone();
-            let bot_clone = bot_id.clone();
-            let data_dir_clone = state.data_dir.clone();
-            let root_clone = allowed_root.clone();
-            with_store(Arc::clone(&state.store), move |store| {
-                execute_sync_tool(
-                    &call_clone,
-                    root_clone.as_deref(),
-                    Some(data_dir_clone.as_path()),
-                    &bot_clone,
-                    store,
-                    &cancel,
-                )
-                .map_err(ErrorPayload::from)
-            })
-            .await
-            .map_err(|ep| CoreError::Validation(ep.message))
-        }
-    };
-
-    let (ok, output_text) = match exec_res {
-        Ok(out) => (true, out),
-        Err(err) => (false, err.to_string()),
-    };
-
-    let record = ToolCallRecord {
-        id: format!(
-            "tool_{}",
-            TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
-        ),
-        tool: tool_name.clone(),
-        arguments_preview: args_preview,
-        risk_level,
-        decision: ApprovalOutcome::ApprovedOnce,
-        ok,
-        output: truncate_for_history(&output_text),
-    };
-    let _ = log_audit_async(
-        Arc::clone(&state.store),
-        bot_id.clone(),
-        &record,
-        if ok { "success" } else { "error" },
-    )
-    .await;
-
-    let next_status = if ok {
-        QueuedApprovalStatus::Executed
-    } else {
-        QueuedApprovalStatus::Failed
-    };
-    let out_for_store = truncate_for_history(&output_text);
-    let summary = if ok {
-        format!("Executed approved 24/7 action `{tool_name}`.")
-    } else {
-        format!("Approved 24/7 action `{tool_name}` failed: {output_text}")
-    };
-
-    let updated = with_store(Arc::clone(&state.store), move |store| {
-        let msg = ChatMessage::with_tools(ChatRole::Assistant, summary, None, None, vec![record]);
-        let _ = store.append_message(&bot_id, &msg);
-        store
-            .update_queued_approval(&request_id, next_status, Some(out_for_store))
-            .map_err(ErrorPayload::from)
-    })
-    .await?;
-
-    Ok(ResolveQueuedApprovalResponse {
-        approval: updated,
-        executed: ok,
-        output: output_text,
-    })
+    }
+    state
+        .scheduler
+        .resolve(&bot_id, &request_id, decision)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]

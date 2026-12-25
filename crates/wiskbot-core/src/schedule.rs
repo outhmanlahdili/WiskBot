@@ -309,44 +309,43 @@ pub fn is_routine_due(
     now: DateTime<Utc>,
     catch_up_missed: bool,
 ) -> Result<bool, CoreError> {
-    if !routine.enabled {
+    let Some(after) = parse_rfc3339_utc(routine.last_run_at.as_deref()) else {
         return Ok(false);
+    };
+    Ok(routine.enabled && latest_slot(&routine.cron, after, now, catch_up_missed)?.is_some())
+}
+
+/// Return the latest eligible UTC occurrence, strictly after the activation/processed cursor.
+pub(crate) fn latest_slot(
+    expr: &str,
+    after: DateTime<Utc>,
+    now: DateTime<Utc>,
+    catch_up: bool,
+) -> Result<Option<DateTime<Utc>>, CoreError> {
+    if after >= now {
+        return Ok(None);
     }
-
-    let parsed = parse_schedule_expr(&routine.cron)?;
-    let last_run = parse_rfc3339_utc(routine.last_run_at.as_deref());
-    let now_min = truncate_to_minute(now);
-
-    match parsed {
-        ParsedSchedule::IntervalMinutes(mins) => match last_run {
-            None => Ok(true),
-            Some(prev) => Ok(now.signed_duration_since(prev) >= Duration::minutes(mins as i64)),
-        },
-        ParsedSchedule::Cron(spec) => match last_run {
-            None => Ok(spec.matches(now_min)),
-            Some(prev) => {
-                let prev_min = truncate_to_minute(prev);
-                if prev_min >= now_min {
-                    return Ok(false);
+    let earliest = if catch_up {
+        now - Duration::minutes(MAX_CATCHUP_SCAN_MINUTES)
+    } else {
+        truncate_to_minute(now)
+    };
+    match parse_schedule_expr(expr)? {
+        ParsedSchedule::IntervalMinutes(mins) => {
+            let n = (now - after).num_minutes() / mins as i64;
+            let slot = after + Duration::minutes(n * mins as i64);
+            Ok((n > 0 && (slot >= earliest || now - slot < Duration::minutes(1))).then_some(slot))
+        }
+        ParsedSchedule::Cron(spec) => {
+            let mut cursor = truncate_to_minute(now);
+            while cursor > after && cursor >= earliest {
+                if spec.matches(cursor) {
+                    return Ok(Some(cursor));
                 }
-                if !catch_up_missed {
-                    return Ok(spec.matches(now_min));
-                }
-
-                // Startup/wake catch-up: check whether any scheduled minute occurred in (prev_min, now_min],
-                // bounded to the last 7 days so scan cost is strictly bounded.
-                let earliest = (prev_min + Duration::minutes(1))
-                    .max(now_min - Duration::minutes(MAX_CATCHUP_SCAN_MINUTES));
-                let mut cursor = now_min;
-                while cursor >= earliest {
-                    if spec.matches(cursor) {
-                        return Ok(true);
-                    }
-                    cursor -= Duration::minutes(1);
-                }
-                Ok(false)
+                cursor -= Duration::minutes(1);
             }
-        },
+            Ok(None)
+        }
     }
 }
 
@@ -388,12 +387,9 @@ pub fn next_run_after(
     let parsed = parse_schedule_expr(expr)?;
     match parsed {
         ParsedSchedule::IntervalMinutes(mins) => {
-            if let Some(prev) = parse_rfc3339_utc(last_run_at) {
-                let target = prev + Duration::minutes(mins as i64);
-                Ok(Some(target.max(after)))
-            } else {
-                Ok(Some(after))
-            }
+            let prev = parse_rfc3339_utc(last_run_at).unwrap_or(after);
+            let count = (after - prev).num_minutes().max(0) / mins as i64 + 1;
+            Ok(prev.checked_add_signed(Duration::minutes(mins as i64 * count)))
         }
         ParsedSchedule::Cron(spec) => {
             let mut cursor = truncate_to_minute(after) + Duration::minutes(1);
@@ -573,10 +569,10 @@ mod tests {
         let t0 = Utc.with_ymd_and_hms(2026, 12, 18, 9, 0, 0).unwrap();
         let t_later = Utc.with_ymd_and_hms(2026, 12, 18, 10, 30, 0).unwrap();
 
-        // First-run behavior: interval due immediately; cron due only on matching minute.
-        assert!(is_routine_due(&sample_routine("@every 30m", None), t_later, true).unwrap());
+        // The scheduler supplies the activation baseline for a new routine.
+        assert!(!is_routine_due(&sample_routine("@every 30m", None), t_later, true).unwrap());
         assert!(!is_routine_due(&sample_routine("0 9 * * *", None), t_later, true).unwrap());
-        assert!(is_routine_due(&sample_routine("0 9 * * *", None), t0, true).unwrap());
+        assert!(!is_routine_due(&sample_routine("0 9 * * *", None), t0, true).unwrap());
 
         // Interval due check
         let interval_r = sample_routine("@every 30m", Some("2026-12-18T09:00:00Z"));

@@ -1,18 +1,15 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use wiskbot_core::{
-    describe_schedule, is_routine_due, next_run_after, now_rfc3339, BotLoadStatus, CoreError,
-    DaemonBotStatus, DaemonRoutineStatus, DaemonStatusResponse, ExecutionTarget,
+    describe_schedule, now_rfc3339, BotLoadStatus, CoreError, DaemonBotStatus, DaemonRoutineStatus,
+    DaemonStatusResponse, ExecutionTarget,
 };
 
-use crate::runner::execute_headless_run;
-use crate::{with_store, DaemonState, RunningBotGuard};
-
-const FAILURE_BACKOFF_SECS: u64 = 300; // 5-minute cooldown before retrying a failed routine
+use crate::{with_store, DaemonState};
 
 /// Computes live `/status` snapshot for all 24/7 daemon-managed bots, their routines, and pending approvals.
 pub async fn build_daemon_status(state: &DaemonState) -> Result<DaemonStatusResponse, CoreError> {
@@ -47,20 +44,16 @@ pub async fn build_daemon_status(state: &DaemonState) -> Result<DaemonStatusResp
                 continue;
             };
 
+            let runtime = guard.routine_state(&cfg).ok();
             let routines = cfg
                 .schedule
                 .routines
                 .iter()
                 .map(|r| {
-                    let next = if cfg.schedule.enabled && r.enabled {
-                        next_run_after(&r.cron, now, r.last_run_at.as_deref())
-                            .ok()
-                            .flatten()
-                            .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-                    } else {
-                        None
-                    };
-
+                    let next = runtime
+                        .as_ref()
+                        .and_then(|s| s.routines.get(&r.id))
+                        .and_then(|p| p.next(now));
                     DaemonRoutineStatus {
                         id: r.id.clone(),
                         name: r.name.clone(),
@@ -96,139 +89,22 @@ pub async fn build_daemon_status(state: &DaemonState) -> Result<DaemonStatusResp
             port,
             data_dir,
             active_bots,
-            total_pending_approvals: all_pending.len(),
+            total_pending_approvals: all_pending
+                .iter()
+                .filter(|a| a.execution_target != Some(ExecutionTarget::Local))
+                .count(),
             last_tick_at,
         })
     })
     .await
 }
 
-/// Evaluates all 24/7 bots once and spawns tracked headless runs for any due routines.
 pub async fn run_scheduler_tick(state: Arc<DaemonState>) {
-    let tick_stamp = now_rfc3339();
-    if let Ok(mut guard) = state.last_tick_at.lock() {
-        *guard = Some(tick_stamp);
+    if let Ok(mut last) = state.last_tick_at.lock() {
+        *last = Some(now_rfc3339());
     }
-
-    // Prune completed background handles so memory stays bounded.
-    state.prune_finished_tasks().await;
-
-    let now = Utc::now();
-    let now_inst = Instant::now();
-
-    let candidates = match with_store(Arc::clone(&state.store), move |guard| {
-        let summaries = guard.list_bots()?;
-        let mut bots = Vec::new();
-        for summary in summaries {
-            if summary.status != BotLoadStatus::Ok
-                || summary.execution_target != ExecutionTarget::Remote
-            {
-                continue;
-            }
-            if let Ok(details) = guard.get_bot(&summary.id) {
-                if let Some(cfg) = details.config {
-                    if cfg.schedule.enabled {
-                        bots.push(cfg);
-                    }
-                }
-            }
-        }
-        Ok(bots)
-    })
-    .await
-    {
-        Ok(list) => list,
-        Err(err) => {
-            warn!("Scheduler failed to scan bots: {err}");
-            return;
-        }
-    };
-
-    for cfg in candidates {
-        // Pick the first due routine not currently in failure backoff so one broken routine
-        // never starves sibling routines or spams retries every 30s.
-        let due_routine = cfg.schedule.routines.into_iter().find(|routine| {
-            let backoff_key = (cfg.id.clone(), routine.id.clone());
-            if let Ok(backoff) = state.routine_backoff.lock() {
-                if let Some(&until) = backoff.get(&backoff_key) {
-                    if now_inst < until {
-                        return false;
-                    }
-                }
-            }
-            match is_routine_due(routine, now, cfg.schedule.catch_up_missed) {
-                Ok(due) => due,
-                Err(err) => {
-                    warn!(
-                        bot_id = %cfg.id,
-                        routine_id = %routine.id,
-                        error = %err,
-                        "Skipping routine with invalid schedule expression"
-                    );
-                    false
-                }
-            }
-        });
-
-        let Some(routine) = due_routine else {
-            continue;
-        };
-
-        let Some(run_guard) = RunningBotGuard::try_acquire(Arc::clone(&state.running_bots), &cfg.id)
-        else {
-            continue;
-        };
-
-        let state_bg = Arc::clone(&state);
-        let bot_id = cfg.id.clone();
-        let routine_id = routine.id.clone();
-        let routine_name = routine.name.clone();
-        let cancel = state.shutdown.child_token();
-
-        info!(bot_id = %bot_id, routine = %routine_name, "Starting scheduled 24/7 routine");
-        let handle = tokio::spawn(async move {
-            let _guard = run_guard;
-            let res = execute_headless_run(
-                Arc::clone(&state_bg.store),
-                state_bg.data_dir.clone(),
-                bot_id.clone(),
-                Some(routine),
-                None,
-                cancel,
-            )
-            .await;
-
-            match res {
-                Ok(report) => {
-                    if let Ok(mut backoff) = state_bg.routine_backoff.lock() {
-                        backoff.remove(&(bot_id.clone(), routine_id.clone()));
-                    }
-                    info!(
-                        bot_id = %bot_id,
-                        status = %report.status,
-                        queued_approvals = report.queued_approvals.len(),
-                        "Finished scheduled routine"
-                    );
-                }
-                Err(err) => {
-                    if let Ok(mut backoff) = state_bg.routine_backoff.lock() {
-                        backoff.insert(
-                            (bot_id.clone(), routine_id.clone()),
-                            Instant::now() + Duration::from_secs(FAILURE_BACKOFF_SECS),
-                        );
-                    }
-                    warn!(
-                        bot_id = %bot_id,
-                        routine_id = %routine_id,
-                        cooldown_secs = FAILURE_BACKOFF_SECS,
-                        error = %err,
-                        "Scheduled routine failed; entering backoff cooldown"
-                    );
-                }
-            }
-        });
-
-        state.track_task(handle).await;
+    if let Err(err) = state.scheduler.tick().await {
+        warn!("Schedule scan failed: {err}");
     }
 }
 

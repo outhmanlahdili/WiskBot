@@ -317,6 +317,18 @@ fn is_bidi_control(c: char) -> bool {
 }
 
 /// Evaluates whether a tool call can auto-run, requires explicit user approval, or is denied.
+/// Background work never inherits session grants or automatic memory edits.
+pub(crate) fn background_policy(call: &ToolCall, permissions: &ToolPermissions) -> PolicyVerdict {
+    match evaluate_tool_policy(call, permissions, false) {
+        PolicyVerdict::AutoAllow if matches!(call, ToolCall::UpdateMemory { .. }) => {
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false,
+            }
+        }
+        verdict => verdict,
+    }
+}
+
 /// Enforces WiskBot's invariant: `write_file`, `run_command`, sensitive file reads, and `update_memory`
 /// replace mode ALWAYS require explicit user approval when not denied.
 pub fn evaluate_tool_policy(

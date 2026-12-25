@@ -30,6 +30,7 @@ import type {
   PermissionMode,
   ProviderSettingsSummary,
   RoutineConfig,
+  BotRoutineStatus,
   ScheduleValidationResult,
   UpdateBotConfigRequest,
 } from "../types/bot";
@@ -123,6 +124,8 @@ interface RightInspectorProps {
   providers?: ProviderSettingsSummary[];
   daemonStatus: DaemonStatusResponse | null;
   runningRoutines: Record<string, boolean>;
+  runtime?: BotRoutineStatus;
+  onRoutineControl: (botId: string, routineId?: string) => Promise<void>;
   onClose: () => void;
   onTabChange: (tab: InspectorTab) => void;
   onDirtyChange: (dirty: boolean) => void;
@@ -146,6 +149,8 @@ export function RightInspector({
   providers,
   daemonStatus,
   runningRoutines,
+  runtime,
+  onRoutineControl,
   onClose,
   onTabChange,
   onDirtyChange,
@@ -1222,10 +1227,10 @@ export function RightInspector({
                   </span>
                   <span className="routine-daemon-state">
                     <span
-                      className={`status-dot ${daemonStatus?.online ? "" : "status-dot--muted"}`}
+                      className={`status-dot ${executionTarget === "local" || daemonStatus?.online ? "" : "status-dot--muted"}`}
                       aria-hidden="true"
                     />
-                    <span>{daemonStatus?.online ? "Daemon Online" : "Daemon Offline"}</span>
+                    <span>{executionTarget === "local" ? "Desktop" : daemonStatus?.online ? "Daemon Online" : "Daemon Offline"}</span>
                   </span>
                 </div>
                 <SegmentedControl<ExecutionTarget>
@@ -1250,19 +1255,24 @@ export function RightInspector({
                 />
               </div>
 
-              {routines.length > 0 && executionTarget === "local" && (
-                <div className="local-schedule-notice" role="status">
-                  <span>Switch to 24/7 Daemon mode so schedules run automatically.</span>
-                  <ActionButton
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setExecutionTarget("remote")}
-                  >
-                    Switch to 24/7
-                  </ActionButton>
-                </div>
-              )}
+              <div className="local-schedule-notice" role="status">
+                {runtime?.error ? (
+                  <span>{runtime.error}</span>
+                ) : executionTarget === "local" && runtime?.needs_activation ? (
+                  <>
+                    <span>These saved schedules were inactive. Activate them to run automatically while WiskBot is open.</span>
+                    <ActionButton type="button" variant="secondary" size="sm"
+                      disabled={busy || detailsDirty}
+                      onClick={() => void onRoutineControl(bot.id)}>
+                      Activate
+                    </ActionButton>
+                  </>
+                ) : (
+                  <span>{executionTarget === "local"
+                    ? "Schedules run while WiskBot Desktop is open."
+                    : "Schedules run while the daemon is online, even when Desktop is closed."}</span>
+                )}
+              </div>
 
               <div className="schedule-toggles">
                 <div className="schedule-toggle-row">
@@ -1280,7 +1290,7 @@ export function RightInspector({
                     placement="end"
                     size="sm"
                     label="Catch up missed runs"
-                    description="Queue skipped tasks when your PC wakes"
+                    description="Run the latest missed occurrence from the past 7 days"
                     checked={catchUpMissed}
                     disabled={!scheduleEnabled}
                     onChange={(e) => setCatchUpMissed(e.target.checked)}
@@ -1296,6 +1306,7 @@ export function RightInspector({
                   </p>
                 ) : (
                   routines.map((routine) => {
+                    const progress = runtime?.routines[routine.id];
                     const liveRoutine = daemonBotInfo?.routines.find((r) => r.id === routine.id);
                     const diskRoutine = bot.config?.schedule.routines.find(
                       (r) => r.id === routine.id,
@@ -1308,17 +1319,21 @@ export function RightInspector({
                         diskRoutine.enabled === routine.enabled,
                     );
                     const routineKey = `${bot.id}:${routine.id}`;
-                    const isRunning = Boolean(runningRoutines[routineKey]);
+                    const isRunning = progress?.status === "running";
+                    const submitting = Boolean(runningRoutines[routineKey]);
+                    const available = executionTarget === "local" ? isTauriRuntime() : daemonStatus?.online;
                     const botHasActiveRun = Object.entries(runningRoutines).some(
                       ([k, active]) => active && k.startsWith(`${bot.id}:`),
-                    );
-                    const metaText = `Last: ${formatShortTimestamp(
-                      liveRoutine?.last_run_at ?? routine.last_run_at,
-                    )}${
-                      liveRoutine?.next_run_at
-                        ? ` · Next: ${formatShortTimestamp(liveRoutine.next_run_at)}`
-                        : ""
-                    }`;
+                    ) || Object.values(runtime?.routines ?? {}).some((p) => p.status === "running");
+                    const last = progress?.last_completed_at ?? liveRoutine?.last_run_at ?? routine.last_run_at;
+                    const next = progress ? progress.retry_after ?? progress.next_run_at : liveRoutine?.next_run_at;
+                    const metaText = `Last completed: ${formatShortTimestamp(last)}${next
+                      ? ` · ${progress?.retry_after ? "Retry" : "Next"}: ${formatShortTimestamp(next)}` : ""}`;
+                    const paused = progress?.status === "awaiting_approval";
+                    const statusLabel = progress?.status === "idle" || !progress
+                      ? scheduleEnabled && routine.enabled && !runtime?.needs_activation ? "Scheduled" : "Inactive"
+                      : paused ? "Awaiting approval"
+                      : progress.status.charAt(0).toUpperCase() + progress.status.slice(1);
 
                     return (
                       <div key={routine.id} className="routine-item">
@@ -1346,6 +1361,9 @@ export function RightInspector({
 
                         <p className="routine-item__prompt">{routine.prompt}</p>
 
+                        <div className="routine-item__status" role="status">
+                          {statusLabel}{progress?.last_error && ` · ${progress.last_error}`}
+                        </div>
                         <div className="routine-item__footer">
                           <span className="routine-item__meta" title={metaText}>
                             <Clock size={11} aria-hidden="true" className="routine-item__clock" />
@@ -1353,24 +1371,24 @@ export function RightInspector({
                           </span>
 
                           <div className="routine-item__actions">
-                            {daemonStatus?.online && isSavedUnchanged && (
+                            {isRunning ? (
+                              <ActionButton type="button" variant="secondary" size="sm" disabled={!available}
+                                onClick={() => void onRoutineControl(bot.id, routine.id)}>
+                                Cancel
+                              </ActionButton>
+                            ) : available && isSavedUnchanged && !paused && (
                               <ActionButton
                                 type="button"
                                 variant="secondary"
                                 size="sm"
-                                loading={isRunning}
-                                disabled={busy || detailsDirty || (botHasActiveRun && !isRunning)}
+                                loading={submitting}
+                                disabled={busy || detailsDirty || botHasActiveRun || !!runtime?.error ||
+                                  progress?.status === "queued" || !!progress?.retry_after}
                                 icon={<Play size={12} strokeWidth={1.5} />}
-                                title={
-                                  detailsDirty
-                                    ? "Save pending changes before triggering"
-                                    : botHasActiveRun
-                                      ? "Another routine is running on this bot"
-                                      : "Run now via wiskbot-daemon"
-                                }
+                                title={detailsDirty ? "Save changes first" : "Run now without changing the schedule"}
                                 onClick={() => void onTriggerRoutine(bot.id, routine.id)}
                               >
-                                {isRunning ? "Running" : "Run"}
+                                Run now
                               </ActionButton>
                             )}
                             <ActionButton

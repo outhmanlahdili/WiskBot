@@ -1306,7 +1306,7 @@ export function SettingsModal({
                     <header className="settings-pane__header">
                       <h3 className="settings-pane__title">24/7 Daemon</h3>
                       <p className="settings-pane__desc">
-                        Run scheduled routines and queue approvals in the background
+                        Local schedules run while WiskBot is open. The daemon handles 24/7 bots.
                       </p>
                     </header>
 

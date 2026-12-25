@@ -372,22 +372,7 @@ impl BotStore {
             };
 
             let mut merged_schedule = update.schedule;
-            merged_schedule.last_run_at = pick_newer_timestamp(
-                merged_schedule.last_run_at,
-                existing_cfg.schedule.last_run_at,
-            );
-            for routine in &mut merged_schedule.routines {
-                if let Some(prev) = existing_cfg
-                    .schedule
-                    .routines
-                    .iter()
-                    .find(|r| r.id == routine.id)
-                {
-                    routine.last_run_at =
-                        pick_newer_timestamp(routine.last_run_at.clone(), prev.last_run_at.clone());
-                }
-            }
-
+            preserve_run_times(&mut merged_schedule, &existing_cfg.schedule);
             let config = BotConfig {
                 schema_version: existing_cfg.schema_version.max(CURRENT_SCHEMA_VERSION),
                 id: bot_id.to_string(),
@@ -399,11 +384,12 @@ impl BotStore {
                 model: update.model,
                 permissions: update.permissions,
                 schedule: merged_schedule,
-                created_at: existing_cfg.created_at,
+                created_at: existing_cfg.created_at.clone(),
                 updated_at: now_rfc3339(),
             };
 
             validate_bot_config(&config)?;
+            let _execution = self.prepare_schedule_edit(Some(&existing_cfg), &config)?;
 
             let serialized = serde_json::to_string_pretty(&config).map_err(|e| {
                 CoreError::InvalidJson {
@@ -445,15 +431,56 @@ impl BotStore {
         validate_bot_config(&parsed)?;
         parsed.updated_at = now_rfc3339();
 
-        let pretty = serde_json::to_string_pretty(&parsed).map_err(|e| CoreError::InvalidJson {
-            file: CONFIG_FILE.to_string(),
-            message: e.to_string(),
-        })?;
-
         with_file_lock(&bot_dir.join(".wiskbot.lock"), || {
+            let previous = self.get_bot(bot_id)?.config;
+            if let Some(old) = &previous {
+                preserve_run_times(&mut parsed.schedule, &old.schedule);
+            }
+            let _execution = self.prepare_schedule_edit(previous.as_ref(), &parsed)?;
+            let pretty =
+                serde_json::to_string_pretty(&parsed).map_err(|e| CoreError::InvalidJson {
+                    file: CONFIG_FILE.to_string(),
+                    message: e.to_string(),
+                })?;
             write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{pretty}\n"))?;
             self.get_bot(bot_id)
         })
+    }
+
+    // Called inside the config lock. Try-lock only, so a live runner can still finish.
+    fn prepare_schedule_edit(
+        &self,
+        old: Option<&BotConfig>,
+        cfg: &BotConfig,
+    ) -> Result<Option<File>, CoreError> {
+        if old.is_some_and(|c| {
+            c.schedule == cfg.schedule && c.execution_target == cfg.execution_target
+        }) {
+            return Ok(None);
+        }
+        let guard = self.try_run_lock(&cfg.id)?;
+        if cfg.schedule.routines.is_empty() && old.is_none_or(|c| c.schedule.routines.is_empty()) {
+            return Ok(Some(guard));
+        }
+        let baseline = old.filter(|previous| validate_bot_config(previous).is_ok()).unwrap_or(cfg);
+        let mut state = self.routine_state(baseline)?;
+        if let Some(prev) = old {
+            for (id, progress) in &state.routines {
+                if progress.status == crate::run_state::Status::AwaitingApproval
+                    && (prev.execution_target != cfg.execution_target
+                        || prev.schedule.routines.iter().find(|r| &r.id == id)
+                            != cfg.schedule.routines.iter().find(|r| &r.id == id))
+                {
+                    return Err(CoreError::Validation("Review pending actions before changing this routine or switching execution mode.".into()));
+                }
+            }
+            if !state.needs_activation(prev) && cfg.execution_target == ExecutionTarget::Local {
+                state.local_confirmed = true;
+            }
+        }
+        state.sync(cfg, chrono::Utc::now());
+        self.save_state(&cfg.id, &state)?;
+        Ok(Some(guard))
     }
 
     /// Saves `SKILL.md` for an existing bot folder without modifying `config.json`.
@@ -489,7 +516,7 @@ impl BotStore {
 
         with_file_lock(&bot_dir.join(".wiskbot.lock"), || {
             let existing = self.get_bot(bot_id)?;
-            let Some(mut cfg) = existing.config else {
+            let Some(cfg) = existing.config else {
                 return Err(CoreError::InvalidJson {
                     file: CONFIG_FILE.to_string(),
                     message: "Cannot update routine run timestamp while config.json is invalid"
@@ -504,22 +531,36 @@ impl BotStore {
                 )));
             }
 
-            cfg.schedule.last_run_at = Some(run_at.to_string());
+            // Patch only completion fields. A background run must preserve user extensions.
+            validate_bot_config(&cfg)?;
+            let mut raw: serde_json::Value =
+                serde_json::from_str(&existing.raw_config).map_err(|e| CoreError::InvalidJson {
+                    file: CONFIG_FILE.into(),
+                    message: e.to_string(),
+                })?;
+            raw["schedule"]["last_run_at"] = run_at.into();
             if let Some(rid) = routine_id {
-                for routine in &mut cfg.schedule.routines {
-                    if routine.id == rid {
-                        routine.last_run_at = Some(run_at.to_string());
-                    }
-                }
+                let routine = raw["schedule"]["routines"]
+                    .as_array_mut()
+                    .and_then(|items| items.iter_mut().find(|item| item["id"] == rid))
+                    .ok_or_else(|| {
+                        CoreError::Validation("Routine removed before completion".into())
+                    })?;
+                routine["last_run_at"] = run_at.into();
             }
-            cfg.updated_at = now_rfc3339();
+            raw["updated_at"] = now_rfc3339().into();
 
             let serialized =
-                serde_json::to_string_pretty(&cfg).map_err(|e| CoreError::InvalidJson {
+                serde_json::to_string_pretty(&raw).map_err(|e| CoreError::InvalidJson {
                     file: CONFIG_FILE.to_string(),
                     message: e.to_string(),
                 })?;
 
+            if serialized.len() >= MAX_CONFIG_BYTES {
+                return Err(CoreError::Validation(
+                    "Routine timestamp exceeds config size limit".into(),
+                ));
+            }
             write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{serialized}\n"))?;
             self.get_bot(bot_id)
         })
@@ -530,6 +571,7 @@ impl BotStore {
         let bot_dir = safe_bot_dir(&self.bots_dir, bot_id)?;
         ensure_contained_bot_dir(&self.bots_dir, &bot_dir, bot_id)?;
 
+        let _execution = self.try_run_lock(bot_id)?;
         fs::remove_dir_all(&bot_dir).map_err(|source| CoreError::Io {
             path: bot_dir.to_string_lossy().to_string(),
             source,
@@ -719,7 +761,16 @@ fn write_new_file_only(path: &Path, content: &str) -> Result<bool, CoreError> {
     }
 }
 
-/// Returns the newer of two optional RFC3339 timestamps (or whichever is present).
+fn preserve_run_times(schedule: &mut ScheduleConfig, old: &ScheduleConfig) {
+    schedule.last_run_at =
+        pick_newer_timestamp(schedule.last_run_at.take(), old.last_run_at.clone());
+    for r in &mut schedule.routines {
+        if let Some(prev) = old.routines.iter().find(|p| p.id == r.id) {
+            r.last_run_at = pick_newer_timestamp(r.last_run_at.take(), prev.last_run_at.clone());
+        }
+    }
+}
+
 fn pick_newer_timestamp(a: Option<String>, b: Option<String>) -> Option<String> {
     match (a, b) {
         (Some(sa), Some(sb)) => {

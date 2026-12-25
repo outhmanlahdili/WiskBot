@@ -1,5 +1,6 @@
 mod commands;
 mod daemon_client;
+mod local_scheduler;
 mod secrets;
 
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,7 @@ pub struct PendingApproval {
 }
 
 pub struct AppState {
+    pub scheduler: Arc<wiskbot_core::scheduler::Scheduler>,
     pub data_dir: PathBuf,
     pub store: Arc<Mutex<BotStore>>,
     /// Persisted local runner endpoints and custom provider definitions (`providers.json`).
@@ -59,9 +61,13 @@ pub fn run() {
 
             let provider_store = ProviderStore::new(data_dir.clone());
 
+            let store = Arc::new(Mutex::new(store));
+            let scheduler =
+                local_scheduler::start(app.handle().clone(), store.clone(), data_dir.clone());
             app.manage(AppState {
+                scheduler,
                 data_dir,
-                store: Arc::new(Mutex::new(store)),
+                store,
                 provider_store: Arc::new(provider_store),
                 active_streams: Arc::new(Mutex::new(HashMap::new())),
                 pending_approvals: Arc::new(Mutex::new(HashMap::new())),
@@ -99,10 +105,20 @@ pub fn run() {
             commands::start_daemon,
             commands::stop_daemon,
             commands::trigger_bot_routine,
+            local_scheduler::get_routine_status,
+            local_scheduler::activate_local_schedules,
+            local_scheduler::cancel_routine_run,
             commands::list_queued_approvals,
             commands::resolve_queued_approval,
             commands::validate_schedule_expression,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running WiskBot desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building WiskBot desktop application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let scheduler = &app.state::<AppState>().scheduler;
+                scheduler.shutdown.cancel();
+                tauri::async_runtime::block_on(scheduler.drain(std::time::Duration::from_secs(3)));
+            }
+        });
 }

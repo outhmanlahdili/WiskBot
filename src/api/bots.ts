@@ -3,6 +3,7 @@ import type {
   ApprovalDecision,
   AuditEntry,
   BotDetails,
+  BotRoutineStatus,
   BotSummary,
   ChatMessage,
   ContextBudget,
@@ -184,6 +185,18 @@ export async function startDaemon(): Promise<DaemonStatusResponse> {
 
 export async function stopDaemon(): Promise<DaemonStatusResponse> {
   return invoke<DaemonStatusResponse>("stop_daemon");
+}
+
+export function getRoutineStatus() {
+  return invoke<Record<string, BotRoutineStatus>>("get_routine_status");
+}
+
+export function activateLocalSchedules(botId: string) {
+  return invoke<void>("activate_local_schedules", { botId });
+}
+
+export function cancelRoutineRun(botId: string, routineId: string) {
+  return invoke<void>("cancel_routine_run", { botId, routineId });
 }
 
 export async function triggerBotRoutine(

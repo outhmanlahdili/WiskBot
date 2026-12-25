@@ -274,7 +274,28 @@ export type QueuedApprovalStatus =
   | "executed"
   | "failed";
 
+export type RoutineTrigger = "scheduled" | "catch_up" | "manual";
+export type RoutineRunStatus =
+  | "idle" | "queued" | "running" | "awaiting_approval"
+  | "completed" | "failed" | "denied" | "cancelled" | "interrupted";
+
+export interface BotRoutineStatus {
+  needs_activation: boolean;
+  error: string | null;
+  routines: Record<string, {
+    status: RoutineRunStatus;
+    trigger: RoutineTrigger;
+    last_completed_at: string | null;
+    next_run_at: string | null;
+    retry_after: string | null;
+    last_error: string | null;
+  }>;
+}
+
 export interface QueuedApproval {
+  run_id?: string | null;
+  execution_target?: ExecutionTarget | null;
+  trigger?: RoutineTrigger | null;
   request_id: string;
   bot_id: string;
   routine_id?: string | null;

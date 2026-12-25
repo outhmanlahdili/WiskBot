@@ -14,9 +14,8 @@ use wiskbot_core::{
 };
 
 use crate::auth::bearer_auth_middleware;
-use crate::runner::{execute_headless_run, resolve_and_execute_queued_approval};
 use crate::scheduler::build_daemon_status;
-use crate::{with_store, DaemonState, RunningBotGuard};
+use crate::{with_store, DaemonState};
 
 #[derive(Debug, Deserialize)]
 pub struct ApprovalsQuery {
@@ -66,55 +65,10 @@ async fn trigger_bot_run(
     }
 
     let req = body.map(|Json(v)| v).unwrap_or_default();
-    let bot_lookup = bot_id.clone();
-    let rid_lookup = req.routine_id.clone();
-
-    let routine = match with_store(Arc::clone(&state.store), move |guard| {
-        let details = guard.get_bot(&bot_lookup)?;
-        if let Some(ref rid) = rid_lookup {
-            let found = details
-                .config
-                .as_ref()
-                .and_then(|c| c.schedule.routines.iter().find(|r| r.id == *rid).cloned());
-            if found.is_none() {
-                return Err(CoreError::Validation(format!(
-                    "Routine '{rid}' was not found on bot '{bot_lookup}'"
-                )));
-            }
-            Ok(found)
-        } else {
-            Ok(None)
-        }
-    })
-    .await
-    {
-        Ok(r) => r,
-        Err(err) => return core_error_response(err),
-    };
-
-    // RAII guard ensures `running_bots` is ALWAYS released even if the HTTP client disconnects mid-run.
-    let Some(_run_guard) = RunningBotGuard::try_acquire(Arc::clone(&state.running_bots), &bot_id)
-    else {
-        return (
-            StatusCode::CONFLICT,
-            Json(ErrorPayload {
-                code: "BOT_BUSY".to_string(),
-                message: format!("Bot '{bot_id}' already has an active headless run in progress"),
-                details: None,
-            }),
-        )
-            .into_response();
-    };
-
-    let res = execute_headless_run(
-        Arc::clone(&state.store),
-        state.data_dir.clone(),
-        bot_id,
-        routine,
-        req.prompt,
-        state.shutdown.child_token(),
-    )
-    .await;
+    let res = state
+        .scheduler
+        .manual(&bot_id, req.routine_id, req.prompt)
+        .await;
 
     match res {
         Ok(report) => (StatusCode::OK, Json(report)).into_response(),
@@ -150,19 +104,24 @@ async fn resolve_approval(
         return core_error_response(err);
     }
 
-    let res = resolve_and_execute_queued_approval(
-        Arc::clone(&state.store),
-        &state.data_dir,
-        &request_id,
-        &req.bot_id,
-        req.decision,
-        state.shutdown.child_token(),
-    )
-    .await;
+    let res = state
+        .scheduler
+        .resolve(&req.bot_id, &request_id, req.decision)
+        .await;
 
     match res {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(err) => core_error_response(err),
+    }
+}
+
+async fn cancel_run(
+    State(state): State<Arc<DaemonState>>,
+    Path((bot, routine)): Path<(String, String)>,
+) -> Response {
+    match state.scheduler.cancel(&bot, &routine) {
+        Ok(()) => Json(true).into_response(),
+        Err(e) => core_error_response(e),
     }
 }
 
@@ -179,6 +138,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/bots/{id}/run", post(trigger_bot_run))
         .route("/approvals", get(list_approvals))
         .route("/approvals/{request_id}", post(resolve_approval))
+        .route("/bots/{id}/cancel/{routine}", post(cancel_run))
         .route("/shutdown", post(post_shutdown))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),

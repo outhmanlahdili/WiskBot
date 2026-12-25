@@ -1131,12 +1131,13 @@ export function CenterWorkspace({
                 <div
                   className="queued-approvals-stack queued-approvals-stack--inline"
                   role="region"
-                  aria-label="Queued 24/7 daemon approvals"
+                  aria-label="Queued routine approvals"
                 >
                   {queuedApprovals.map((item) => {
                     const queuedTime = formatMessageTime(item.created_at);
                     const sourceParts = [
-                      "24/7 Daemon",
+                      item.execution_target === "local" ? "Local routine" : "24/7 Daemon",
+                      item.trigger === "catch_up" ? "Catch-up" : null,
                       item.routine_name || null,
                       queuedTime || null,
                     ].filter(Boolean);
@@ -1145,7 +1146,7 @@ export function CenterWorkspace({
                         key={item.request_id}
                         request={{
                           request_id: item.request_id,
-                          stream_id: "daemon",
+                          stream_id: item.run_id ?? "daemon",
                           bot_id: item.bot_id,
                           tool: item.tool,
                           arguments_preview: item.arguments_preview,
@@ -1334,12 +1335,13 @@ export function CenterWorkspace({
             <section
               className="queued-approvals-stack"
               role="region"
-              aria-label="Queued 24/7 daemon approvals"
+              aria-label="Queued routine approvals"
             >
               {queuedApprovals.map((item) => {
                 const queuedTime = formatMessageTime(item.created_at);
                 const sourceParts = [
-                  "24/7 Daemon",
+                  item.execution_target === "local" ? "Local routine" : "24/7 Daemon",
+                  item.trigger === "catch_up" ? "Catch-up" : null,
                   item.routine_name || null,
                   queuedTime || null,
                 ].filter(Boolean);
@@ -1348,7 +1350,7 @@ export function CenterWorkspace({
                     key={item.request_id}
                     request={{
                       request_id: item.request_id,
-                      stream_id: "daemon",
+                      stream_id: item.run_id ?? "daemon",
                       bot_id: item.bot_id,
                       tool: item.tool,
                       arguments_preview: item.arguments_preview,
