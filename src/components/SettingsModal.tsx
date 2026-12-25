@@ -1,27 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
   FolderOpen,
-  Info,
-  KeyRound,
-  Keyboard,
-  MessageSquare,
-  Moon,
   PencilEdit,
-  Plug,
   Plus,
   Power,
   RefreshCw,
   Search,
-  Server,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sun,
+  SolidBot,
+  SolidDensity,
+  SolidInfo,
+  SolidKey,
+  SolidKeyboard,
+  SolidMessage,
+  SolidMoon,
+  SolidPalette,
+  SolidPanelRight,
+  SolidPlug,
+  SolidSend,
+  SolidServer,
+  SolidSettings,
+  SolidShield,
+  SolidSun,
   Trash2,
   X,
 } from "@/components/icons";
@@ -115,7 +119,7 @@ export const NAV_ITEMS: Array<{
   label: string;
   keywords: string;
   group: SettingsNavGroup;
-  icon: typeof SlidersHorizontal;
+  icon: typeof SolidSettings;
 }> = [
   {
     id: "general",
@@ -123,7 +127,7 @@ export const NAV_ITEMS: Array<{
     keywords:
       "workspace bots summary api keys daemon enter shift send inspector panel overview typing",
     group: "workspace",
-    icon: SlidersHorizontal,
+    icon: SolidSettings,
   },
   {
     id: "appearance",
@@ -131,14 +135,14 @@ export const NAV_ITEMS: Array<{
     keywords:
       "theme dark light system bubble color neutral accent density compact comfortable screen",
     group: "workspace",
-    icon: Sun,
+    icon: SolidPalette,
   },
   {
     id: "shortcuts",
     label: "Shortcuts",
     keywords: "keyboard hotkeys ctrl keys enter shift escape search",
     group: "workspace",
-    icon: Keyboard,
+    icon: SolidKeyboard,
   },
   {
     id: "providers",
@@ -146,28 +150,28 @@ export const NAV_ITEMS: Array<{
     keywords:
       "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key credential url models",
     group: "bots",
-    icon: Plug,
+    icon: SolidPlug,
   },
   {
     id: "daemon",
     label: "24/7 Daemon",
     keywords: "daemon background worker schedule routine vps port uptime approvals",
     group: "bots",
-    icon: Server,
+    icon: SolidServer,
   },
   {
     id: "workspace",
     label: "Workspace & Safety",
     keywords: "folder disk path bots config skill memory permissions safety credential audit",
     group: "bots",
-    icon: ShieldCheck,
+    icon: SolidShield,
   },
   {
     id: "about",
     label: "About",
     keywords: "version architecture ownership platform wiskbot local-first",
     group: "app",
-    icon: Info,
+    icon: SolidInfo,
   },
 ];
 
@@ -944,7 +948,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <Keyboard size={16} strokeWidth={1.5} />
+                              <SolidSend size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label" id="settings-send-key-label">
@@ -973,7 +977,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <SlidersHorizontal size={16} strokeWidth={1.5} />
+                              <SolidPanelRight size={17} />
                             </span>
                             <div className="settings-row__info">
                               <label
@@ -1002,7 +1006,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <Bot size={16} strokeWidth={1.5} />
+                              <SolidBot size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Bots</span>
@@ -1030,7 +1034,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <KeyRound size={16} strokeWidth={1.5} />
+                              <SolidKey size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Saved API keys</span>
@@ -1052,7 +1056,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <Server size={16} strokeWidth={1.5} />
+                              <SolidServer size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Background daemon</span>
@@ -1095,9 +1099,9 @@ export function SettingsModal({
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
                               {resolvedTheme === "dark" ? (
-                                <Moon size={16} strokeWidth={1.5} />
+                                <SolidMoon size={17} />
                               ) : (
-                                <Sun size={16} strokeWidth={1.5} />
+                                <SolidSun size={17} />
                               )}
                             </span>
                             <div className="settings-row__info">
@@ -1126,7 +1130,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <MessageSquare size={16} strokeWidth={1.5} />
+                              <SolidMessage size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label" id="settings-bubble-label">
@@ -1153,7 +1157,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <SlidersHorizontal size={16} strokeWidth={1.5} />
+                              <SolidDensity size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label" id="settings-density-label">
@@ -1441,7 +1445,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <KeyRound size={16} strokeWidth={1.5} />
+                              <SolidKey size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Credentials</span>
@@ -1459,7 +1463,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <ShieldCheck size={16} strokeWidth={1.5} />
+                              <SolidShield size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Action approvals</span>
@@ -1477,7 +1481,7 @@ export function SettingsModal({
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
-                              <Server size={16} strokeWidth={1.5} />
+                              <SolidServer size={17} />
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Localhost API</span>
