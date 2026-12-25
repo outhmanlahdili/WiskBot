@@ -3164,7 +3164,7 @@ button.daemon-pill__btn:not([data-slot]):focus-visible {
   position: relative;
   width: min(860px, 100%);
   height: min(640px, 84vh);
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border: 0;
   border-radius: 16px;
   box-shadow: var(--shadow-modal);
@@ -3198,13 +3198,15 @@ button.daemon-pill__btn:not([data-slot]):focus-visible {
   padding: 0 8px 0 11px;
   gap: 8px;
   border-radius: 999px;
-  background: var(--bg-bubble);
+  background: var(--bg-surface);
   border: 0;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
   transition: background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
 }
 
 .settings-search-box:hover {
-  background: var(--bg-surface-hover);
+  background: var(--bg-input);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .settings-search-box:focus-within {
@@ -3338,7 +3340,7 @@ button.settings-nav-item--active:hover {
 
 :root[data-theme="dark"] button.settings-nav-item--active,
 :root[data-theme="dark"] button.settings-nav-item--active:hover {
-  background: var(--bg-control-active);
+  background: var(--bg-surface-hover);
 }
 
 .settings-nav-item__icon {
@@ -3402,7 +3404,7 @@ button.settings-nav-item--active:hover {
   flex-direction: column;
   overflow: hidden;
   padding: 0;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
 }
 
 .settings-modal__scroll-inner {
@@ -3528,8 +3530,12 @@ button.settings-nav-item--active:hover {
   flex-direction: column;
   border: 0;
   border-radius: 12px;
-  background: var(--bg-bubble);
+  background: var(--bg-sidebar);
   overflow: hidden;
+}
+
+:root[data-theme="dark"] .settings-card {
+  background: var(--bg-surface);
 }
 
 .settings-card > .settings-row {
@@ -3553,11 +3559,7 @@ button.settings-nav-item--active:hover {
 }
 
 .settings-card [data-slot="switch"][data-state="unchecked"] {
-  background: #d8d8de;
-}
-
-:root[data-theme="dark"] .settings-card [data-slot="switch"][data-state="unchecked"] {
-  background: #2e2e34;
+  background: var(--bg-surface-active);
 }
 
 .settings-card [data-slot="switch"][data-state="checked"] {
@@ -3566,6 +3568,11 @@ button.settings-nav-item--active:hover {
 
 :root[data-theme="dark"] .settings-card [data-slot="switch"][data-state="checked"] {
   background: var(--brand-emerald);
+}
+
+.settings-card [data-slot="switch"] [data-slot="switch-thumb"] {
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
 .settings-list {
@@ -6614,6 +6621,14 @@ textarea.composer-pill__input:focus-visible {
   background: var(--bg-pill-subtle);
 }
 
+.settings-card .provider-logo-tile {
+  background: var(--bg-surface);
+}
+
+:root[data-theme="dark"] .settings-card .provider-logo-tile {
+  background: var(--bg-surface-hover);
+}
+
 .provider-option-row {
   display: inline-flex;
   align-items: center;
@@ -6649,7 +6664,11 @@ textarea.composer-pill__input:focus-visible {
   padding: 16px;
   border: 0;
   border-radius: 12px;
-  background: var(--bg-bubble);
+  background: var(--bg-sidebar);
+}
+
+:root[data-theme="dark"] .custom-provider-form {
+  background: var(--bg-surface);
 }
 
 .custom-provider-form .field > .ui-segc {
