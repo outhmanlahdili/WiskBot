@@ -1775,7 +1775,7 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   font-weight: 500;
   padding: 1px 5px;
   border-radius: 5px;
-  border: 1px solid var(--border-subtle);
+  border: 0;
   background: var(--bg-code);
   color: var(--text-primary);
 }
@@ -1790,7 +1790,7 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   position: relative;
   max-width: 100%;
   margin: 2px 0;
-  border: 1px solid var(--code-inset-border);
+  border: 0;
   border-radius: 11px;
   background: var(--bg-code-inset);
   box-shadow: none;
@@ -4132,10 +4132,10 @@ button.settings-nav-item--active:hover {
 
 /* Markdown Table Card */
 .md-table-card {
-  border: 1px solid var(--border-subtle);
+  border: 0;
   border-radius: 12px;
-  background: var(--bg-surface);
-  box-shadow: var(--popup-highlight);
+  background: var(--bg-code-inset);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -6657,7 +6657,7 @@ textarea.composer-pill__input:focus-visible {
   padding: 1px 6px;
   border-radius: 5px;
   background: var(--bg-bubble);
-  border: 1px solid var(--border-subtle);
+  border: 0;
   color: var(--text-primary);
   font-size: 12px;
 }
@@ -6705,12 +6705,11 @@ textarea.composer-pill__input:focus-visible {
   width: 100%;
   padding: 10px 10px 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--danger-border);
+  border: 0;
   background: var(--danger-bg);
 }
 
 .tool-event__notice[data-tone="warn"] {
-  border-color: var(--warning-border);
   background: var(--warning-bg);
 }
 
@@ -6838,8 +6837,8 @@ textarea.composer-pill__input:focus-visible {
   flex-direction: column;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  border: 0;
+  background: var(--bg-bubble);
 }
 
 .tool-event__memory-text {
@@ -6854,7 +6853,7 @@ textarea.composer-pill__input:focus-visible {
 .tool-event__output-card {
   width: 100%;
   border-radius: 10px;
-  border: 1px solid var(--code-inset-border);
+  border: 0;
   background: var(--bg-code-inset);
   overflow: hidden;
 }
@@ -6899,7 +6898,7 @@ textarea.composer-pill__input:focus-visible {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 10px;
-  border: 1px solid var(--warning-border);
+  border: 0;
   background: var(--warning-bg);
   color: var(--warning-text);
   font-size: 12.5px;
@@ -6912,7 +6911,6 @@ textarea.composer-pill__input:focus-visible {
 }
 
 .provider-acc-notice[data-tone="error"] {
-  border-color: var(--danger-border);
   background: var(--danger-bg);
   color: var(--danger-text);
 }
@@ -6920,16 +6918,11 @@ textarea.composer-pill__input:focus-visible {
 .approval-card {
   width: 100%;
   max-width: 68ch;
-  border: 1px solid var(--border-subtle);
+  border: 0;
   border-radius: 14px;
-  background: var(--bg-surface);
+  background: var(--bg-bubble);
   color: var(--text-primary);
   overflow: hidden;
-  transition: border-color 150ms var(--ease-out);
-}
-
-.approval-card[data-risk="high"] {
-  border-color: var(--danger-border);
 }
 
 .approval-card__head {
@@ -7046,8 +7039,8 @@ textarea.composer-pill__input:focus-visible {
   overflow: auto;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-code);
+  border: 0;
+  background: var(--bg-code-inset);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 12.5px;
@@ -7067,8 +7060,7 @@ textarea.composer-pill__input:focus-visible {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--border-subtle);
+  padding: 8px 16px 14px;
 }
 
 .inline-error-card {
@@ -7076,18 +7068,10 @@ textarea.composer-pill__input:focus-visible {
   max-width: 68ch;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border-subtle);
+  border: 0;
   border-radius: 14px;
-  background: var(--bg-surface);
+  background: var(--bg-bubble);
   overflow: hidden;
-}
-
-.inline-error-card[data-tone="danger"] {
-  border-color: var(--danger-border);
-}
-
-.inline-error-card[data-tone="warning"] {
-  border-color: var(--warning-border);
 }
 
 .inline-error-card__head {
@@ -7151,7 +7135,7 @@ textarea.composer-pill__input:focus-visible {
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--bg-code-inset);
-  border: 1px solid var(--code-inset-border);
+  border: 0;
 }
 
 .inline-error-card__picker button {
@@ -7171,8 +7155,7 @@ textarea.composer-pill__input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 16px 14px;
-  border-top: 1px solid var(--border-subtle);
+  padding: 4px 16px 14px;
 }
 
 .inline-error-card__actions {
@@ -7222,8 +7205,8 @@ textarea.composer-pill__input:focus-visible {
   overflow: auto;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-code);
+  border: 0;
+  background: var(--bg-code-inset);
   color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: 12px;
