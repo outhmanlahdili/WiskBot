@@ -42,6 +42,9 @@
   --border-strong: rgba(20, 23, 20, 0.15);
   --border-focus: #398133;
 
+  --thinking-base: #5c645c;
+  --thinking-sheen: #141714;
+
   /* Syntax Highlighting — Light (on --bg-code: #eef0ec) */
   --syntax-comment: #5c645c;
   --syntax-keyword: #063d00;
@@ -154,6 +157,9 @@
   --border-subtle: rgba(236, 240, 236, 0.08);
   --border-strong: rgba(236, 240, 236, 0.15);
   --border-focus: #5cc26c;
+
+  --thinking-base: #7c857c;
+  --thinking-sheen: #ecf0ec;
 
   /* Syntax Highlighting — Dark (on --bg-code: #080a08) */
   --syntax-comment: #768076;

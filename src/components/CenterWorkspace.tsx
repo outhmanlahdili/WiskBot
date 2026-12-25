@@ -53,7 +53,6 @@ import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
-import { ThinkingLoader } from "@/components/ui/thinking-loader-clean";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ApprovalCard } from "./ApprovalCard";
 import { BotAvatar } from "./BotAvatar";
@@ -61,6 +60,7 @@ import { InlineErrorCard } from "./InlineErrorCard";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { MessageActionMenu } from "./MessageActionMenu";
 import { ProviderLogo } from "./ProviderLogo";
+import { deriveWorkingPhase, extractReasoning, ThinkingStatus } from "./ThinkingStatus";
 import { ToolCallBlock } from "./ToolCallBlock";
 
 const COMPOSER_GLASS_OPTICS: GlassOptics = {
@@ -1056,24 +1056,37 @@ export function CenterWorkspace({
                                 ))}
                               </div>
                             )}
-                            {msg.content && (
-                              <div className="chat-bubble-row chat-bubble-row--assistant">
-                                <div className="chat-bubble chat-bubble--assistant">
-                                  <MarkdownMessage content={msg.content} />
-                                </div>
-                                <MessageActionMenu
-                                  content={msg.content}
-                                  placement="right"
-                                  canRetry={Boolean(retryPrompt)}
-                                  retryDisabled={isStreaming || sending || hasConfigError}
-                                  onRetry={
-                                    retryPrompt
-                                      ? () => void submitMessage(retryPrompt, false)
-                                      : undefined
-                                  }
-                                />
-                              </div>
-                            )}
+                            {msg.content && (() => {
+                              const parsed = extractReasoning(msg.content);
+                              return (
+                                <>
+                                  {parsed.reasoning.length > 0 && (
+                                    <ThinkingStatus
+                                      active={false}
+                                      reasoning={parsed.reasoning}
+                                    />
+                                  )}
+                                  {parsed.answer.length > 0 && (
+                                    <div className="chat-bubble-row chat-bubble-row--assistant">
+                                      <div className="chat-bubble chat-bubble--assistant">
+                                        <MarkdownMessage content={parsed.answer} />
+                                      </div>
+                                      <MessageActionMenu
+                                        content={parsed.answer}
+                                        placement="right"
+                                        canRetry={Boolean(retryPrompt)}
+                                        retryDisabled={isStreaming || sending || hasConfigError}
+                                        onRetry={
+                                          retryPrompt
+                                            ? () => void submitMessage(retryPrompt, false)
+                                            : undefined
+                                        }
+                                      />
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
                         )}
                       </div>
@@ -1082,62 +1095,73 @@ export function CenterWorkspace({
                 );
               })}
 
-              {isStreaming && (
-                <article className="chat-msg chat-msg--assistant chat-msg--streaming">
-                  <div className="chat-msg__avatar">
-                    <BotAvatar
-                      avatarId={avatarId}
-                      name={displayName}
-                      size="sm"
-                      mood={pendingApproval ? "approval" : "thinking"}
-                      decorative
-                    />
-                  </div>
-                  <div className="chat-msg__stack">
-                    <div className="chat-msg__assistant-content">
-                      {streamingTools.length > 0 && (
-                        <div className="tool-block-list">
-                          {streamingTools.map((tc) => (
-                            <ToolCallBlock
-                              key={tc.id}
-                              record={tc}
-                              onOpenMemory={() => onOpenInspectorTab("memory")}
-                            />
-                          ))}
-                        </div>
-                      )}
-                      {pendingApproval && (
-                        <ApprovalCard
-                          request={pendingApproval}
-                          submitting={submittingApprovalId === pendingApproval.request_id}
-                          onDecide={onResolveApproval}
-                        />
-                      )}
-                      {!pendingApproval && (
-                        <div>
-                          <ThinkingLoader
-                            phases={["Thinking", "Reading tool result"]}
-                            phase={streamingTools.length > 0 ? 1 : 0}
-                            done={visibleStreamText.length > 0}
-                            size="sm"
-                            variant="pill"
-                          />
-                        </div>
-                      )}
-                      {visibleStreamText.length > 0 && (
-                        <div className="chat-bubble-row chat-bubble-row--assistant">
-                          <div className="chat-bubble chat-bubble--assistant streaming-body">
-                            <MarkdownMessage
-                              content={visibleStreamText}
-                              streaming={!pendingApproval}
-                            />
-                          </div>
-                        </div>
-                      )}
+              {isStreaming && (() => {
+                const streamParsed = extractReasoning(visibleStreamText);
+                const workingPhase = deriveWorkingPhase({
+                  streamingText,
+                  streamingTools,
+                  reasoningActive: streamParsed.reasoningActive,
+                });
+                const showThinking =
+                  !pendingApproval &&
+                  (streamParsed.answer.length === 0 || streamParsed.reasoning.length > 0);
+                const thinkingActive =
+                  streamParsed.answer.length === 0 || streamParsed.reasoningActive;
+
+                return (
+                  <article className="chat-msg chat-msg--assistant chat-msg--streaming">
+                    <div className="chat-msg__avatar">
+                      <BotAvatar
+                        avatarId={avatarId}
+                        name={displayName}
+                        size="sm"
+                        mood={pendingApproval ? "approval" : "thinking"}
+                        decorative
+                      />
                     </div>
-                  </div>
-                </article>
-              )}
+                    <div className="chat-msg__stack">
+                      <div className="chat-msg__assistant-content">
+                        {streamingTools.length > 0 && (
+                          <div className="tool-block-list">
+                            {streamingTools.map((tc) => (
+                              <ToolCallBlock
+                                key={tc.id}
+                                record={tc}
+                                onOpenMemory={() => onOpenInspectorTab("memory")}
+                              />
+                            ))}
+                          </div>
+                        )}
+                        {pendingApproval && (
+                          <ApprovalCard
+                            request={pendingApproval}
+                            submitting={submittingApprovalId === pendingApproval.request_id}
+                            onDecide={onResolveApproval}
+                          />
+                        )}
+                        {showThinking && (
+                          <ThinkingStatus
+                            active={thinkingActive}
+                            phase={workingPhase}
+                            reasoning={streamParsed.reasoning}
+                            reasoningActive={streamParsed.reasoningActive}
+                          />
+                        )}
+                        {streamParsed.answer.length > 0 && (
+                          <div className="chat-bubble-row chat-bubble-row--assistant">
+                            <div className="chat-bubble chat-bubble--assistant streaming-body">
+                              <MarkdownMessage
+                                content={streamParsed.answer}
+                                streaming={!pendingApproval}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })()}
 
               {streamError && !isStreaming && (
                 <InlineErrorCard
