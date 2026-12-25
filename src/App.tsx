@@ -145,6 +145,7 @@ export function App() {
   const [configSyncVersion, setConfigSyncVersion] = useState(0);
   const [memorySyncVersion, setMemorySyncVersion] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
+  const [focusWorkspaceNonce, setFocusWorkspaceNonce] = useState(0);
   const [inspectorDirty, setInspectorDirty] = useState(false);
   const [rawConfigError, setRawConfigError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -1387,6 +1388,12 @@ export function App() {
           setInspectorOpen(true);
           window.localStorage.setItem("wiskbot-inspector", "open");
         }}
+        onOpenWorkspaceSettings={() => {
+          setInspectorTab("details");
+          setInspectorOpen(true);
+          window.localStorage.setItem("wiskbot-inspector", "open");
+          setFocusWorkspaceNonce((n) => n + 1);
+        }}
         onSendMessage={handleSendMessage}
         onStopGeneration={handleStopGeneration}
         onClearHistory={handleClearHistory}
@@ -1411,6 +1418,7 @@ export function App() {
           configSyncVersion={configSyncVersion}
           memorySyncVersion={memorySyncVersion}
           activeTab={inspectorTab}
+          focusWorkspaceNonce={focusWorkspaceNonce}
           busy={busy}
           rawConfigError={rawConfigError}
           providers={providerSettings}

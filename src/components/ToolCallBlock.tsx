@@ -17,9 +17,22 @@ import type { ToolCallRecord } from "../types/bot";
 interface ToolCallBlockProps {
   record: ToolCallRecord;
   onOpenMemory?: () => void;
+  onOpenWorkspace?: () => void;
 }
 
 type ToolTone = "ok" | "warn" | "error" | "muted";
+
+interface ToolAction {
+  label: string;
+  kind: "workspace" | "memory";
+}
+
+interface ToolNotice {
+  tone: "warn" | "error";
+  message: string;
+  isPre: boolean;
+  action?: ToolAction;
+}
 
 interface ToolDisplayMeta {
   verb: string;
@@ -30,6 +43,7 @@ interface ToolDisplayMeta {
   statusTail?: string;
   tone: ToolTone;
   errorText?: string;
+  notice?: ToolNotice;
 }
 
 function parseFirstLine(preview: string, prefix: RegExp): string | undefined {
@@ -51,32 +65,83 @@ function parseMemoryPreview(preview: string): { isReplace: boolean; body?: strin
   return { isReplace, body: body || undefined };
 }
 
+function cleanSingleLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function classifyToolNotice(record: ToolCallRecord, rawError: string): ToolNotice {
+  const trimmed = rawError.trim();
+
+  if (/no allowed workspace folder/i.test(trimmed)) {
+    return {
+      tone: "warn",
+      message: "No workspace folder is set for this bot yet.",
+      isPre: false,
+      action: { label: "Choose workspace", kind: "workspace" },
+    };
+  }
+
+  if (/outside.*workspace|escapes.*workspace|must be relative|path traversal|\.git/i.test(trimmed)) {
+    return {
+      tone: "error",
+      message: cleanSingleLine(trimmed),
+      isPre: false,
+      action: { label: "Check workspace", kind: "workspace" },
+    };
+  }
+
+  if (
+    /disabled|denied by policy|permission/i.test(trimmed) ||
+    record.decision === "blocked"
+  ) {
+    return {
+      tone: "warn",
+      message: cleanSingleLine(trimmed),
+      isPre: false,
+      action: { label: "Edit permissions", kind: "workspace" },
+    };
+  }
+
+  return {
+    tone: "error",
+    message: trimmed,
+    isPre: trimmed.includes("\n") || trimmed.length > 220,
+    action:
+      record.tool === "update_memory"
+        ? { label: "Open MEMORY.md", kind: "memory" }
+        : undefined,
+  };
+}
+
 function describeTool(record: ToolCallRecord): ToolDisplayMeta {
   let tone: ToolTone = "ok";
   let statusTail: string | undefined;
   let errorText: string | undefined;
+  let notice: ToolNotice | undefined;
 
   if (record.decision === "denied") {
     tone = "muted";
     statusTail = "Denied";
   } else if (record.decision === "blocked") {
-    tone = "error";
-    statusTail = "Blocked";
     errorText = record.output || "Blocked by workspace policy.";
+    notice = classifyToolNotice(record, errorText);
+    tone = notice.tone;
+    statusTail = "Blocked";
   } else if (record.decision === "queued") {
     tone = "warn";
     statusTail = "Queued";
   } else if (!record.ok) {
-    tone = "error";
-    statusTail = "Failed";
     errorText = record.output || "The tool returned an error.";
+    notice = classifyToolNotice(record, errorText);
+    tone = notice.tone;
+    statusTail = "Failed";
   }
 
   switch (record.tool) {
     case "update_memory": {
       const { isReplace, body } = parseMemoryPreview(record.arguments_preview);
       const verb =
-        tone === "error"
+        tone === "error" || (tone === "warn" && errorText)
           ? "Couldn't update memory"
           : isReplace
             ? "Updated memory"
@@ -89,18 +154,20 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         statusTail,
         tone,
         errorText,
+        notice,
       };
     }
     case "read_file": {
       const path = parseFirstLine(record.arguments_preview, /^Path(?:\s*\([^)]*\))?:\s*(.+)$/i);
       return {
-        verb: tone === "error" ? "Couldn't read" : "Read",
+        verb: errorText ? "Couldn't read" : "Read",
         target: path,
         body: tone === "ok" ? record.output : undefined,
         icon: FileText,
         statusTail,
         tone,
         errorText,
+        notice,
       };
     }
     case "write_file": {
@@ -109,19 +176,20 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
       const body = sep >= 0 ? record.arguments_preview.slice(sep + 2) : record.output;
       const match = header.match(/^Path:\s*(.+?)(?:\s*\(\d+\s*bytes,\s*\d+\s*lines?\))?$/i);
       return {
-        verb: tone === "error" ? "Couldn't write" : "Wrote",
+        verb: errorText ? "Couldn't write" : "Wrote",
         target: match?.[1]?.trim() || header || undefined,
         body: body || undefined,
         icon: FileEdit,
         statusTail,
         tone,
         errorText,
+        notice,
       };
     }
     case "run_command": {
       const command = parseFirstLine(record.arguments_preview, /^Command:\s*(.+)$/i);
       return {
-        verb: tone === "error" ? "Command failed" : "Ran",
+        verb: errorText ? "Command failed" : "Ran",
         target: command,
         body: record.output || undefined,
         isCommand: true,
@@ -129,18 +197,20 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         statusTail: statusTail === "Failed" ? undefined : statusTail,
         tone,
         errorText,
+        notice,
       };
     }
     case "list_dir": {
       const dir = parseFirstLine(record.arguments_preview, /^Directory:\s*(.+)$/i);
       return {
-        verb: tone === "error" ? "Couldn't list" : "Listed",
+        verb: errorText ? "Couldn't list" : "Listed",
         target: dir,
         body: tone === "ok" ? record.output || "(empty)" : undefined,
         icon: FolderOpen,
         statusTail,
         tone,
         errorText,
+        notice,
       };
     }
     default: {
@@ -153,16 +223,21 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         statusTail,
         tone,
         errorText,
+        notice,
       };
     }
   }
 }
 
 /**
- * Native WiskBot inline disclosure row inspired by DuskBot's ActivityRun, AppuBot's ToolRow,
- * and OpenBot's lazy-mounted ToolLine — quiet at rest, hairline detail panel on open.
+ * Native WiskBot inline disclosure row inspired by Apple HIG, Linear, and DuskBot/AppuBot.
+ * Keeps errors unified in a single actionable card with a quiet icon-only copy button.
  */
-export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
+export function ToolCallBlock({
+  record,
+  onOpenMemory,
+  onOpenWorkspace,
+}: ToolCallBlockProps) {
   const meta = describeTool(record);
   const startOpen = record.decision === "queued";
   const [open, setOpen] = useState(startOpen);
@@ -176,7 +251,11 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
     };
   }, []);
 
-  const hasBody = Boolean(meta.body || meta.errorText || (record.tool === "update_memory" && onOpenMemory));
+  const hasBody = Boolean(
+    meta.body ||
+      meta.notice ||
+      (record.tool === "update_memory" && onOpenMemory),
+  );
   const Icon = meta.icon;
   const copyValue = meta.errorText ?? meta.body ?? meta.target ?? "";
 
@@ -197,6 +276,15 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
       })
       .catch(() => {});
   }
+
+  const actionHandler =
+    meta.notice?.action?.kind === "workspace"
+      ? onOpenWorkspace
+      : meta.notice?.action?.kind === "memory"
+        ? onOpenMemory
+        : undefined;
+  const ActionIcon =
+    meta.notice?.action?.kind === "workspace" ? FolderOpen : Brain;
 
   return (
     <div
@@ -241,56 +329,87 @@ export function ToolCallBlock({ record, onOpenMemory }: ToolCallBlockProps) {
 
       {drawn && open && hasBody && (
         <div className="tool-event__body">
-          {record.tool === "update_memory" ? (
-            <>
-              {meta.body && <p className="tool-event__memory-text">{meta.body}</p>}
-              {meta.errorText && <p className="tool-event__error">{meta.errorText}</p>}
-              {onOpenMemory && (
-                <div className="tool-event__actions">
+          {meta.notice ? (
+            <div className="tool-event__notice" data-tone={meta.notice.tone}>
+              <div className="tool-event__notice-row">
+                {meta.notice.isPre ? (
+                  <pre className="tool-event__notice-pre">
+                    <code>{meta.notice.message}</code>
+                  </pre>
+                ) : (
+                  <p className="tool-event__notice-text">{meta.notice.message}</p>
+                )}
+                {copyValue && (
                   <button
                     type="button"
-                    className="tool-event__action-btn"
-                    onClick={onOpenMemory}
+                    className="tool-event__icon-btn"
+                    onClick={handleCopy}
+                    aria-label={copied ? "Copied" : "Copy error details"}
+                    title={copied ? "Copied" : "Copy"}
                   >
-                    Open MEMORY.md
+                    {copied ? (
+                      <Check size={13} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+              </div>
+              {meta.notice.action && actionHandler && (
+                <div className="tool-event__notice-actions">
+                  <button
+                    type="button"
+                    className="tool-event__inline-btn"
+                    onClick={actionHandler}
+                  >
+                    <ActionIcon size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{meta.notice.action.label}</span>
                   </button>
                 </div>
               )}
-            </>
+            </div>
+          ) : record.tool === "update_memory" ? (
+            <div className="tool-event__memory-card">
+              {meta.body && <p className="tool-event__memory-text">{meta.body}</p>}
+              {onOpenMemory && (
+                <div className="tool-event__notice-actions">
+                  <button
+                    type="button"
+                    className="tool-event__inline-btn"
+                    onClick={onOpenMemory}
+                  >
+                    <Brain size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <span>Open MEMORY.md</span>
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
-            <>
-              {(meta.target || copyValue) && (
-                <div className="tool-event__body-head">
+            meta.body && (
+              <div className="tool-event__output-card">
+                <div className="tool-event__output-head">
                   <span className="tool-event__body-target">{meta.target || record.tool}</span>
                   {copyValue && (
                     <button
                       type="button"
-                      className="tool-event__copy-btn"
+                      className="tool-event__icon-btn"
                       onClick={handleCopy}
                       aria-label={copied ? "Copied" : "Copy output"}
+                      title={copied ? "Copied" : "Copy"}
                     >
                       {copied ? (
                         <Check size={13} strokeWidth={1.5} aria-hidden="true" />
                       ) : (
                         <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
                       )}
-                      <span>{copied ? "Copied" : "Copy"}</span>
                     </button>
                   )}
                 </div>
-              )}
-              {meta.errorText ? (
-                <pre className="tool-event__pre tool-event__pre--error">
-                  <code>{meta.errorText}</code>
+                <pre className="tool-event__pre">
+                  <code>{meta.body}</code>
                 </pre>
-              ) : (
-                meta.body && (
-                  <pre className="tool-event__pre">
-                    <code>{meta.body}</code>
-                  </pre>
-                )
-              )}
-            </>
+              </div>
+            )
           )}
         </div>
       )}

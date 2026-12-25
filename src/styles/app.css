@@ -677,12 +677,19 @@ h4,
   align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 12px;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--popup-highlight);
   font-size: 13px;
+}
+
+.banner code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-card-subtle);
+  font-size: 12px;
+  font-family: var(--font-sans);
 }
 
 .banner--error {
@@ -5918,6 +5925,10 @@ button.creator-btn--primary:disabled {
   align-items: flex-start;
 }
 
+.chat-msg__assistant-content > .tool-block-list:first-child {
+  padding-top: 3px;
+}
+
 .chat-prose {
   width: 100%;
   max-width: 68ch;
@@ -6567,6 +6578,7 @@ textarea.composer-pill__input:focus-visible {
 
 .tool-event[data-open="true"] {
   width: 100%;
+  max-width: min(58ch, 100%);
 }
 
 .tool-event__trigger {
@@ -6681,12 +6693,153 @@ textarea.composer-pill__input:focus-visible {
 
 .tool-event__body {
   width: 100%;
-  margin: 4px 0 6px 7px;
-  padding: 4px 0 4px 14px;
+  margin: 4px 0 6px 6px;
+  padding: 2px 0 2px 12px;
   border-left: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
+  gap: 6px;
+}
+
+.tool-event__notice {
+  width: 100%;
+  padding: 10px 10px 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.tool-event__notice[data-tone="warn"] {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+}
+
+.tool-event__notice-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: 8px;
+}
+
+.tool-event__notice-text {
+  margin: 0;
+  padding-top: 2px;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--danger-text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1;
+}
+
+.tool-event__notice[data-tone="warn"] .tool-event__notice-text {
+  color: var(--warning-text);
+}
+
+.tool-event__notice-pre {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  max-height: 190px;
+  overflow: auto;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--danger-text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool-event__notice-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tool-event__inline-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--tactile-raised-border);
+  border-radius: 7px;
+  background: var(--tactile-raised-bg);
+  box-shadow: var(--tactile-raised-shadow);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.tool-event__inline-btn:hover {
+  background: var(--tactile-raised-bg-hover);
+  box-shadow: var(--tactile-raised-shadow-hover);
+}
+
+.tool-event__inline-btn:active {
+  background: var(--tactile-raised-bg-pressed);
+  box-shadow: var(--tactile-raised-shadow-pressed);
+}
+
+.tool-event__inline-btn:focus {
+  outline: none;
+}
+
+.tool-event__inline-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.tool-event__icon-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  outline: none;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.tool-event__icon-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.tool-event__icon-btn:focus {
+  outline: none;
+}
+
+.tool-event__icon-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.tool-event__memory-card {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
 .tool-event__memory-text {
@@ -6698,54 +6851,21 @@ textarea.composer-pill__input:focus-visible {
   overflow-wrap: anywhere;
 }
 
-.tool-event__error {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--danger-text);
+.tool-event__output-card {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--code-inset-border);
+  background: var(--bg-code-inset);
+  overflow: hidden;
 }
 
-.tool-event__actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.tool-event__action-btn,
-.tool-event__copy-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
-}
-
-.tool-event__action-btn:hover,
-.tool-event__copy-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.tool-event__action-btn:focus-visible,
-.tool-event__copy-btn:focus-visible {
-  outline: 2px solid var(--border-focus);
-  outline-offset: 1px;
-}
-
-.tool-event__body-head {
+.tool-event__output-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--code-inset-border);
 }
 
 .tool-event__body-target {
@@ -6754,7 +6874,8 @@ textarea.composer-pill__input:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-  color: var(--text-muted);
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .tool-event__pre {
@@ -6762,9 +6883,8 @@ textarea.composer-pill__input:focus-visible {
   max-height: 220px;
   overflow: auto;
   padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-code);
+  border: 0;
+  background: transparent;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 12px;
@@ -6773,7 +6893,25 @@ textarea.composer-pill__input:focus-visible {
   overflow-wrap: anywhere;
 }
 
-.tool-event__pre--error {
+.provider-acc-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.provider-acc-notice svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.provider-acc-notice[data-tone="error"] {
   border-color: var(--danger-border);
   background: var(--danger-bg);
   color: var(--danger-text);
@@ -6878,6 +7016,11 @@ textarea.composer-pill__input:focus-visible {
   color: var(--text-primary);
 }
 
+.approval-card__copy-btn:focus,
+.inline-error-card__close:focus {
+  outline: none;
+}
+
 .approval-card__copy-btn:focus-visible,
 .inline-error-card__close:focus-visible {
   outline: 2px solid var(--border-focus);
@@ -6937,6 +7080,14 @@ textarea.composer-pill__input:focus-visible {
   border-radius: 14px;
   background: var(--bg-surface);
   overflow: hidden;
+}
+
+.inline-error-card[data-tone="danger"] {
+  border-color: var(--danger-border);
+}
+
+.inline-error-card[data-tone="warning"] {
+  border-color: var(--warning-border);
 }
 
 .inline-error-card__head {
@@ -6999,8 +7150,19 @@ textarea.composer-pill__input:focus-visible {
   margin: 0 16px 12px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: var(--bg-bubble);
-  border: 1px solid var(--border-subtle);
+  background: var(--bg-code-inset);
+  border: 1px solid var(--code-inset-border);
+}
+
+.inline-error-card__picker button {
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+.inline-error-card__picker button > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .inline-error-card__footer {
@@ -7039,6 +7201,10 @@ textarea.composer-pill__input:focus-visible {
 .inline-error-card__details-toggle:hover {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
+}
+
+.inline-error-card__details-toggle:focus {
+  outline: none;
 }
 
 .inline-error-card__details-toggle:focus-visible {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -675,7 +676,14 @@ export function SettingsModal({
             )}
 
             {health && !health.available && (
-              <p className="provider-acc-message">{health.status_message}</p>
+              <div
+                className="provider-acc-notice"
+                role={health.auth_error ? "alert" : "status"}
+                data-tone={health.auth_error ? "error" : "warn"}
+              >
+                <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
+                <span>{health.status_message}</span>
+              </div>
             )}
 
             <div className="provider-row__footer">

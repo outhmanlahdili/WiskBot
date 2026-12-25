@@ -189,6 +189,7 @@ interface ChatMessageItemProps {
   retryDisabled: boolean;
   onRetry: (prompt: string) => void;
   onOpenMemory: () => void;
+  onOpenWorkspace: () => void;
 }
 
 const ChatMessageItem = memo(function ChatMessageItem({
@@ -203,6 +204,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   retryDisabled,
   onRetry,
   onOpenMemory,
+  onOpenWorkspace,
 }: ChatMessageItemProps) {
   const parsed = useMemo(
     () => (msg.role === "assistant" && msg.content ? extractReasoning(msg.content) : null),
@@ -258,6 +260,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                       key={tc.id}
                       record={tc}
                       onOpenMemory={onOpenMemory}
+                      onOpenWorkspace={onOpenWorkspace}
                     />
                   ))}
                 </div>
@@ -319,6 +322,7 @@ interface CenterWorkspaceProps {
   onOpenNewBot: () => void;
   onOpenProviderSettings: () => void;
   onOpenInspectorTab: (tab: InspectorTab) => void;
+  onOpenWorkspaceSettings: () => void;
   onSendMessage: (content: string) => Promise<boolean>;
   onStopGeneration: () => Promise<void>;
   onClearHistory: () => Promise<void>;
@@ -365,6 +369,7 @@ export function CenterWorkspace({
   onOpenNewBot,
   onOpenProviderSettings,
   onOpenInspectorTab,
+  onOpenWorkspaceSettings,
   onSendMessage,
   onStopGeneration,
   onClearHistory,
@@ -528,6 +533,10 @@ export function CenterWorkspace({
   const handleOpenMemory = useCallback(() => {
     onOpenInspectorTab("memory");
   }, [onOpenInspectorTab]);
+
+  const handleOpenWorkspace = useCallback(() => {
+    onOpenWorkspaceSettings();
+  }, [onOpenWorkspaceSettings]);
 
   const handleRetryPrompt = useCallback((prompt: string) => {
     void submitMessageRef.current(prompt, false);
@@ -1203,6 +1212,7 @@ export function CenterWorkspace({
                   retryDisabled={isStreaming || sending || hasConfigError}
                   onRetry={handleRetryPrompt}
                   onOpenMemory={handleOpenMemory}
+                  onOpenWorkspace={handleOpenWorkspace}
                 />
               ))}
 
@@ -1238,6 +1248,7 @@ export function CenterWorkspace({
                                 key={tc.id}
                                 record={tc}
                                 onOpenMemory={handleOpenMemory}
+                                onOpenWorkspace={handleOpenWorkspace}
                               />
                             ))}
                           </div>

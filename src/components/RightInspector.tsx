@@ -117,6 +117,7 @@ interface RightInspectorProps {
   configSyncVersion: number;
   memorySyncVersion: number;
   activeTab: InspectorTab;
+  focusWorkspaceNonce?: number;
   busy: boolean;
   rawConfigError: string | null;
   providers?: ProviderSettingsSummary[];
@@ -139,6 +140,7 @@ export function RightInspector({
   configSyncVersion,
   memorySyncVersion,
   activeTab,
+  focusWorkspaceNonce = 0,
   busy,
   rawConfigError,
   providers,
@@ -201,6 +203,27 @@ export function RightInspector({
       setRoutinesActive(false);
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    if (!focusWorkspaceNonce || focusWorkspaceNonce <= 0) return;
+    setRoutinesActive(false);
+    onTabChange("details");
+    setExpandedGroup("workspace");
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const input = document.getElementById("bot-workspace-input") as HTMLInputElement | null;
+        if (input) {
+          input.scrollIntoView({ behavior: "smooth", block: "center" });
+          input.focus();
+        }
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [focusWorkspaceNonce, onTabChange]);
 
   const primarySection: PrimarySection =
     activeTab === "details" ? (routinesActive ? "routines" : "details") : "files";

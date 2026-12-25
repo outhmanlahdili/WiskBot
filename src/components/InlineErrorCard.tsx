@@ -25,6 +25,14 @@ interface ClassifiedError {
 
 function classifyError(message: string, botName: string): ClassifiedError {
   const m = message.toLowerCase();
+  if (/401|403|api.?key|unauthoriz|invalid.?key|authentication|credential/i.test(m)) {
+    return {
+      title: "API key required",
+      guidance: "Add or update your key in Providers & keys, or switch to another provider below.",
+      tone: "warning",
+      icon: ShieldAlert,
+    };
+  }
   if (/rate.?limit|\b429\b|quota|too many requests/.test(m)) {
     return {
       title: "Rate limit reached",
@@ -136,11 +144,11 @@ export function InlineErrorCard({
       </div>
 
       <div className="inline-error-card__picker">
-        <div className="min-w-[160px] flex-1">
+        <div className="min-w-[150px] flex-[0.85]">
           <GlassSelect
             label="Provider"
             placeholder="Switch provider"
-            className="w-full"
+            className="w-full min-w-0"
             tempo="quick"
             disabled={busy}
             value={activeProvider}
@@ -175,11 +183,11 @@ export function InlineErrorCard({
             ]}
           />
         </div>
-        <div className="min-w-[180px] flex-1">
+        <div className="min-w-[200px] flex-[1.5]">
           <GlassSelect
             label="Model"
             placeholder="Switch model"
-            className="w-full"
+            className="w-full min-w-0"
             tempo="quick"
             disabled={busy}
             value={activeModel}
@@ -188,7 +196,7 @@ export function InlineErrorCard({
             }}
             options={modelChoices.map((m) => ({
               value: m,
-              label: <span className="truncate">{m}</span>,
+              label: <span className="block max-w-full truncate">{m}</span>,
             }))}
           />
         </div>
