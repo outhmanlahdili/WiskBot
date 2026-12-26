@@ -97,6 +97,7 @@ import type {
   ProviderHealth,
   ProviderSettingsSummary,
   QueuedApproval,
+  ReasoningEffort,
   ToolApprovalClearedEvent,
   ToolApprovalRequest,
   ToolCallRecord,
@@ -108,6 +109,7 @@ import type {
 interface StreamBuffer {
   streamId: string;
   text: string;
+  reasoning: string;
   tools: ToolCallRecord[];
 }
 
@@ -453,7 +455,7 @@ export function App() {
     if (!isTauriRuntime()) return;
     let active = true;
     const unlisteners: Array<() => void> = [];
-    const pendingDeltas: Record<string, { streamId: string; delta: string }> = {};
+    const pendingDeltas: Record<string, { streamId: string; delta: string; reasoning: string }> = {};
     let deltaRafId: number | null = null;
 
     const flushPendingDeltas = () => {
@@ -468,7 +470,7 @@ export function App() {
       }
       setStreamingByBot((prev) => {
         let next: typeof prev | null = null;
-        for (const [botId, { streamId, delta }] of entries) {
+        for (const [botId, { streamId, delta, reasoning }] of entries) {
           const base = next ?? prev;
           const current = base[botId];
           if (current && current.streamId !== streamId) continue;
@@ -476,6 +478,7 @@ export function App() {
           next[botId] = {
             streamId,
             text: (current?.text ?? "") + delta,
+            reasoning: (current?.reasoning ?? "") + reasoning,
             tools: current?.tools ?? [],
           };
         }
@@ -486,13 +489,14 @@ export function App() {
     async function subscribe() {
       const u1 = await listen<ChatStreamChunkEvent>("chat-stream-chunk", (event) => {
         if (!active) return;
-        const { conversation_id, stream_id, delta } = event.payload;
+        const { conversation_id, stream_id, delta, reasoning_delta } = event.payload;
         if (finishedStreamsRef.current.has(stream_id)) return;
         const queued = pendingDeltas[conversation_id];
         if (queued && queued.streamId !== stream_id) return;
         pendingDeltas[conversation_id] = {
           streamId: stream_id,
           delta: (queued?.delta ?? "") + delta,
+          reasoning: (queued?.reasoning ?? "") + (reasoning_delta ?? ""),
         };
         if (deltaRafId === null) {
           deltaRafId = window.requestAnimationFrame(flushPendingDeltas);
@@ -514,7 +518,7 @@ export function App() {
           if (!current || current.streamId !== stream_id) return prev;
           return {
             ...prev,
-            [conversation_id]: { ...current, text: "" },
+            [conversation_id]: { ...current, text: "", reasoning: "" },
           };
         });
       });
@@ -537,6 +541,7 @@ export function App() {
             [conversation_id]: {
               streamId: stream_id,
               text: current?.text ?? "",
+              reasoning: current?.reasoning ?? "",
               tools: [...(current?.tools ?? []), record],
             },
           };
@@ -1118,7 +1123,7 @@ export function App() {
             }
             return {
               ...prev,
-              [thread]: { streamId: ack.stream_id, text: "", tools: [] },
+              [thread]: { streamId: ack.stream_id, text: "", reasoning: "", tools: [] },
             };
           });
         }
@@ -1187,7 +1192,7 @@ export function App() {
   }, [activeBot, showToast]);
 
   const handleSwitchModel = useCallback(
-    async (provider: string, modelId: string) => {
+    async (provider: string, modelId: string, reasoningEffort?: ReasoningEffort) => {
       if (!activeBot?.config || !isTauriRuntime()) return;
       const cfg = activeBot.config;
       const switchingProvider = provider !== cfg.model.provider;
@@ -1204,6 +1209,7 @@ export function App() {
           provider,
           model_id: modelId,
           base_url: nextBaseUrl,
+          reasoning_effort: reasoningEffort ?? cfg.model.reasoning_effort ?? "low",
         },
         permissions: cfg.permissions,
         schedule: cfg.schedule,
@@ -1602,6 +1608,7 @@ export function App() {
   const activeMessages = messagesByBot[thread] ?? [];
   const activeStream = streamingByBot[thread] ?? null;
   const activeStreamingText = activeStream ? activeStream.text : null;
+  const activeStreamingReasoning = activeStream ? activeStream.reasoning : "";
   const activeStreamingTools = activeStream ? activeStream.tools : [];
   const rawPendingApproval = approvalByBot[thread] ?? null;
   const activePendingApproval =
@@ -1715,6 +1722,7 @@ export function App() {
         sendKeyMode={sendKeyMode}
         messages={activeMessages}
         streamingText={activeStreamingText}
+        streamingReasoning={activeStreamingReasoning}
         streamingTools={activeStreamingTools}
         pendingApproval={activePendingApproval}
         submittingApprovalId={submittingApprovalId}
@@ -1754,9 +1762,9 @@ export function App() {
         onSendMessage={handleSendMessage}
         onStopGeneration={handleStopGeneration}
         onClearHistory={handleClearHistory}
-        onSwitchModel={async (provider, modelId) => {
+        onSwitchModel={async (provider, modelId, reasoningEffort) => {
           handleDismissStreamError(thread);
-          await handleSwitchModel(provider, modelId);
+          await handleSwitchModel(provider, modelId, reasoningEffort);
         }}
         onRefreshProviderHealth={() =>
           refreshProviderHealth(activeProviderName, activeBot?.config?.model.base_url)

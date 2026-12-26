@@ -122,6 +122,7 @@ mod tests {
                     base_url: None,
                     api_key: api_key.clone(),
                     temperature: 0.2,
+                    reasoning_effort: wiskbot_core::ReasoningEffort::Low,
                 };
                 let messages = vec![
                     wiskbot_core::ProviderMessage {
@@ -233,6 +234,7 @@ mod tests {
                     base_url: None,
                     api_key: api_key.clone(),
                     temperature: 0.2,
+                    reasoning_effort: wiskbot_core::ReasoningEffort::Low,
                 };
                 let msgs = vec![
                     wiskbot_core::ProviderMessage {
@@ -331,6 +333,7 @@ mod tests {
                 base_url: None,
                 api_key: api_key.clone(),
                 temperature: 0.2,
+                reasoning_effort: wiskbot_core::ReasoningEffort::Low,
             };
             let turn2_msgs = vec![
                 wiskbot_core::ProviderMessage {

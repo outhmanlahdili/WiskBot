@@ -18,13 +18,15 @@ use wiskbot_core::{
     evaluate_tool_policy, execute_command_tool, execute_sync_tool, is_builtin_provider,
     next_run_after, parse_schedule_expr, parse_tool_call_from_response,
     prepare_chat, provider_requires_api_key, resolve_and_validate_provider_url,
-    stream_chat, strip_verbatim_prefix, validate_bot_id, validate_model_id, validate_request_id,
+    stream_chat_with_events, strip_verbatim_prefix, validate_bot_id, validate_model_id,
+    validate_request_id,
     verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, AuditEntry, BotDetails,
     BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
     CreateBotRequest, CustomProviderConfig, DaemonBotStatus, DaemonRoutineStatus,
     DaemonStatusResponse, ErrorPayload, ExecutionTarget, PolicyVerdict, ProviderApiFormat,
     ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, ProviderStore,
-    QueuedApproval, ResolveQueuedApprovalResponse, ScheduleValidationResult, ToolCallRecord,
+    QueuedApproval, ResolveQueuedApprovalResponse, ScheduleValidationResult, StreamDelta,
+    ToolCallRecord,
     ToolRiskLevel, TriggerRunResponse, UpdateBotConfigRequest, UpsertCustomProviderRequest,
     WorkspaceInfo, KNOWN_PROVIDERS,
 };
@@ -82,6 +84,8 @@ struct ChatStreamChunkEvent {
     stream_id: String,
     bot_id: String,
     delta: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_delta: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1056,6 +1060,7 @@ pub async fn send_chat_message(
         api_key,
         requires_api_key: resolved.requires_api_key,
         temperature: cfg.model.temperature,
+        reasoning_effort: cfg.model.reasoning_effort,
     };
 
     let stream_id = format!("stream_{}", STREAM_SEQ.fetch_add(1, Ordering::Relaxed));
@@ -1121,20 +1126,34 @@ pub async fn send_chat_message(
             let bot_chunks = bot_id_bg.clone();
             let stream_chunks = stream_id_bg.clone();
 
-            let stream_res = stream_chat(
+            let stream_res = stream_chat_with_events(
                 &req_cfg,
                 &conversation_messages,
                 cancel_token.clone(),
-                |delta| {
-                    turn_accumulated.push_str(delta);
-                    let _ = events.emit(
-                        "chat-stream-chunk",
-                        ChatStreamChunkEvent {
-                            stream_id: stream_chunks.clone(),
-                            bot_id: bot_chunks.clone(),
-                            delta: delta.to_string(),
-                        },
-                    );
+                |event| match event {
+                    StreamDelta::Text(delta) => {
+                        turn_accumulated.push_str(&delta);
+                        let _ = events.emit(
+                            "chat-stream-chunk",
+                            ChatStreamChunkEvent {
+                                stream_id: stream_chunks.clone(),
+                                bot_id: bot_chunks.clone(),
+                                delta,
+                                reasoning_delta: None,
+                            },
+                        );
+                    }
+                    StreamDelta::Reasoning(reasoning) => {
+                        let _ = events.emit(
+                            "chat-stream-chunk",
+                            ChatStreamChunkEvent {
+                                stream_id: stream_chunks.clone(),
+                                bot_id: bot_chunks.clone(),
+                                delta: String::new(),
+                                reasoning_delta: Some(reasoning),
+                            },
+                        );
+                    }
                 },
             )
             .await;
@@ -2556,6 +2575,12 @@ pub async fn validate_schedule_expression(expr: String) -> ScheduleValidationRes
     }
 }
 
+fn is_reaction_symbol(inner: &str) -> bool {
+    !inner.is_empty()
+        && inner.len() <= 16
+        && !inner.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
 // A stop or transport error may split the leading reaction before its closing brackets.
 // Never publish a reaction from a partial turn, but keep any answer that already arrived.
 fn partial_answer(text: &str) -> &str {
@@ -2563,10 +2588,12 @@ fn partial_answer(text: &str) -> &str {
     if start.starts_with('[') && !start.contains('\n') {
         const PREFIX: &str = "[[react:";
         if PREFIX.starts_with(start)
-            || start.strip_prefix(PREFIX).is_some_and(|tail| {
-                ["👍]]", "🔥]]", "😂]]", "👀]]", "✅]]", "❤️]]"]
-                    .iter()
-                    .any(|end| end.starts_with(tail))
+            || start.strip_prefix(PREFIX).is_some_and(|raw_tail| {
+                let tail = raw_tail.trim_start();
+                let body = tail.strip_suffix("]]").or_else(|| tail.strip_suffix(']')).unwrap_or(tail);
+                let body = body.trim();
+                body.is_empty()
+                    || (body.len() <= 18 && !body.chars().any(|c| c.is_ascii_alphanumeric()))
             })
         {
             return "";
@@ -2577,10 +2604,22 @@ fn partial_answer(text: &str) -> &str {
 
 #[test]
 fn interrupted_reactions_keep_only_the_received_answer() {
-    for partial in ["[", "[[", " [[rea", "[[react:", "[[react:❤", "[[react:😂]", "[[react:👍]]"] {
-        assert_eq!(partial_answer(partial), "");
+    for partial in [
+        "[",
+        "[[",
+        " [[rea",
+        "[[react:",
+        "[[react: ",
+        "[[react: 👋",
+        "[[react:❤",
+        "[[react:😂]",
+        "[[react:👍]]",
+        "[[react: 👋]]",
+    ] {
+        assert_eq!(partial_answer(partial), "", "failed on {partial:?}");
     }
     assert_eq!(partial_answer("[[react:🔥]]\r\nBravo!"), "Bravo!");
+    assert_eq!(partial_answer("[[react: 👋]]\nWa alaykum assalam!"), "Wa alaykum assalam!");
     for text in ["Partial", "[[reference]]", "[[react:example", "Example\n[[rea"] {
         assert_eq!(partial_answer(text), text);
     }
@@ -2588,16 +2627,32 @@ fn interrupted_reactions_keep_only_the_received_answer() {
 
 fn split_reaction(text: &str) -> (Option<Reaction>, &str) {
     let (first, rest) = text.trim_start().split_once('\n').unwrap_or((text.trim(), ""));
-    let emoji = first.trim_end().strip_prefix("[[react:")
+    let Some(inner) = first
+        .trim_end()
+        .strip_prefix("[[react:")
         .and_then(|s| s.strip_suffix("]]"))
-        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.into())).ok());
-    if emoji.is_some() { (emoji, rest.trim_start_matches(['\r', '\n'])) } else { (None, text) }
+        .map(str::trim)
+    else {
+        return (None, text);
+    };
+    let emoji: Option<Reaction> = serde_json::from_value(serde_json::Value::String(inner.into())).ok();
+    if emoji.is_some() || is_reaction_symbol(inner) {
+        (emoji, rest.trim_start_matches(['\r', '\n']))
+    } else {
+        (None, text)
+    }
 }
 
 #[test]
 fn only_accept_one_leading_reaction_line() {
     assert_eq!(split_reaction("[[react:👍]]"), (Some(Reaction::Like), ""));
+    assert_eq!(split_reaction("[[react: 👍]]\nHi"), (Some(Reaction::Like), "Hi"));
     assert_eq!(split_reaction("[[react:🔥]]\r\nNice!"), (Some(Reaction::Fire), "Nice!"));
+    assert_eq!(
+        split_reaction("[[react: 👋]]\nWa alaykum assalam!"),
+        (None, "Wa alaykum assalam!")
+    );
+    assert_eq!(split_reaction("[[react: 👋]]"), (None, ""));
     for text in ["[[react:tool]]", "Example\n[[react:👍]]", "[[react:👍]] text"] {
         assert_eq!(split_reaction(text), (None, text));
     }

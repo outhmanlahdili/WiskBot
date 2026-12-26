@@ -65,11 +65,12 @@ import {
 } from "@/components/liquid-glass/glass-menu";
 import { Popover } from "radix-ui";
 import { ModelPickerField } from "./ModelPickerField";
+import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { Room } from "../types/bot";
+import type { ReasoningEffort, Room } from "../types/bot";
 import { roomAddress } from "@/lib/rooms";
 import { RoomHandoff } from "./RoomHandoff";
 import { ApprovalCard } from "./ApprovalCard";
@@ -256,11 +257,16 @@ function compactModelLabel(modelId: string): string {
   return readable.length > 28 ? `${readable.slice(0, 26)}…` : readable;
 }
 
-/** Strips raw fenced `wiskbot_tool` blocks from live streaming preview while an approval card is active. */
+const LEGACY_REACTION_LINE_RE = /^\s*\[\[react:\s*[^A-Za-z0-9\r\n\]]{1,16}\]\][ \t]*(?:\r?\n\s*|$)/;
+
+/** Strips raw fenced `wiskbot_tool` blocks and leading `[[react: ...]]` tags from live streaming preview. */
 function cleanStreamingPreview(text: string, hideToolBlock: boolean): string {
   const start = text.trimStart();
-  if (start && ("[[react:".startsWith(start) || /^\[\[react:[^\n]*$/.test(start))) return "";
-  text = text.replace(/^\s*\[\[react:(?:👍|🔥|😂|👀|✅|❤️)\]\][ \t]*\r?\n\s*/, "");
+  if (start && !start.includes("\n")) {
+    if ("[[react:".startsWith(start)) return "";
+    if (/^\[\[react:\s*[^A-Za-z0-9\r\n\]]{0,18}\]?\]?$/.test(start)) return "";
+  }
+  text = text.replace(LEGACY_REACTION_LINE_RE, "");
   if (!hideToolBlock) return text;
   const idx = text.indexOf("```wiskbot_tool");
   if (idx === -1) return text;
@@ -322,7 +328,10 @@ const ChatMessageItem = memo(function ChatMessageItem({
   onOpenWorkspace,
 }: ChatMessageItemProps) {
   const parsed = useMemo(
-    () => (msg.role === "assistant" && msg.content ? extractReasoning(msg.content) : null),
+    () =>
+      msg.role === "assistant" && msg.content
+        ? extractReasoning(msg.content.replace(LEGACY_REACTION_LINE_RE, ""))
+        : null,
     [msg.role, msg.content],
   );
 
@@ -428,6 +437,7 @@ interface CenterWorkspaceProps {
   sendKeyMode: SendKeyMode;
   messages: ChatMessage[];
   streamingText: string | null;
+  streamingReasoning?: string;
   streamingTools: ToolCallRecord[];
   pendingApproval: ToolApprovalRequest | null;
   submittingApprovalId: string | null;
@@ -455,7 +465,7 @@ interface CenterWorkspaceProps {
   onSendMessage: (content: string, handoffFrom?: string) => Promise<boolean>;
   onStopGeneration: () => Promise<void>;
   onClearHistory: () => Promise<void>;
-  onSwitchModel: (provider: string, modelId: string) => Promise<void>;
+  onSwitchModel: (provider: string, modelId: string, reasoningEffort?: ReasoningEffort) => Promise<void>;
   onRefreshProviderHealth: () => Promise<void>;
   onResolveApproval: (
     requestId: string,
@@ -483,6 +493,7 @@ export function CenterWorkspace({
   sendKeyMode,
   messages,
   streamingText,
+  streamingReasoning = "",
   streamingTools,
   pendingApproval,
   submittingApprovalId,
@@ -576,13 +587,22 @@ export function CenterWorkspace({
     () => extractReasoning(visibleStreamTextRaw),
     [visibleStreamTextRaw],
   );
+  const combinedStreamReasoning = useMemo(() => {
+    const a = streamingReasoning.trim();
+    const b = rawStreamParsed.reasoning.trim();
+    if (a && b) return `${a}\n\n${b}`;
+    return a || b;
+  }, [streamingReasoning, rawStreamParsed.reasoning]);
+  const streamReasoningActive =
+    (streamingReasoning.length > 0 && rawStreamParsed.answer.length === 0) ||
+    rawStreamParsed.reasoningActive;
   const smoothedStreamAnswer = useSmoothedStreamText(
     rawStreamParsed.answer,
     isStreaming && !pendingApproval,
   );
   const smoothedStreamReasoning = useSmoothedStreamText(
-    rawStreamParsed.reasoning,
-    isStreaming && rawStreamParsed.reasoningActive && !pendingApproval,
+    combinedStreamReasoning,
+    isStreaming && streamReasoningActive && !pendingApproval,
   );
 
   const setCurrentDraft = (value: string) => {
@@ -1089,6 +1109,26 @@ export function CenterWorkspace({
                         </>
                       )}
                     </div>
+                    <div className="field min-w-0">
+                      <span className="field__label">Thinking</span>
+                      <SegmentedControl<ReasoningEffort>
+                        size="sm"
+                        variant="tray"
+                        fullWidth
+                        disabled={hasConfigError || isStreaming || busy}
+                        aria-label="Thinking effort"
+                        value={bot?.config?.model.reasoning_effort ?? "low"}
+                        onChange={(next) =>
+                          void onSwitchModel(activeProvider, activeModel, next)
+                        }
+                        options={[
+                          { value: "off", label: "Off" },
+                          { value: "low", label: "Low" },
+                          { value: "medium", label: "Med" },
+                          { value: "high", label: "High" },
+                        ]}
+                      />
+                    </div>
                   </div>
                 </Popover.Content>
               </Popover.Portal>
@@ -1460,13 +1500,13 @@ export function CenterWorkspace({
                 const workingPhase = deriveWorkingPhase({
                   streamingText,
                   streamingTools,
-                  reasoningActive: rawStreamParsed.reasoningActive,
+                  reasoningActive: streamReasoningActive,
                 });
                 const showThinking =
                   !pendingApproval &&
                   (smoothedStreamAnswer.length === 0 || smoothedStreamReasoning.length > 0);
                 const thinkingActive =
-                  smoothedStreamAnswer.length === 0 || rawStreamParsed.reasoningActive;
+                  smoothedStreamAnswer.length === 0 || streamReasoningActive;
 
                 return (
                   <article className="chat-msg chat-msg--assistant chat-msg--streaming">
@@ -1507,7 +1547,7 @@ export function CenterWorkspace({
                             active={thinkingActive}
                             phase={workingPhase}
                             reasoning={smoothedStreamReasoning}
-                            reasoningActive={rawStreamParsed.reasoningActive}
+                            reasoningActive={streamReasoningActive}
                           />
                         )}
                         {smoothedStreamAnswer.length > 0 && (

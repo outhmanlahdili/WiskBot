@@ -29,6 +29,7 @@ import type {
   InspectorTab,
   PermissionMode,
   ProviderSettingsSummary,
+  ReasoningEffort,
   RoutineConfig,
   BotRoutineStatus,
   ScheduleValidationResult,
@@ -176,6 +177,7 @@ export function RightInspector({
   const [modelId, setModelId] = useState("llama3.2");
   const [baseUrl, setBaseUrl] = useState("http://localhost:11434");
   const [contextWindow, setContextWindow] = useState("8192");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("low");
   const [allowedRoot, setAllowedRoot] = useState("");
   const [readFiles, setReadFiles] = useState(true);
   const [updateMemoryMode, setUpdateMemoryMode] = useState<PermissionMode>("ask");
@@ -250,6 +252,7 @@ export function RightInspector({
     setModelId(cfg?.model.model_id ?? "llama3.2");
     setBaseUrl(cfg?.model.base_url ?? "");
     setContextWindow(String(cfg?.model.context_window ?? 8192));
+    setReasoningEffort(cfg?.model.reasoning_effort ?? "low");
     setAllowedRoot(cfg?.permissions.allowed_root ?? "");
     setReadFiles(cfg?.permissions.read_files ?? true);
     setUpdateMemoryMode(cfg?.permissions.update_memory ?? "ask");
@@ -354,6 +357,7 @@ export function RightInspector({
       modelId !== cfg.model.model_id ||
       baseUrl !== (cfg.model.base_url ?? "") ||
       contextWindow !== String(cfg.model.context_window ?? 8192) ||
+      reasoningEffort !== (cfg.model.reasoning_effort ?? "low") ||
       allowedRoot !== (cfg.permissions.allowed_root ?? "") ||
       readFiles !== cfg.permissions.read_files ||
       updateMemoryMode !== (cfg.permissions.update_memory ?? "ask") ||
@@ -372,6 +376,7 @@ export function RightInspector({
     modelId,
     baseUrl,
     contextWindow,
+    reasoningEffort,
     allowedRoot,
     readFiles,
     updateMemoryMode,
@@ -481,6 +486,7 @@ export function RightInspector({
         model_id: modelId.trim() || "llama3.2",
         base_url: baseUrl.trim() ? baseUrl.trim() : null,
         context_window: clampedCtx,
+        reasoning_effort: reasoningEffort,
       },
       permissions: {
         ...bot.config.permissions,
@@ -1061,6 +1067,24 @@ export function RightInspector({
                           onChange={(e) => setContextWindow(e.target.value)}
                         />
                       </div>
+                    </div>
+
+                    <div className="field">
+                      <span className="field__label">Thinking</span>
+                      <SegmentedControl<ReasoningEffort>
+                        size="sm"
+                        variant="tray"
+                        fullWidth
+                        aria-label="Thinking effort"
+                        value={reasoningEffort}
+                        onChange={(next) => setReasoningEffort(next)}
+                        options={[
+                          { value: "off", label: "Off" },
+                          { value: "low", label: "Low" },
+                          { value: "medium", label: "Med" },
+                          { value: "high", label: "High" },
+                        ]}
+                      />
                     </div>
                   </div>
                 </div>

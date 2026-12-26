@@ -2,12 +2,15 @@ export type ExecutionTarget = "local" | "remote";
 
 export type PermissionMode = "deny" | "ask" | "allow";
 
+export type ReasoningEffort = "off" | "low" | "medium" | "high";
+
 export interface ModelSettings {
   provider: string;
   model_id: string;
   base_url: string | null;
   temperature: number;
   context_window: number;
+  reasoning_effort?: ReasoningEffort;
 }
 
 export interface ToolPermissions {
@@ -218,6 +221,7 @@ export interface ChatStreamChunkEvent {
   stream_id: string;
   bot_id: string;
   delta: string;
+  reasoning_delta?: string;
 }
 
 export interface ChatStreamDoneEvent {

@@ -215,6 +215,7 @@ pub(crate) async fn execute_headless_run(
         api_key,
         requires_api_key: requires_key_override,
         temperature: cfg.model.temperature,
+        reasoning_effort: cfg.model.reasoning_effort,
     };
 
     let mut conversation_messages: Vec<ProviderMessage> = prepared.messages;

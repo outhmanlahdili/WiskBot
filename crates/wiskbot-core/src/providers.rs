@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::CoreError;
 use crate::history::{ChatRole, MAX_MESSAGE_BYTES};
+use crate::models::ReasoningEffort;
 use crate::validation::{validate_base_url, validate_model_id};
 
 pub const KNOWN_PROVIDERS: &[&str] = &[
@@ -206,6 +207,12 @@ pub struct ProviderMessage {
     pub content: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamDelta {
+    Text(String),
+    Reasoning(String),
+}
+
 #[derive(Clone)]
 pub struct ProviderRequestConfig {
     pub provider: String,
@@ -215,6 +222,7 @@ pub struct ProviderRequestConfig {
     pub api_key: Option<String>,
     pub requires_api_key: Option<bool>,
     pub temperature: f32,
+    pub reasoning_effort: ReasoningEffort,
 }
 
 impl fmt::Debug for ProviderRequestConfig {
@@ -230,6 +238,7 @@ impl fmt::Debug for ProviderRequestConfig {
             )
             .field("requires_api_key", &self.requires_api_key)
             .field("temperature", &self.temperature)
+            .field("reasoning_effort", &self.reasoning_effort)
             .finish()
     }
 }
@@ -463,6 +472,8 @@ fn shared_http_client() -> Result<&'static Client, CoreError> {
     }
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(6))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_nodelay(true)
         .redirect(Policy::none())
         .build()
         .map_err(|e| CoreError::Provider {
@@ -942,6 +953,26 @@ pub async fn stream_chat<F>(
 where
     F: FnMut(&str),
 {
+    stream_chat_with_events(cfg, messages, cancel, |delta| {
+        if let StreamDelta::Text(text) = delta {
+            on_chunk(&text);
+        }
+    })
+    .await
+}
+
+/// Streams both text and provider-native reasoning deltas. Only `StreamDelta::Text`
+/// is accumulated into the returned final reply (so `history.jsonl`, tools, and reactions
+/// stay clean of internal thought traces).
+pub async fn stream_chat_with_events<F>(
+    cfg: &ProviderRequestConfig,
+    messages: &[ProviderMessage],
+    cancel: CancellationToken,
+    mut on_delta: F,
+) -> Result<String, CoreError>
+where
+    F: FnMut(StreamDelta),
+{
     validate_model_id(&cfg.provider, &cfg.model_id)?;
     let base_url = resolve_and_validate_provider_url(&cfg.provider, cfg.base_url.as_deref())?;
     let api_key = cfg
@@ -970,7 +1001,7 @@ where
 
     match format {
         ProviderApiFormat::Ollama => {
-            stream_ollama(client, &base_url, cfg, messages, cancel, &mut on_chunk).await
+            stream_ollama(client, &base_url, cfg, messages, cancel, &mut on_delta).await
         }
         ProviderApiFormat::Gemini => {
             stream_gemini(
@@ -980,7 +1011,7 @@ where
                 cfg,
                 messages,
                 cancel,
-                &mut on_chunk,
+                &mut on_delta,
             )
             .await
         }
@@ -992,7 +1023,7 @@ where
                 cfg,
                 messages,
                 cancel,
-                &mut on_chunk,
+                &mut on_delta,
             )
             .await
         }
@@ -1004,11 +1035,157 @@ where
                 cfg,
                 messages,
                 cancel,
-                &mut on_chunk,
+                &mut on_delta,
             )
             .await
         }
     }
+}
+
+fn is_gemini_media_model(lower: &str) -> bool {
+    ["-image", "-tts", "-transcribe", "computer-use", "nano-banana", "embedding", "aqa", "vision"]
+        .iter()
+        .any(|skip| lower.contains(skip))
+}
+
+fn gemini_thinking_config(model_id: &str, effort: ReasoningEffort) -> Option<serde_json::Value> {
+    let lower = model_id
+        .trim()
+        .strip_prefix("models/")
+        .unwrap_or(model_id.trim())
+        .to_ascii_lowercase();
+    if is_gemini_media_model(&lower) {
+        return None;
+    }
+    if lower.starts_with("gemini-4-") || lower.starts_with("gemini-3") {
+        let cfg = match effort {
+            ReasoningEffort::Off => json!({ "thinkingLevel": "MINIMAL" }),
+            ReasoningEffort::Low => json!({ "thinkingLevel": "LOW", "includeThoughts": true }),
+            ReasoningEffort::Medium => json!({ "thinkingLevel": "MEDIUM", "includeThoughts": true }),
+            ReasoningEffort::High => json!({ "thinkingLevel": "HIGH", "includeThoughts": true }),
+        };
+        return Some(cfg);
+    }
+    if lower.starts_with("gemini-2.5-") {
+        let is_pro = lower.contains("pro");
+        let cfg = match effort {
+            ReasoningEffort::Off => json!({ "thinkingBudget": if is_pro { 128 } else { 0 } }),
+            ReasoningEffort::Low => json!({ "thinkingBudget": 1024, "includeThoughts": true }),
+            ReasoningEffort::Medium => json!({ "thinkingBudget": 4096, "includeThoughts": true }),
+            ReasoningEffort::High => json!({ "thinkingBudget": 16384, "includeThoughts": true }),
+        };
+        return Some(cfg);
+    }
+    None
+}
+
+fn model_basename_lower(model_id: &str) -> String {
+    let trimmed = model_id.trim();
+    trimmed
+        .rsplit('/')
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+fn is_openai_reasoning_model(model_id: &str) -> bool {
+    let base = model_basename_lower(model_id);
+    base.starts_with("o1")
+        || base.starts_with("o3")
+        || base.starts_with("o4")
+        || base.starts_with("gpt-5")
+}
+
+fn is_likely_reasoning_model(model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    let base = model_basename_lower(model_id);
+    is_openai_reasoning_model(model_id)
+        || [
+            "r1",
+            "reasoner",
+            "thinking",
+            "qwq",
+            "qwen3",
+            "gemini-2.5",
+            "gemini-3",
+            "gemini-4",
+            "claude-3.7",
+            "claude-3-7",
+            "claude-sonnet-4",
+            "claude-opus-4",
+            "grok-3-mini",
+            "gpt-oss",
+        ]
+        .iter()
+        .any(|pat| base.contains(pat) || lower.contains(pat))
+}
+
+fn is_ollama_thinking_model(model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    ["deepseek-r1", "qwen3", "qwq", "gpt-oss", "magistral", "cogito", "phi4-reasoning"]
+        .iter()
+        .any(|pat| lower.contains(pat))
+}
+
+fn is_anthropic_thinking_model(model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    ["claude-3-7", "claude-3.7", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4-5", "claude-4"]
+        .iter()
+        .any(|pat| lower.contains(pat))
+}
+
+fn build_openai_compat_body(
+    cfg: &ProviderRequestConfig,
+    payload_messages: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    let mut body = json!({
+        "model": cfg.model_id,
+        "messages": payload_messages,
+        "stream": true,
+    });
+
+    let provider = cfg.provider.as_str();
+    let base = model_basename_lower(&cfg.model_id);
+
+    if provider == "openai" && is_openai_reasoning_model(&cfg.model_id) {
+        let effort = match cfg.reasoning_effort {
+            ReasoningEffort::Off if base.starts_with("gpt-5") => "minimal",
+            ReasoningEffort::Off | ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+        };
+        body["reasoning_effort"] = json!(effort);
+        return body;
+    }
+
+    body["temperature"] = json!(cfg.temperature);
+
+    if provider == "openrouter" && is_likely_reasoning_model(&cfg.model_id) {
+        body["reasoning"] = match cfg.reasoning_effort {
+            ReasoningEffort::Off => json!({ "enabled": false }),
+            ReasoningEffort::Low => json!({ "effort": "low" }),
+            ReasoningEffort::Medium => json!({ "effort": "medium" }),
+            ReasoningEffort::High => json!({ "effort": "high" }),
+        };
+    } else if provider == "groq"
+        && (base.contains("qwen3") || base.contains("deepseek-r1") || base.contains("gpt-oss"))
+    {
+        let effort = match cfg.reasoning_effort {
+            ReasoningEffort::Off if base.contains("qwen3") => "none",
+            ReasoningEffort::Off | ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+        };
+        body["reasoning_effort"] = json!(effort);
+    } else if provider == "xai" && base.contains("grok-3-mini") {
+        let effort = match cfg.reasoning_effort {
+            ReasoningEffort::Off | ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium | ReasoningEffort::High => "high",
+        };
+        body["reasoning_effort"] = json!(effort);
+    }
+
+    body
 }
 
 async fn stream_ollama<F>(
@@ -1017,10 +1194,10 @@ async fn stream_ollama<F>(
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
     cancel: CancellationToken,
-    on_chunk: &mut F,
+    on_delta: &mut F,
 ) -> Result<String, CoreError>
 where
-    F: FnMut(&str),
+    F: FnMut(StreamDelta),
 {
     let url = format!("{base_url}/api/chat");
     let payload_messages: Vec<serde_json::Value> = messages
@@ -1028,12 +1205,15 @@ where
         .map(|m| json!({ "role": role_str(m.role), "content": m.content }))
         .collect();
 
-    let body = json!({
+    let mut body = json!({
         "model": cfg.model_id,
         "messages": payload_messages,
         "stream": true,
         "options": { "temperature": cfg.temperature }
     });
+    if is_ollama_thinking_model(&cfg.model_id) {
+        body["think"] = json!(cfg.reasoning_effort != ReasoningEffort::Off);
+    }
 
     let response = send_cancellable(client.post(&url).json(&body), &cfg.provider, &cancel).await?;
     stream_lines_from_response(
@@ -1041,7 +1221,7 @@ where
         &cfg.provider,
         cancel,
         parse_ollama_ndjson_line,
-        on_chunk,
+        on_delta,
     )
     .await
 }
@@ -1053,10 +1233,10 @@ async fn stream_openai_compat<F>(
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
     cancel: CancellationToken,
-    on_chunk: &mut F,
+    on_delta: &mut F,
 ) -> Result<String, CoreError>
 where
-    F: FnMut(&str),
+    F: FnMut(StreamDelta),
 {
     let url = format!("{base_url}/chat/completions");
     let payload_messages: Vec<serde_json::Value> = messages
@@ -1064,12 +1244,7 @@ where
         .map(|m| json!({ "role": role_str(m.role), "content": m.content }))
         .collect();
 
-    let body = json!({
-        "model": cfg.model_id,
-        "messages": payload_messages,
-        "temperature": cfg.temperature,
-        "stream": true,
-    });
+    let body = build_openai_compat_body(cfg, payload_messages);
 
     let mut req = client.post(&url).json(&body);
     if let Some(key) = api_key {
@@ -1088,7 +1263,7 @@ where
         &cfg.provider,
         cancel,
         move |line| parse_openai_sse_line(line, &provider_name),
-        on_chunk,
+        on_delta,
     )
     .await
 }
@@ -1100,10 +1275,10 @@ async fn stream_gemini<F>(
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
     cancel: CancellationToken,
-    on_chunk: &mut F,
+    on_delta: &mut F,
 ) -> Result<String, CoreError>
 where
-    F: FnMut(&str),
+    F: FnMut(StreamDelta),
 {
     let model = cfg
         .model_id
@@ -1167,11 +1342,17 @@ where
         })
         .collect();
 
+    let mut gen_cfg = json!({
+        "temperature": cfg.temperature,
+    });
+    let thinking_cfg = gemini_thinking_config(model, cfg.reasoning_effort);
+    if let Some(tc) = thinking_cfg.clone() {
+        gen_cfg["thinkingConfig"] = tc;
+    }
+
     let mut body = json!({
         "contents": contents,
-        "generationConfig": {
-            "temperature": cfg.temperature,
-        }
+        "generationConfig": gen_cfg,
     });
 
     if !system_parts.is_empty() {
@@ -1181,17 +1362,34 @@ where
     }
 
     let req = client
-        .post(parsed_url)
+        .post(parsed_url.clone())
         .header("x-goog-api-key", api_key)
         .json(&body);
 
-    let response = send_cancellable(req, &cfg.provider, &cancel).await?;
+    let response = match send_cancellable(req, &cfg.provider, &cancel).await {
+        Ok(resp) => resp,
+        Err(CoreError::Provider { message, .. })
+            if thinking_cfg.is_some()
+                && message.contains("HTTP 400")
+                && message.to_ascii_lowercase().contains("thinking") =>
+        {
+            if let Some(obj) = body.get_mut("generationConfig").and_then(|v| v.as_object_mut()) {
+                obj.remove("thinkingConfig");
+            }
+            let fallback_req = client
+                .post(parsed_url)
+                .header("x-goog-api-key", api_key)
+                .json(&body);
+            send_cancellable(fallback_req, &cfg.provider, &cancel).await?
+        }
+        Err(err) => return Err(err),
+    };
     stream_lines_from_response(
         response,
         &cfg.provider,
         cancel,
         parse_gemini_sse_line,
-        on_chunk,
+        on_delta,
     )
     .await
 }
@@ -1203,10 +1401,10 @@ async fn stream_anthropic<F>(
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
     cancel: CancellationToken,
-    on_chunk: &mut F,
+    on_delta: &mut F,
 ) -> Result<String, CoreError>
 where
-    F: FnMut(&str),
+    F: FnMut(StreamDelta),
 {
     let url = format!("{base_url}/messages");
 
@@ -1258,6 +1456,18 @@ where
         "messages": payload_messages,
     });
 
+    if is_anthropic_thinking_model(&cfg.model_id) && cfg.reasoning_effort != ReasoningEffort::Off {
+        let budget: u32 = match cfg.reasoning_effort {
+            ReasoningEffort::Off => 0,
+            ReasoningEffort::Low => 1024,
+            ReasoningEffort::Medium => 4096,
+            ReasoningEffort::High => 10240,
+        };
+        body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
+        body["max_tokens"] = json!(budget + ANTHROPIC_DEFAULT_MAX_TOKENS);
+        body["temperature"] = json!(1.0);
+    }
+
     if !system_parts.is_empty() {
         body["system"] = json!(system_parts.join("\n\n"));
     }
@@ -1277,7 +1487,7 @@ where
         &cfg.provider,
         cancel,
         move |line| parse_anthropic_sse_line(line, &provider_name),
-        on_chunk,
+        on_delta,
     )
     .await
 }
@@ -1290,11 +1500,11 @@ async fn stream_lines_from_response<P, F>(
     provider: &str,
     cancel: CancellationToken,
     mut parse_line: P,
-    on_chunk: &mut F,
+    on_delta: &mut F,
 ) -> Result<String, CoreError>
 where
-    P: FnMut(&str) -> Result<Option<String>, CoreError>,
-    F: FnMut(&str),
+    P: FnMut(&str) -> Result<Vec<StreamDelta>, CoreError>,
+    F: FnMut(StreamDelta),
 {
     let mut byte_stream = response.bytes_stream();
     let mut raw_buf: Vec<u8> = Vec::new();
@@ -1336,15 +1546,15 @@ where
             });
         }
 
-        drain_complete_lines(&mut raw_buf, provider, &mut parse_line, &mut full_text, on_chunk)?;
+        drain_complete_lines(&mut raw_buf, provider, &mut parse_line, &mut full_text, on_delta)?;
     }
 
     if !raw_buf.is_empty() {
         let line = String::from_utf8_lossy(&raw_buf);
         let trimmed = line.trim();
         if !trimmed.is_empty() {
-            if let Some(delta) = parse_line(trimmed)? {
-                push_capped_delta(&mut full_text, &delta, provider, on_chunk)?;
+            for delta in parse_line(trimmed)? {
+                emit_stream_delta(&mut full_text, delta, provider, on_delta)?;
             }
         }
     }
@@ -1357,11 +1567,11 @@ pub(crate) fn drain_complete_lines<P, F>(
     provider: &str,
     parse_line: &mut P,
     full_text: &mut String,
-    on_chunk: &mut F,
+    on_delta: &mut F,
 ) -> Result<(), CoreError>
 where
-    P: FnMut(&str) -> Result<Option<String>, CoreError>,
-    F: FnMut(&str),
+    P: FnMut(&str) -> Result<Vec<StreamDelta>, CoreError>,
+    F: FnMut(StreamDelta),
 {
     while let Some(pos) = raw_buf.iter().position(|&b| b == b'\n') {
         let line_bytes: Vec<u8> = raw_buf.drain(..=pos).collect();
@@ -1370,33 +1580,40 @@ where
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(delta) = parse_line(trimmed)? {
-            push_capped_delta(full_text, &delta, provider, on_chunk)?;
+        for delta in parse_line(trimmed)? {
+            emit_stream_delta(full_text, delta, provider, on_delta)?;
         }
     }
     Ok(())
 }
 
-fn push_capped_delta<F>(
+fn emit_stream_delta<F>(
     full_text: &mut String,
-    delta: &str,
+    delta: StreamDelta,
     provider: &str,
-    on_chunk: &mut F,
+    on_delta: &mut F,
 ) -> Result<(), CoreError>
 where
-    F: FnMut(&str),
+    F: FnMut(StreamDelta),
 {
-    if full_text.len() + delta.len() > MAX_MESSAGE_BYTES {
-        return Err(CoreError::Provider {
-            provider: provider.to_string(),
-            message: format!(
-                "Response exceeded maximum allowed size of {} KiB",
-                MAX_MESSAGE_BYTES / 1024
-            ),
-        });
+    match delta {
+        StreamDelta::Text(text) => {
+            if full_text.len() + text.len() > MAX_MESSAGE_BYTES {
+                return Err(CoreError::Provider {
+                    provider: provider.to_string(),
+                    message: format!(
+                        "Response exceeded maximum allowed size of {} KiB",
+                        MAX_MESSAGE_BYTES / 1024
+                    ),
+                });
+            }
+            full_text.push_str(&text);
+            on_delta(StreamDelta::Text(text));
+        }
+        StreamDelta::Reasoning(reasoning) => {
+            on_delta(StreamDelta::Reasoning(reasoning));
+        }
     }
-    full_text.push_str(delta);
-    on_chunk(delta);
     Ok(())
 }
 
@@ -1519,10 +1736,10 @@ pub(crate) fn extract_error_message(body: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-pub(crate) fn parse_ollama_ndjson_line(line: &str) -> Result<Option<String>, CoreError> {
+pub(crate) fn parse_ollama_ndjson_line(line: &str) -> Result<Vec<StreamDelta>, CoreError> {
     let value: serde_json::Value = match serde_json::from_str(line) {
         Ok(v) => v,
-        Err(_) => return Ok(None),
+        Err(_) => return Ok(Vec::new()),
     };
 
     if let Some(err) = value.get("error").and_then(|v| v.as_str()) {
@@ -1532,29 +1749,39 @@ pub(crate) fn parse_ollama_ndjson_line(line: &str) -> Result<Option<String>, Cor
         });
     }
 
-    let content = value
+    let mut deltas = Vec::new();
+    if let Some(thinking) = value
+        .pointer("/message/thinking")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        deltas.push(StreamDelta::Reasoning(thinking.to_string()));
+    }
+    if let Some(content) = value
         .pointer("/message/content")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    {
+        deltas.push(StreamDelta::Text(content.to_string()));
+    }
 
-    Ok(content)
+    Ok(deltas)
 }
 
 pub(crate) fn parse_openai_sse_line(
     line: &str,
     provider: &str,
-) -> Result<Option<String>, CoreError> {
+) -> Result<Vec<StreamDelta>, CoreError> {
     let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     if data.is_empty() || data == "[DONE]" {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
     let value: serde_json::Value = match serde_json::from_str(data) {
         Ok(v) => v,
-        Err(_) => return Ok(None),
+        Err(_) => return Ok(Vec::new()),
     };
 
     if let Some(err) = value.pointer("/error/message").and_then(|v| v.as_str()) {
@@ -1564,26 +1791,37 @@ pub(crate) fn parse_openai_sse_line(
         });
     }
 
-    let content = value
+    let mut deltas = Vec::new();
+    if let Some(reasoning) = value
+        .pointer("/choices/0/delta/reasoning_content")
+        .or_else(|| value.pointer("/choices/0/delta/reasoning"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        deltas.push(StreamDelta::Reasoning(reasoning.to_string()));
+    }
+    if let Some(content) = value
         .pointer("/choices/0/delta/content")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    {
+        deltas.push(StreamDelta::Text(content.to_string()));
+    }
 
-    Ok(content)
+    Ok(deltas)
 }
 
-pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Option<String>, CoreError> {
+pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Vec<StreamDelta>, CoreError> {
     let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     if data.is_empty() || data == "[DONE]" {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
     let value: serde_json::Value = match serde_json::from_str(data) {
         Ok(v) => v,
-        Err(_) => return Ok(None),
+        Err(_) => return Ok(Vec::new()),
     };
 
     if let Some(err) = value
@@ -1607,45 +1845,53 @@ pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Option<String>, CoreEr
         });
     }
 
-    let parts = value
+    let Some(parts) = value
         .pointer("/candidates/0/content/parts")
-        .and_then(|v| v.as_array());
-
-    let Some(parts) = parts else {
-        return Ok(None);
+        .and_then(|v| v.as_array())
+    else {
+        return Ok(Vec::new());
     };
 
-    let mut combined = String::new();
+    let mut reasoning = String::new();
+    let mut text_out = String::new();
     for part in parts {
-        if part.get("thought").and_then(|v| v.as_bool()) == Some(true) {
+        let Some(text) = part.get("text").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if text.is_empty() {
             continue;
         }
-        if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-            combined.push_str(text);
+        if part.get("thought").and_then(|v| v.as_bool()) == Some(true) {
+            reasoning.push_str(text);
+        } else {
+            text_out.push_str(text);
         }
     }
 
-    if combined.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(combined))
+    let mut deltas = Vec::new();
+    if !reasoning.is_empty() {
+        deltas.push(StreamDelta::Reasoning(reasoning));
     }
+    if !text_out.is_empty() {
+        deltas.push(StreamDelta::Text(text_out));
+    }
+    Ok(deltas)
 }
 
 pub(crate) fn parse_anthropic_sse_line(
     line: &str,
     provider: &str,
-) -> Result<Option<String>, CoreError> {
+) -> Result<Vec<StreamDelta>, CoreError> {
     let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     if data.is_empty() || data == "[DONE]" {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
     let value: serde_json::Value = match serde_json::from_str(data) {
         Ok(v) => v,
-        Err(_) => return Ok(None),
+        Err(_) => return Ok(Vec::new()),
     };
 
     if value.get("type").and_then(|v| v.as_str()) == Some("error")
@@ -1661,18 +1907,28 @@ pub(crate) fn parse_anthropic_sse_line(
         });
     }
 
-    if value.get("type").and_then(|v| v.as_str()) == Some("content_block_delta")
-        && value.pointer("/delta/type").and_then(|v| v.as_str()) == Some("text_delta")
-    {
-        let text = value
-            .pointer("/delta/text")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        return Ok(text);
+    if value.get("type").and_then(|v| v.as_str()) == Some("content_block_delta") {
+        let delta_type = value.pointer("/delta/type").and_then(|v| v.as_str());
+        if delta_type == Some("text_delta") {
+            if let Some(text) = value
+                .pointer("/delta/text")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(vec![StreamDelta::Text(text.to_string())]);
+            }
+        } else if delta_type == Some("thinking_delta") {
+            if let Some(thinking) = value
+                .pointer("/delta/thinking")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(vec![StreamDelta::Reasoning(thinking.to_string())]);
+            }
+        }
     }
 
-    Ok(None)
+    Ok(Vec::new())
 }
 
 #[cfg(test)]
@@ -1685,7 +1941,19 @@ mod tests {
             r#"{"model":"llama3.2","message":{"role":"assistant","content":"Hello "},"done":false}"#,
         )
         .expect("parse");
-        assert_eq!(ok.as_deref(), Some("Hello "));
+        assert_eq!(ok, vec![StreamDelta::Text("Hello ".to_string())]);
+
+        let think = parse_ollama_ndjson_line(
+            r#"{"model":"qwen3","message":{"role":"assistant","thinking":"Step 1","content":"Hi"},"done":false}"#,
+        )
+        .expect("parse thinking");
+        assert_eq!(
+            think,
+            vec![
+                StreamDelta::Reasoning("Step 1".to_string()),
+                StreamDelta::Text("Hi".to_string()),
+            ]
+        );
 
         let err = parse_ollama_ndjson_line(r#"{"error":"model not found"}"#);
         assert!(matches!(err, Err(CoreError::Provider { .. })));
@@ -1698,10 +1966,23 @@ mod tests {
             "groq",
         )
         .expect("parse");
-        assert_eq!(ok.as_deref(), Some("world"));
+        assert_eq!(ok, vec![StreamDelta::Text("world".to_string())]);
+
+        let reason = parse_openai_sse_line(
+            r#"data: {"choices":[{"delta":{"reasoning_content":"hmm","content":"ok"}}]}"#,
+            "deepseek",
+        )
+        .expect("parse reasoning");
+        assert_eq!(
+            reason,
+            vec![
+                StreamDelta::Reasoning("hmm".to_string()),
+                StreamDelta::Text("ok".to_string()),
+            ]
+        );
 
         let done = parse_openai_sse_line("data: [DONE]", "groq").expect("done");
-        assert!(done.is_none());
+        assert!(done.is_empty());
 
         let err = parse_openai_sse_line(
             r#"data: {"error":{"message":"Invalid API key"}}"#,
@@ -1716,7 +1997,7 @@ mod tests {
             r#"data: {"candidates":[{"content":{"parts":[{"text":"Hi "},{"text":"Gemini"}]}}]}"#,
         )
         .expect("parse");
-        assert_eq!(ok.as_deref(), Some("Hi Gemini"));
+        assert_eq!(ok, vec![StreamDelta::Text("Hi Gemini".to_string())]);
 
         let blocked = parse_gemini_sse_line(
             r#"data: {"promptFeedback":{"blockReason":"SAFETY"}}"#,
@@ -1742,7 +2023,11 @@ mod tests {
             "groq",
             &mut parser,
             &mut full_text,
-            &mut |d| chunks.push(d.to_string()),
+            &mut |d| {
+                if let StreamDelta::Text(t) = d {
+                    chunks.push(t);
+                }
+            },
         )
         .expect("part 1");
         assert!(full_text.is_empty());
@@ -1753,7 +2038,11 @@ mod tests {
             "groq",
             &mut parser,
             &mut full_text,
-            &mut |d| chunks.push(d.to_string()),
+            &mut |d| {
+                if let StreamDelta::Text(t) = d {
+                    chunks.push(t);
+                }
+            },
         )
         .expect("part 2");
 
@@ -1806,6 +2095,7 @@ mod tests {
             api_key: Some("gsk_super_secret_key".to_string()),
             requires_api_key: None,
             temperature: 0.7,
+            reasoning_effort: ReasoningEffort::Low,
         };
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("gsk_super_secret_key"));
@@ -1819,10 +2109,17 @@ mod tests {
             "anthropic",
         )
         .expect("parse");
-        assert_eq!(delta.as_deref(), Some("Hello Claude"));
+        assert_eq!(delta, vec![StreamDelta::Text("Hello Claude".to_string())]);
+
+        let thinking = parse_anthropic_sse_line(
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Planning"}}"#,
+            "anthropic",
+        )
+        .expect("parse thinking");
+        assert_eq!(thinking, vec![StreamDelta::Reasoning("Planning".to_string())]);
 
         let event_line = parse_anthropic_sse_line("event: content_block_delta", "anthropic").expect("ignore");
-        assert!(event_line.is_none());
+        assert!(event_line.is_empty());
 
         let err = parse_anthropic_sse_line(
             r#"data: {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
@@ -1904,6 +2201,66 @@ mod tests {
     fn parses_gemini_sse_skips_thought_parts_and_keeps_answer_text() {
         let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"internal reasoning","thought":true},{"text":"Salam!"},{"text":"","thoughtSignature":"abc"}]}}]}"#;
         let parsed = parse_gemini_sse_line(line).expect("parse");
-        assert_eq!(parsed.as_deref(), Some("Salam!"));
+        assert_eq!(
+            parsed,
+            vec![
+                StreamDelta::Reasoning("internal reasoning".to_string()),
+                StreamDelta::Text("Salam!".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn gemini_thinking_config_and_openai_reasoning_payloads() {
+        assert_eq!(
+            gemini_thinking_config("gemini-4-hydrogen", ReasoningEffort::Off),
+            Some(json!({ "thinkingLevel": "MINIMAL" }))
+        );
+        assert_eq!(
+            gemini_thinking_config("gemini-4-hydrogen", ReasoningEffort::Low),
+            Some(json!({ "thinkingLevel": "LOW", "includeThoughts": true }))
+        );
+        assert_eq!(
+            gemini_thinking_config("gemini-4-hydrogen", ReasoningEffort::Medium),
+            Some(json!({ "thinkingLevel": "MEDIUM", "includeThoughts": true }))
+        );
+        assert_eq!(
+            gemini_thinking_config("gemini-4-hydrogen", ReasoningEffort::High),
+            Some(json!({ "thinkingLevel": "HIGH", "includeThoughts": true }))
+        );
+        assert_eq!(
+            gemini_thinking_config("gemini-2.5-flash", ReasoningEffort::Off),
+            Some(json!({ "thinkingBudget": 0 }))
+        );
+        assert_eq!(
+            gemini_thinking_config("gemini-2.5-pro", ReasoningEffort::Off),
+            Some(json!({ "thinkingBudget": 128 }))
+        );
+        assert_eq!(
+            gemini_thinking_config("gemini-2.0-flash", ReasoningEffort::Low),
+            None
+        );
+
+        let openai_reasoning = ProviderRequestConfig {
+            provider: "openai".into(),
+            api_format: Some(ProviderApiFormat::Openai),
+            model_id: "gpt-5.4-mini".into(),
+            base_url: None,
+            api_key: None,
+            requires_api_key: None,
+            temperature: 0.7,
+            reasoning_effort: ReasoningEffort::Off,
+        };
+        let body = build_openai_compat_body(&openai_reasoning, vec![]);
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body.get("reasoning_effort"), Some(&json!("minimal")));
+
+        let openai_std = ProviderRequestConfig {
+            model_id: "gpt-4.1-mini".into(),
+            ..openai_reasoning
+        };
+        let std_body = build_openai_compat_body(&openai_std, vec![]);
+        assert!(std_body.get("temperature").is_some());
+        assert!(std_body.get("reasoning_effort").is_none());
     }
 }

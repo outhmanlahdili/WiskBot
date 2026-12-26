@@ -60,6 +60,16 @@ pub enum PermissionMode {
     Allow,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Off,
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelSettings {
     #[serde(default = "default_provider")]
@@ -72,6 +82,8 @@ pub struct ModelSettings {
     pub temperature: f32,
     #[serde(default = "default_context_window")]
     pub context_window: usize,
+    #[serde(default)]
+    pub reasoning_effort: ReasoningEffort,
 }
 
 impl Default for ModelSettings {
@@ -82,6 +94,7 @@ impl Default for ModelSettings {
             base_url: default_base_url(),
             temperature: default_temperature(),
             context_window: default_context_window(),
+            reasoning_effort: ReasoningEffort::default(),
         }
     }
 }

@@ -46,8 +46,8 @@ pub use error::{CoreError, ErrorPayload};
 pub use history::{ChatMessage, ChatRole, HISTORY_FILE};
 pub use models::{
     now_rfc3339, BotConfig, BotDetails, BotLoadStatus, BotSummary, CreateBotRequest,
-    ExecutionTarget, ModelSettings, PermissionMode, RoutineConfig, ScheduleConfig, SeedReport,
-    ToolPermissions, UpdateBotConfigRequest, WorkspaceInfo,
+    ExecutionTarget, ModelSettings, PermissionMode, ReasoningEffort, RoutineConfig,
+    ScheduleConfig, SeedReport, ToolPermissions, UpdateBotConfigRequest, WorkspaceInfo,
 };
 pub use provider_store::{
     validate_custom_provider_id, CustomProviderConfig, ProviderStore, ProvidersFile,
@@ -59,8 +59,8 @@ pub use providers::{
     default_base_url_for_provider, default_model_for_provider, display_name_for_provider,
     env_api_key_for_provider, is_builtin_provider, official_host_for_provider,
     provider_requires_api_key, resolve_and_validate_provider_url, stream_chat,
-    BuiltinProviderSpec, ProviderApiFormat, ProviderCategory, ProviderHealth, ProviderMessage,
-    ProviderRequestConfig, KNOWN_PROVIDERS,
+    stream_chat_with_events, BuiltinProviderSpec, ProviderApiFormat, ProviderCategory,
+    ProviderHealth, ProviderMessage, ProviderRequestConfig, StreamDelta, KNOWN_PROVIDERS,
 };
 pub use schedule::{
     describe_schedule, is_routine_due, next_run_after, parse_schedule_expr, validate_routine,
