@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type WheelEvent,
 } from "react";
 import {
@@ -297,6 +298,8 @@ const ChatMessageItem = memo(function ChatMessageItem({
 
 interface CenterWorkspaceProps {
   bot: BotDetails | null;
+  catchUpBanner: ReactNode;
+  reviewRequest: { botId: string } | null;
   openTabs: BotSummary[];
   theme: "light" | "dark";
   bubbleAccent: BubbleAccentMode;
@@ -346,6 +349,8 @@ interface CenterWorkspaceProps {
 
 export function CenterWorkspace({
   bot,
+  catchUpBanner,
+  reviewRequest,
   openTabs,
   theme,
   bubbleAccent,
@@ -455,6 +460,14 @@ export function CenterWorkspace({
     lastScrollTopRef.current = 0;
     setShowScrollBottom(false);
   }, [bot?.id]);
+
+  useEffect(() => {
+    if (reviewRequest && reviewRequest.botId === bot?.id) {
+      stickToBottomRef.current = true;
+      const thread = threadRef.current;
+      if (thread) thread.scrollTop = thread.scrollHeight;
+    }
+  }, [reviewRequest, bot?.id]);
 
   useEffect(() => {
     if (!stickToBottomRef.current) return;
@@ -1085,6 +1098,7 @@ export function CenterWorkspace({
         </div>
       </header>
 
+      {catchUpBanner}
       <div className="center-pane__stage">
         <div
           ref={threadRef}

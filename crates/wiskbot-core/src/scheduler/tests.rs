@@ -36,7 +36,7 @@ fn host(s: &BotStore, target: ExecutionTarget) -> Arc<Scheduler> {
         s.data_dir().into(),
         target,
         |_| Ok(None),
-        |_| {},
+        |_, _| {},
     )
 }
 
@@ -346,6 +346,45 @@ async fn daemon_owns_remote_schedule_and_switch_does_not_replay() {
     assert_eq!(
         s.routine_state(&cfg).unwrap().routines["brief"].status,
         Status::Idle
+    );
+}
+
+#[tokio::test]
+async fn resume_and_periodic_ticks_report_one_catch_up_outcome() {
+    let (_dir, store, mut cfg) = setup();
+    cfg.schedule.routines[0].cron = "@every 15m".into();
+    mock(&mut cfg, vec!["Summary"]);
+    save(&store, &cfg);
+    store
+        .edit_state("wisk", |_, state| {
+            state.routines.get_mut("brief").unwrap().activated_at =
+                Utc::now() - Duration::minutes(35);
+            Ok(())
+        })
+        .unwrap();
+    let (events, received) = std::sync::mpsc::channel();
+    let scheduler = Scheduler::new(
+        Arc::new(Mutex::new(store.clone())),
+        store.data_dir().into(),
+        ExecutionTarget::Local,
+        |_| Ok(None),
+        move |bot, status| events.send((bot.to_owned(), status)).unwrap(),
+    );
+    scheduler.tick().await.unwrap();
+    scheduler.tick().await.unwrap();
+    scheduler.drain(Wait::from_secs(10)).await;
+    scheduler.tick().await.unwrap();
+    scheduler.drain(Wait::from_secs(10)).await;
+    assert_eq!(
+        store.routine_state(&cfg).unwrap().routines["brief"].trigger,
+        Trigger::CatchUp
+    );
+    assert_eq!(
+        received.try_iter().collect::<Vec<_>>(),
+        vec![
+            ("wisk".into(), Status::Running),
+            ("wisk".into(), Status::Completed)
+        ]
     );
 }
 

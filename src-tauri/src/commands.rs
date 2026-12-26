@@ -1178,6 +1178,7 @@ pub async fn send_chat_message(
                                 },
                             );
 
+                            crate::tray::notify_hidden_chat(&app, wiskbot_core::run_state::Status::AwaitingApproval);
                             let decision_res = tokio::select! {
                                 biased;
                                 _ = cancel_token.cancelled() => {
@@ -1544,6 +1545,7 @@ pub async fn send_chat_message(
                 .await
                 {
                     Ok((saved, budget)) => {
+                        crate::tray::notify_hidden_chat(&app, wiskbot_core::run_state::Status::Completed);
                         let _ = app.emit(
                             "chat-stream-done",
                             ChatStreamDoneEvent {
@@ -1556,6 +1558,7 @@ pub async fn send_chat_message(
                         );
                     }
                     Err(persist_err) => {
+                        crate::tray::notify_hidden_chat(&app, wiskbot_core::run_state::Status::Failed);
                         let _ = app.emit(
                             "chat-stream-error",
                             ChatStreamErrorEvent {
@@ -1624,6 +1627,7 @@ pub async fn send_chat_message(
                     Err(_) => (None, None),
                 };
 
+                crate::tray::notify_hidden_chat(&app, wiskbot_core::run_state::Status::Failed);
                 let _ = app.emit(
                     "chat-stream-error",
                     ChatStreamErrorEvent {

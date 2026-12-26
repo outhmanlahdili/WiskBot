@@ -283,6 +283,8 @@ export interface BotRoutineStatus {
   needs_activation: boolean;
   error: string | null;
   routines: Record<string, {
+    name: string;
+    catch_up_slot: string | null;
     status: RoutineRunStatus;
     trigger: RoutineTrigger;
     last_completed_at: string | null;

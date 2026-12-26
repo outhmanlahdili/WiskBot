@@ -257,6 +257,21 @@ function makeSolidIcon(
   return Icon;
 }
 
+export const SolidTray = makeSolidIcon(
+  () => <path fillRule="evenodd" d="M5 4h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm0 2a1 1 0 0 0-1 1v7h16V7a1 1 0 0 0-1-1Zm11 10a1 1 0 0 0 0 2h2a1 1 0 0 0 0-2Z" />,
+  "SolidTray",
+);
+
+export const SolidWindows = makeSolidIcon(
+  () => <path fillRule="evenodd" d="M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z" />,
+  "SolidWindows",
+);
+
+export const SolidBell = makeSolidIcon(
+  () => <path fillRule="evenodd" d="M10.5 3a1.5 1.5 0 0 1 3 0v.4A7 7 0 0 1 19 10v2l1.8 3a2 2 0 0 1-1.8 3H5a2 2 0 0 1-1.8-3L5 12v-2a7 7 0 0 1 5.5-6.6zM9 19.5h6a3.1 3.1 0 0 1-6 0Z" />,
+  "SolidBell",
+);
+
 export const SolidSettings = makeSolidIcon(
   () => (
     <path

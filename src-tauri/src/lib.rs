@@ -2,6 +2,7 @@ mod commands;
 mod daemon_client;
 mod local_scheduler;
 mod secrets;
+mod tray;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ pub struct PendingApproval {
 
 pub struct AppState {
     pub scheduler: Arc<wiskbot_core::scheduler::Scheduler>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
     pub data_dir: PathBuf,
     pub store: Arc<Mutex<BotStore>>,
     /// Persisted local runner endpoints and custom provider definitions (`providers.json`).
@@ -62,10 +64,14 @@ pub fn run() {
             let provider_store = ProviderStore::new(data_dir.clone());
 
             let store = Arc::new(Mutex::new(store));
+            let started_at = chrono::Utc::now();
+            let wake = Arc::new(tokio::sync::Notify::new());
+            tray::setup(app, wake.clone());
             let scheduler =
-                local_scheduler::start(app.handle().clone(), store.clone(), data_dir.clone());
+                local_scheduler::start(app.handle().clone(), store.clone(), data_dir.clone(), wake);
             app.manage(AppState {
                 scheduler,
+                started_at,
                 data_dir,
                 store,
                 provider_store: Arc::new(provider_store),
@@ -77,7 +83,10 @@ pub fn run() {
             });
             Ok(())
         })
+        .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
+            tray::desktop_settings,
+            tray::set_desktop_setting,
             commands::get_workspace_info,
             commands::list_bots,
             commands::get_bot,
@@ -116,6 +125,8 @@ pub fn run() {
         .expect("error while building WiskBot desktop application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                #[cfg(windows)]
+                tray::remove();
                 let scheduler = &app.state::<AppState>().scheduler;
                 scheduler.shutdown.cancel();
                 tauri::async_runtime::block_on(scheduler.drain(std::time::Duration::from_secs(3)));

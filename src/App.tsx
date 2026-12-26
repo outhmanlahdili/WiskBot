@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { CatchUpBanner } from "./components/CatchUpBanner";
 import { listen } from "@tauri-apps/api/event";
 import {
   checkProviderHealth,
@@ -148,6 +149,7 @@ export function App() {
   const [queuedApprovals, setQueuedApprovals] = useState<QueuedApproval[]>([]);
   const [resolvingQueuedIds, setResolvingQueuedIds] = useState<Record<string, boolean>>({});
   const [routineStatus, setRoutineStatus] = useState<Record<string, BotRoutineStatus>>({});
+  const [reviewRequest, setReviewRequest] = useState<{ botId: string } | null>(null);
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatusResponse | null>(null);
   const [daemonBusy, setDaemonBusy] = useState(false);
   const [runningRoutines, setRunningRoutines] = useState<Record<string, boolean>>({});
@@ -349,7 +351,7 @@ export function App() {
         getRoutineStatus(),
       ]);
       // Drop stale poll results if a newer poll or start/stop action ran in the meantime.
-      if (daemonPollSeqRef.current !== pollSeq) return;
+      if (daemonPollSeqRef.current !== pollSeq) return pending;
 
       pollError.current = "";
       setRoutineStatus(runtime);
@@ -371,6 +373,7 @@ export function App() {
         }
         lastRunState.current[id] = signature;
       }
+      return pending;
     } catch (err) {
       const message = formatBackendError(err);
       if (message !== pollError.current) showToast("error", message);
@@ -694,6 +697,28 @@ export function App() {
     },
     [selectedBotId, inspectorDirty, executeSelectBot],
   );
+
+  function reviewBot(botId: string) {
+    setReviewRequest({ botId });
+    handleRequestSelectBot(botId);
+  }
+
+  const reviewPending = useEffectEvent((pending: QueuedApproval[]) => {
+    const botId = Object.keys(approvalByBot)[0] ?? pending[0]?.bot_id;
+    if (botId) reviewBot(botId);
+    else showToast("info", "No pending approvals.");
+  });
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const stop = listen("review-approvals", async () => {
+      setSettingsOpen(false);
+      setPaletteOpen(false);
+      const pending = await refreshDaemonState();
+      if (pending) reviewPending(pending);
+    });
+    return () => { void stop.then((unlisten) => unlisten()); };
+  }, [refreshDaemonState]);
 
   const handleRequestRefresh = useCallback(() => {
     if (inspectorDirty) {
@@ -1404,6 +1429,8 @@ export function App() {
 
       <CenterWorkspace
         bot={activeBot}
+        reviewRequest={reviewRequest}
+        catchUpBanner={<CatchUpBanner bots={bots} runtime={routineStatus} onReview={reviewBot} />}
         openTabs={openTabs}
         theme={resolvedTheme}
         bubbleAccent={bubbleAccent}

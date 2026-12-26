@@ -43,7 +43,7 @@ pub struct Scheduler {
     active: Mutex<HashMap<String, (String, CancellationToken)>>,
     tasks: tokio::sync::Mutex<HashMap<String, JoinHandle<()>>>,
     slots: Semaphore,
-    changed: Box<dyn Fn(&str) + Send + Sync>,
+    changed: Box<dyn Fn(&str, Status) + Send + Sync>,
 }
 
 struct Active<'a> {
@@ -51,6 +51,7 @@ struct Active<'a> {
     id: String,
     _lock: File,
     cancel: CancellationToken,
+    outcome: Status,
 }
 
 impl Drop for Active<'_> {
@@ -58,7 +59,7 @@ impl Drop for Active<'_> {
         if let Ok(mut active) = self.host.active.lock() {
             active.remove(&self.id);
         }
-        (self.host.changed)(&self.id);
+        (self.host.changed)(&self.id, self.outcome);
     }
 }
 
@@ -160,7 +161,7 @@ impl Scheduler {
         data_dir: PathBuf,
         target: ExecutionTarget,
         secret: Secret,
-        changed: impl Fn(&str) + Send + Sync + 'static,
+        changed: impl Fn(&str, Status) + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
@@ -207,12 +208,14 @@ impl Scheduler {
             .lock()
             .map_err(|_| invalid("Cannot access active runs"))?
             .insert(id.into(), (rid.into(), cancel.clone()));
-        (self.changed)(id);
+        (self.changed)(id, Status::Running);
         Ok(Active {
             host: self,
             id: id.into(),
             _lock: lock,
             cancel,
+            // A storage error or early return must never announce a successful run.
+            outcome: Status::Interrupted,
         })
     }
 
@@ -373,7 +376,7 @@ impl Scheduler {
             Ok((lock, Some(routine), p))
         })
         .await?;
-        let active = self.track(
+        let mut active = self.track(
             bot,
             routine.as_ref().map(|r| r.id.as_str()).unwrap_or_default(),
             lock,
@@ -388,9 +391,16 @@ impl Scheduler {
             active.cancel.clone(),
         )
         .await;
-        if let Some(r) = routine {
-            self.finish(bot, r.id, progress, &result).await?;
-        }
+        active.outcome = if let Some(r) = routine {
+            self.finish(bot, r.id, progress, &result).await?
+        } else {
+            match &result {
+                Ok(report) if report.status == "completed" => Status::Completed,
+                Ok(report) if report.status == "awaiting_approval" => Status::AwaitingApproval,
+                Err(CoreError::Cancelled) => Status::Cancelled,
+                _ => Status::Failed,
+            }
+        };
         result
     }
 
@@ -418,7 +428,7 @@ impl Scheduler {
         rid: String,
         mut p: Progress,
         result: &Result<TriggerRunResponse, CoreError>,
-    ) -> Result<(), CoreError> {
+    ) -> Result<Status, CoreError> {
         match result {
             Ok(report) if report.status == "awaiting_approval" => {
                 p.status = Status::AwaitingApproval
@@ -469,7 +479,9 @@ impl Scheduler {
                 });
             }
         }
-        self.persist(bot, rid, p).await
+        let status = p.status;
+        self.persist(bot, rid, p).await?;
+        Ok(status)
     }
 
     pub async fn resolve(
@@ -543,7 +555,7 @@ impl Scheduler {
             Ok((lock, item, resume))
         })
         .await?;
-        let active = self.track(bot, item.routine_id.as_deref().unwrap_or_default(), lock)?;
+        let mut active = self.track(bot, item.routine_id.as_deref().unwrap_or_default(), lock)?;
         let response = resolve_and_execute_queued_approval(
             self.store.clone(),
             &self.data_dir,
@@ -554,7 +566,7 @@ impl Scheduler {
             item,
         )
         .await?;
-        if let Some((r, mut p)) = continuation {
+        active.outcome = if let Some((r, mut p)) = continuation {
             p.pending_approval_id = None;
             if !response.executed {
                 p.status = if decision == ApprovalDecision::Deny {
@@ -562,7 +574,9 @@ impl Scheduler {
                 } else {
                     Status::Failed
                 };
+                let status = p.status;
                 self.persist(bot, r.id, p).await?;
+                status
             } else {
                 p.status = Status::Running;
                 self.persist(bot, r.id.clone(), p.clone()).await?;
@@ -576,12 +590,19 @@ impl Scheduler {
                     active.cancel.clone(),
                 )
                 .await;
-                self.finish(bot, r.id, p, &result).await?;
+                let status = self.finish(bot, r.id, p, &result).await?;
                 result.map_err(|_| {
                     invalid("Action executed. Review history before restarting the routine.")
                 })?;
+                status
             }
-        }
+        } else if decision == ApprovalDecision::Deny {
+            Status::Denied
+        } else if response.executed {
+            Status::Completed
+        } else {
+            Status::Failed
+        };
         Ok(response)
     }
 }

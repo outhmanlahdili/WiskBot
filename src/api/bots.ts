@@ -27,6 +27,24 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+export interface DesktopSettings {
+  close_to_tray: boolean;
+  startup: boolean;
+  notifications: boolean;
+  tray_ready: boolean;
+  startup_error: string | null;
+}
+
+export type DesktopSetting = "close_to_tray" | "startup" | "notifications";
+
+export function getDesktopSettings() {
+  return invoke<DesktopSettings>("desktop_settings");
+}
+
+export function setDesktopSetting(setting: DesktopSetting, enabled: boolean) {
+  return invoke<DesktopSettings>("set_desktop_setting", { setting, enabled });
+}
+
 export function formatBackendError(err: unknown): string {
   if (typeof err === "string") return err;
   if (err && typeof err === "object") {

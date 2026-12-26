@@ -7,7 +7,7 @@ use std::{
 };
 use tauri::{Emitter, State};
 use wiskbot_core::{
-    run_state::{Status, Trigger},
+    run_state::{Progress, Status, Trigger},
     scheduler::{with_store, Scheduler},
     BotStore, CoreError, ErrorPayload, ExecutionTarget,
 };
@@ -16,14 +16,17 @@ pub fn start(
     app: tauri::AppHandle,
     store: Arc<Mutex<BotStore>>,
     data_dir: PathBuf,
+    wake: Arc<tokio::sync::Notify>,
 ) -> Arc<Scheduler> {
+    let events = app.clone();
     let scheduler = Scheduler::new(
         store,
         data_dir,
         ExecutionTarget::Local,
         |provider| crate::secrets::resolve_provider_secret(provider).map(|(key, _)| key),
-        move |bot| {
-            let _ = app.emit("routine-state-changed", bot);
+        move |bot, status| {
+            let _ = events.emit("routine-state-changed", bot);
+            crate::tray::notify(&events, status);
         },
     );
     let host = scheduler.clone();
@@ -33,11 +36,15 @@ pub fn start(
         loop {
             tokio::select! {
                 _ = host.shutdown.cancelled() => break,
-                _ = ticker.tick() => {
-                    if let Err(e) = host.tick().await {
-                        eprintln!("Local schedule check failed: {e}");
-                    }
+                _ = ticker.tick() => {},
+                _ = wake.notified() => {
+                    ticker.reset();
+                    let _ = app.emit("routine-state-changed", "");
                 }
+            }
+            // Keep startup, resume and the fallback timer on one serial dispatch path.
+            if let Err(e) = host.tick().await {
+                eprintln!("Local schedule check failed: {e}");
             }
         }
     });
@@ -46,12 +53,30 @@ pub fn start(
 
 #[derive(serde::Serialize)]
 pub struct RuntimeStatus {
+    name: String,
+    catch_up_slot: Option<chrono::DateTime<chrono::Utc>>,
     status: Status,
     trigger: Trigger,
     last_completed_at: Option<chrono::DateTime<chrono::Utc>>,
     next_run_at: Option<String>,
     last_error: Option<String>,
     retry_after: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn catch_up_slot(
+    p: &Progress,
+    started: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    if p.execution_target != ExecutionTarget::Local || p.trigger != Trigger::CatchUp {
+        return None;
+    }
+    if p.status == Status::Queued {
+        return p.queued_for;
+    }
+    if p.status == Status::AwaitingApproval || p.last_attempt_at.is_some_and(|t| t >= started) {
+        return p.scheduled_for;
+    }
+    None
 }
 
 #[derive(Default, serde::Serialize)]
@@ -65,7 +90,8 @@ pub struct BotStatus {
 pub async fn get_routine_status(
     state: State<'_, AppState>,
 ) -> Result<BTreeMap<String, BotStatus>, ErrorPayload> {
-    with_store(state.store.clone(), |s| {
+    let started = state.started_at;
+    with_store(state.store.clone(), move |s| {
         let mut reports = BTreeMap::new();
         let now = chrono::Utc::now();
         for bot in s.list_bots()? {
@@ -88,9 +114,18 @@ pub async fn get_routine_status(
                         } else {
                             p.next(now)
                         };
+                        let name = cfg
+                            .schedule
+                            .routines
+                            .iter()
+                            .find(|r| r.id == id)
+                            .map(|r| r.name.clone())
+                            .unwrap_or_else(|| id.clone());
                         report.routines.insert(
                             id,
                             RuntimeStatus {
+                                name,
+                                catch_up_slot: catch_up_slot(&p, started),
                                 status: p.status,
                                 trigger: p.trigger,
                                 last_completed_at: p.last_completed_at,

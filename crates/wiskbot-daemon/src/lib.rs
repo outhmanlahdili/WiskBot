@@ -29,7 +29,7 @@ impl DaemonState {
             data_dir.clone(),
             ExecutionTarget::Remote,
             |provider| Ok(auth::resolve_provider_secret_headless(provider).0),
-            |_| {},
+            |_, _| {},
         );
         Self {
             data_dir,

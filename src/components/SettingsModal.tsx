@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DesktopSettingsGroup } from "./DesktopSettingsGroup";
 import {
   AlertTriangle,
   Check,
@@ -1000,6 +1001,7 @@ export function SettingsModal({
                       </div>
                     </div>
 
+                    <DesktopSettingsGroup />
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Workspace</h4>
                       <div className="settings-card">
