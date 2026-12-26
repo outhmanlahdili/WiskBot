@@ -303,7 +303,7 @@ pub(crate) async fn execute_headless_run(
                 })
                 .await?;
 
-                match crate::tools::background_policy(&parsed.call, &fresh_perms) {
+                match evaluate_tool_policy(&parsed.call, &fresh_perms, false) {
                     PolicyVerdict::AutoAllow => {
                         let allowed_root = fresh_perms
                             .allowed_root

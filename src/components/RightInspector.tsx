@@ -944,7 +944,7 @@ export function RightInspector({
                           MEMORY.md
                         </label>
                         <Select
-                          value={updateMemoryMode}
+                          value={updateMemoryMode === "allow" ? "ask" : updateMemoryMode}
                           onValueChange={(v) => setUpdateMemoryMode(v as PermissionMode)}
                         >
                           <SelectTrigger id="bot-memory-policy" className="w-full">
@@ -952,7 +952,6 @@ export function RightInspector({
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="ask">Ask first</SelectItem>
-                            <SelectItem value="allow">Auto-allow</SelectItem>
                             <SelectItem value="deny">Deny</SelectItem>
                           </SelectContent>
                         </Select>
@@ -962,8 +961,7 @@ export function RightInspector({
                     <div className="safety-strip">
                       <ShieldCheck size={14} aria-hidden="true" />
                       <span>
-                        <strong>Write files</strong> and <strong>Shell commands</strong> always
-                        require explicit approval.
+                        Bots need your approval for every file write, memory edit and shell command.
                       </span>
                     </div>
                   </div>

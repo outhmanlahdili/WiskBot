@@ -266,6 +266,29 @@ function cleanStreamingPreview(text: string, hideToolBlock: boolean): string {
   return text.slice(0, idx).trim();
 }
 
+// Two empty lines are an optional pause. Keep one history entry and one copy/retry menu.
+function AssistantBubbles({ text, streaming = false, children }: {
+  text: string;
+  streaming?: boolean;
+  children?: ReactNode;
+}) {
+  const parts = text.length <= 206 ? text.split(/(?:\r?\n){3}/) : [text];
+  const bursts = parts.length === 2 && parts.every((part) =>
+    part.trim() && part.length <= 100 &&
+    !/[\n\r`*_~|<>[\]{}$\\]/.test(part) &&
+    !/^(?:\s|#|---|[-+]\s|\d+[.)]\s)/.test(part),
+  );
+  const bubbles = bursts ? parts : [text];
+  return bubbles.map((content, index) => (
+    <div className="chat-bubble-row chat-bubble-row--assistant" key={index}>
+      <div className={`chat-bubble chat-bubble--assistant${streaming ? " streaming-body" : ""}`}>
+        <MarkdownMessage content={content} streaming={streaming && index === bubbles.length - 1} />
+      </div>
+      {index === bubbles.length - 1 && children}
+    </div>
+  ));
+}
+
 interface ChatMessageItemProps {
   msg: ChatMessage;
   showDivider: boolean;
@@ -365,10 +388,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                     <ThinkingStatus active={false} reasoning={parsed.reasoning} />
                   )}
                   {parsed.answer.length > 0 && (
-                    <div className="chat-bubble-row chat-bubble-row--assistant">
-                      <div className="chat-bubble chat-bubble--assistant">
-                        <MarkdownMessage content={parsed.answer} />
-                      </div>
+                    <AssistantBubbles text={parsed.answer}>
                       <MessageActionMenu
                         content={parsed.answer}
                         placement="right"
@@ -376,7 +396,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                         retryDisabled={retryDisabled}
                         onRetry={retryPrompt ? () => onRetry(retryPrompt) : undefined}
                       />
-                    </div>
+                    </AssistantBubbles>
                   )}
                 </>
               )}
@@ -1540,14 +1560,7 @@ export function CenterWorkspace({
                           />
                         )}
                         {smoothedStreamAnswer.length > 0 && (
-                          <div className="chat-bubble-row chat-bubble-row--assistant">
-                            <div className="chat-bubble chat-bubble--assistant streaming-body">
-                              <MarkdownMessage
-                                content={smoothedStreamAnswer}
-                                streaming={!pendingApproval}
-                              />
-                            </div>
-                          </div>
+                          <AssistantBubbles text={smoothedStreamAnswer} streaming={!pendingApproval} />
                         )}
                       </div>
                     </div>

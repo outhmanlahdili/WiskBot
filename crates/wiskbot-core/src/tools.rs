@@ -316,21 +316,7 @@ fn is_bidi_control(c: char) -> bool {
     )
 }
 
-/// Evaluates whether a tool call can auto-run, requires explicit user approval, or is denied.
-/// Background work never inherits session grants or automatic memory edits.
-pub(crate) fn background_policy(call: &ToolCall, permissions: &ToolPermissions) -> PolicyVerdict {
-    match evaluate_tool_policy(call, permissions, false) {
-        PolicyVerdict::AutoAllow if matches!(call, ToolCall::UpdateMemory { .. }) => {
-            PolicyVerdict::RequireApproval {
-                allow_session_option: false,
-            }
-        }
-        verdict => verdict,
-    }
-}
-
-/// Enforces WiskBot's invariant: `write_file`, `run_command`, sensitive file reads, and `update_memory`
-/// replace mode ALWAYS require explicit user approval when not denied.
+/// Writes, memory edits, shell commands and sensitive reads require one-time approval unless denied.
 pub fn evaluate_tool_policy(
     call: &ToolCall,
     permissions: &ToolPermissions,
@@ -400,12 +386,10 @@ pub fn evaluate_tool_policy(
                 },
             }
         }
-        ToolCall::UpdateMemory { mode, .. } => match permissions.update_memory {
+        ToolCall::UpdateMemory { .. } => match permissions.update_memory {
             PermissionMode::Deny => PolicyVerdict::Deny {
                 reason: "Memory updates are disabled in this bot's permissions.".to_string(),
             },
-            // Full memory replacement always requires explicit approval.
-            PermissionMode::Allow if mode != "replace" => PolicyVerdict::AutoAllow,
             PermissionMode::Allow | PermissionMode::Ask => PolicyVerdict::RequireApproval {
                 allow_session_option: false,
             },
@@ -1149,7 +1133,7 @@ mod tests {
     }
 
     #[test]
-    fn approval_policy_gates_writes_shell_sensitive_reads_and_memory_replace() {
+    fn approval_policy_gates_writes_shell_sensitive_reads_and_memory_edits() {
         let perms = ToolPermissions {
             allowed_root: Some("C:\\workspace".to_string()),
             read_files: true,
@@ -1200,20 +1184,29 @@ mod tests {
             }
         );
 
-        // update_memory replace mode requires approval even when update_memory=Allow.
-        assert_eq!(
-            evaluate_tool_policy(
-                &ToolCall::UpdateMemory {
-                    content: "wiped".to_string(),
-                    mode: "replace".to_string()
-                },
-                &perms,
-                true
-            ),
-            PolicyVerdict::RequireApproval {
-                allow_session_option: false
+        for mode in ["append", "replace"] {
+            let call = ToolCall::UpdateMemory {
+                content: "Remember this".into(),
+                mode: mode.into(),
+            };
+            for session in [false, true] {
+                let mut config = perms.clone();
+                for policy in [PermissionMode::Ask, PermissionMode::Allow] {
+                    config.update_memory = policy;
+                    assert_eq!(
+                        evaluate_tool_policy(&call, &config, session),
+                        PolicyVerdict::RequireApproval {
+                            allow_session_option: false
+                        }
+                    );
+                }
+                config.update_memory = PermissionMode::Deny;
+                assert!(matches!(
+                    evaluate_tool_policy(&call, &config, session),
+                    PolicyVerdict::Deny { .. }
+                ));
             }
-        );
+        }
 
         // Normal reads auto-allow when read_files=true.
         assert_eq!(

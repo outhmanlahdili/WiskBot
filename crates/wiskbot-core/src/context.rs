@@ -52,6 +52,18 @@ pub fn build_system_prompt(bot: &BotDetails) -> String {
     }
     sections.push(identity);
 
+    if bot.config.is_some() {
+        sections.push(
+            "## Conversation defaults\n\
+             Sound like a warm, direct teammate. Follow the user's language and register, including Darija in Latin or Arabic script. \
+             Respect their requested format and your SKILL.md voice. Match the moment. Be gentle with frustration and use light humor only when welcome. \
+             For casual chat, one short reply is enough. For two quick thoughts, you may separate two short plain lines with two empty lines. \
+             For technical work, lead with the answer, structure details as needed and distinguish verified results from guesses. \
+             Use relevant remembered preferences and goals naturally. Never invent shared memories."
+                .into(),
+        );
+    }
+
     let skill = bot.skill_md.trim();
     if !skill.is_empty() {
         sections.push(format!("## Instructions (SKILL.md)\n{skill}"));
@@ -93,6 +105,7 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
         }
     }
     if perms.update_memory != crate::models::PermissionMode::Deny {
+        available.push("Suggest saving only lasting preferences or ongoing goals. Never store secrets. Memory edits need approval each time. Only say you saved something after the tool succeeds.");
         available.push(r#"- `update_memory`: {"tool":"update_memory","arguments":{"content":"...","mode":"append"}}"#);
     }
 
@@ -278,6 +291,9 @@ mod tests {
         let prompt = build_system_prompt(&bot);
 
         assert!(prompt.contains("You are Code (Software Engineer)."));
+        assert!(prompt.contains("Darija"));
+        assert!(prompt.contains("two empty lines"));
+        assert!(prompt.contains("technical work"));
         assert!(prompt.contains("Description: Pragmatic Rust engineer"));
         assert!(prompt.contains("## Instructions (SKILL.md)\nAlways write modular code."));
         assert!(prompt.contains("## Persistent Memory (MEMORY.md)\nPrefers Rust + Tauri v2."));
