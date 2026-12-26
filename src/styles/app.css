@@ -4474,20 +4474,32 @@ button.starter-card:focus-visible .starter-card__go {
 
 .room-welcome__avatars {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 10px;
   margin-bottom: 8px;
 }
 
 .room-welcome__avatar-slot {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
+.room-welcome__avatar-slot + .room-welcome__avatar-slot,
+.room-welcome__avatar-slot + .room-welcome__overflow {
+  margin-left: -8px;
+}
+
+.room-welcome__avatar-slot + .room-welcome__avatar-slot {
+  filter:
+    drop-shadow(-2px 0 0 var(--bg-canvas))
+    drop-shadow(0 -1.5px 0 var(--bg-canvas))
+    drop-shadow(0 1.5px 0 var(--bg-canvas));
+}
+
 .room-welcome__overflow {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4497,6 +4509,7 @@ button.starter-card:focus-visible .starter-card__go {
   border-radius: 999px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  box-shadow: 0 0 0 2px var(--bg-canvas);
   color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: 12px;
