@@ -1740,7 +1740,7 @@ pub async fn send_chat_message(
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
-                    split_reaction(&last_turn_text).1.to_owned(),
+                    partial_answer(&last_turn_text).to_owned(),
                     None,
                     collected_tools,
                 )
@@ -1780,7 +1780,7 @@ pub async fn send_chat_message(
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
-                    split_reaction(&last_turn_text).1.to_owned(),
+                    partial_answer(&last_turn_text).to_owned(),
                     None,
                     collected_tools,
                 )
@@ -2553,6 +2553,36 @@ pub async fn validate_schedule_expression(expr: String) -> ScheduleValidationRes
             next_run_at: None,
             error: Some(err.to_string()),
         },
+    }
+}
+
+// A stop or transport error may split the leading reaction before its closing brackets.
+// Never publish a reaction from a partial turn, but keep any answer that already arrived.
+fn partial_answer(text: &str) -> &str {
+    let start = text.trim_start();
+    if start.starts_with('[') && !start.contains('\n') {
+        const PREFIX: &str = "[[react:";
+        if PREFIX.starts_with(start)
+            || start.strip_prefix(PREFIX).is_some_and(|tail| {
+                ["👍]]", "🔥]]", "😂]]", "👀]]", "✅]]", "❤️]]"]
+                    .iter()
+                    .any(|end| end.starts_with(tail))
+            })
+        {
+            return "";
+        }
+    }
+    split_reaction(text).1
+}
+
+#[test]
+fn interrupted_reactions_keep_only_the_received_answer() {
+    for partial in ["[", "[[", " [[rea", "[[react:", "[[react:❤", "[[react:😂]", "[[react:👍]]"] {
+        assert_eq!(partial_answer(partial), "");
+    }
+    assert_eq!(partial_answer("[[react:🔥]]\r\nBravo!"), "Bravo!");
+    for text in ["Partial", "[[reference]]", "[[react:example", "Example\n[[rea"] {
+        assert_eq!(partial_answer(text), text);
     }
 }
 
