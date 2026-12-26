@@ -196,7 +196,7 @@ const BUILTIN_PROVIDER_SPECS: &[BuiltinProviderSpec] = &[
 const MAX_STREAM_LINE_BYTES: usize = 256 * 1024;
 const MAX_HEALTH_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 32 * 1024;
-const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
+const STREAM_IDLE_TIMEOUT_SECS: u64 = 120;
 
 static SHARED_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
@@ -388,6 +388,47 @@ fn select_catalog_models(provider: &str, raw_ids: Vec<String>, limit: usize) -> 
     }
 
     valid.into_iter().take(limit).collect()
+}
+
+/// Filters out non-chat Gemini endpoints (image/TTS/transcribe/etc.) and puts newest generations first
+/// so models like `gemini-4-hydrogen` are never truncated out of the picker.
+fn select_gemini_models(raw: Vec<String>, limit: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut g4 = Vec::new();
+    let mut g3 = Vec::new();
+    let mut g25 = Vec::new();
+    let mut other = Vec::new();
+
+    for id in raw {
+        let trimmed = id.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.starts_with("gemini")
+            || ["-image", "-tts", "-transcribe", "computer-use", "nano-banana", "embedding", "aqa", "vision"]
+                .iter()
+                .any(|skip| lower.contains(skip))
+            || validate_model_id("google_ai_studio", trimmed).is_err()
+            || !seen.insert(trimmed.to_string())
+        {
+            continue;
+        }
+        let owned = trimmed.to_string();
+        if lower.starts_with("gemini-4-") {
+            g4.push(owned);
+        } else if lower.starts_with("gemini-3") {
+            g3.push(owned);
+        } else if lower.starts_with("gemini-2.5-") {
+            g25.push(owned);
+        } else {
+            other.push(owned);
+        }
+    }
+
+    g4.into_iter()
+        .chain(g3)
+        .chain(g25)
+        .chain(other)
+        .take(limit)
+        .collect()
 }
 
 fn merge_models(
@@ -607,7 +648,7 @@ pub async fn check_provider_health_with_options(
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let body = read_bounded_json(resp, MAX_HEALTH_BODY_BYTES).await;
-                    let mut models: Vec<String> = body
+                    let raw_models: Vec<String> = body
                         .get("models")
                         .and_then(|v| v.as_array())
                         .map(|arr| {
@@ -623,11 +664,10 @@ pub async fn check_provider_health_with_options(
                                 })
                                 .filter_map(|m| m.get("name").and_then(|n| n.as_str()))
                                 .map(|name| name.strip_prefix("models/").unwrap_or(name).to_string())
-                                .filter(|name| name.starts_with("gemini"))
-                                .take(25)
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let mut models = select_gemini_models(raw_models, 40);
                     if models.is_empty() {
                         models = fallback_models;
                     }
@@ -1402,12 +1442,42 @@ async fn send_cancellable(
     provider: &str,
     cancel: &CancellationToken,
 ) -> Result<reqwest::Response, CoreError> {
-    let response = tokio::select! {
-        _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-        res = req.send() => res.map_err(|e| CoreError::Provider {
+    const RETRY_DELAYS_MS: [u64; 2] = [1500, 3000];
+    let mut attempt = 0usize;
+    let mut pending = Some(req);
+
+    let response = loop {
+        let current = pending.take().ok_or_else(|| CoreError::Provider {
             provider: provider.to_string(),
-            message: format!("Could not connect to {provider}: {}", e.without_url()),
-        })?,
+            message: format!("Could not retry request to {provider}"),
+        })?;
+        let next_retry = if attempt < RETRY_DELAYS_MS.len() {
+            current.try_clone()
+        } else {
+            None
+        };
+
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+            res = current.send() => res.map_err(|e| CoreError::Provider {
+                provider: provider.to_string(),
+                message: format!("Could not connect to {provider}: {}", e.without_url()),
+            })?,
+        };
+
+        if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            if let Some(cloned) = next_retry {
+                let delay = Duration::from_millis(RETRY_DELAYS_MS[attempt]);
+                attempt += 1;
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                pending = Some(cloned);
+                continue;
+            }
+        }
+        break resp;
     };
 
     if !response.status().is_success() {
@@ -1547,6 +1617,9 @@ pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Option<String>, CoreEr
 
     let mut combined = String::new();
     for part in parts {
+        if part.get("thought").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
         if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
             combined.push_str(text);
         }
@@ -1795,5 +1868,42 @@ mod tests {
                 "openai/gpt-paid",
             ]
         );
+    }
+
+    #[test]
+    fn gemini_catalog_excludes_media_models_and_prioritizes_gemini_4_hydrogen() {
+        let mut raw: Vec<String> = (0..28)
+            .map(|i| format!("gemini-2.0-test-{i:02}"))
+            .collect();
+        raw.extend([
+            "gemini-2.5-flash".to_string(),
+            "gemini-2.5-flash-image".to_string(),
+            "gemini-2.5-flash-preview-tts".to_string(),
+            "gemini-2.5-computer-use-preview-10-2025".to_string(),
+            "gemini-3.5-flash".to_string(),
+            "gemini-3.5-transcribe".to_string(),
+            "gemini-nano-banana-3".to_string(),
+            "gemini-4-helium".to_string(),
+            "gemini-4-hydrogen".to_string(),
+            "gemini-4-neon".to_string(),
+        ]);
+        let selected = select_gemini_models(raw, 40);
+        assert_eq!(selected[0], "gemini-4-helium");
+        assert_eq!(selected[1], "gemini-4-hydrogen");
+        assert_eq!(selected[2], "gemini-4-neon");
+        assert_eq!(selected[3], "gemini-3.5-flash");
+        assert_eq!(selected[4], "gemini-2.5-flash");
+        assert!(!selected.iter().any(|m| m.contains("-image")
+            || m.contains("-tts")
+            || m.contains("-transcribe")
+            || m.contains("computer-use")
+            || m.contains("nano-banana")));
+    }
+
+    #[test]
+    fn parses_gemini_sse_skips_thought_parts_and_keeps_answer_text() {
+        let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"internal reasoning","thought":true},{"text":"Salam!"},{"text":"","thoughtSignature":"abc"}]}}]}"#;
+        let parsed = parse_gemini_sse_line(line).expect("parse");
+        assert_eq!(parsed.as_deref(), Some("Salam!"));
     }
 }
