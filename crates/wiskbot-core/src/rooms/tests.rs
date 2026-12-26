@@ -158,3 +158,38 @@ fn room_context_disables_memory_updates_even_when_bot_allows_them() {
     assert!(!sys.contains("update_memory"));
     assert!(sys.contains("Private memory is unavailable"));
 }
+
+#[test]
+fn deleted_or_corrupt_member_is_rejected_without_breaking_room_or_other_members() {
+    let (dir, store, _) = setup();
+    let room = store
+        .create_room(
+            "Three way".into(),
+            vec!["wisk".into(), "code".into(), "research".into()],
+        )
+        .unwrap();
+    store.delete_bot("research").unwrap();
+    fs::write(dir.path().join("bots/code/config.json"), "{bad").unwrap();
+
+    let listed = store.list_rooms().unwrap();
+    assert!(listed.rooms.contains(&room));
+    assert!(store.get_bot("research").is_err());
+
+    let corrupt_code = store.get_bot("code").unwrap();
+    assert!(corrupt_code.config.is_none());
+    let err = store
+        .begin_room_turn(&room.id, corrupt_code, &mut prompt())
+        .err()
+        .expect("corrupt member must be rejected");
+    assert!(
+        err.to_string().contains("Choose an available member"),
+        "{err}"
+    );
+
+    let (turn, _) = store
+        .begin_room_turn(&room.id, store.get_bot("wisk").unwrap(), &mut prompt())
+        .unwrap();
+    let mut reply = ChatMessage::new(ChatRole::Assistant, "Still working".into(), None, None);
+    turn.finish(&store, Some(&mut reply)).unwrap();
+    assert_eq!(store.room_history(&room.id).unwrap().len(), 2);
+}
