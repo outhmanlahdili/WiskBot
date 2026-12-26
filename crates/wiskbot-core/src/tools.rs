@@ -814,14 +814,11 @@ pub fn execute_sync_tool(
             Ok(format!("Wrote {} bytes to {path}", content.len()))
         }
         ToolCall::UpdateMemory { content, mode } => {
-            let existing = store.get_bot(bot_id)?;
-            let next_content = if mode == "replace" || existing.memory_md.trim().is_empty() {
-                content.clone()
-            } else {
-                let base = existing.memory_md.trim_end();
-                format!("{base}\n\n{}\n", content.trim())
-            };
-            store.save_memory(bot_id, &next_content)?;
+            if mode == "replace" {
+                store.save_memory(bot_id, content)?;
+            } else if !store.append_memory(bot_id, content)? {
+                return Ok(format!("Already in bots/{bot_id}/MEMORY.md. No changes made."));
+            }
             Ok(format!("Updated bots/{bot_id}/MEMORY.md ({mode})"))
         }
         ToolCall::RunCommand { .. } => Err(CoreError::Validation(
@@ -1288,6 +1285,28 @@ mod tests {
             .expect("get wisk")
             .memory_md
             .contains("Remembered Phase 3 tool test."));
+    }
+
+    #[test]
+    fn approved_note_survives_reload_and_retries_without_touching_other_bots() {
+        let dir = tempdir().unwrap();
+        let store = BotStore::new(dir.path().into());
+        store.init_and_seed().unwrap();
+        let original = "My notes  \r\n- Preference (language): English\r\n";
+        store.save_memory("wisk", original).unwrap();
+        let call = ToolCall::UpdateMemory {
+            content: "- Preference (language): Darija".into(),
+            mode: "append".into(),
+        };
+        let run = || execute_sync_tool(&call, None, None, "wisk", &store, &CancellationToken::new());
+        assert!(run().unwrap().contains("Updated"));
+        assert!(run().unwrap().contains("No changes"));
+        let reopened = BotStore::new(dir.path().into());
+        let bot = reopened.get_bot("wisk").unwrap();
+        assert!(bot.memory_md.starts_with(original));
+        assert_eq!(bot.memory_md.matches("Darija").count(), 1);
+        assert!(!crate::build_system_prompt(&bot).contains("(language): English"));
+        assert!(!reopened.get_bot("code").unwrap().memory_md.contains("Darija"));
     }
 
     #[tokio::test]

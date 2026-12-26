@@ -8,6 +8,7 @@ pub mod context;
 pub mod daemon;
 pub mod error;
 pub mod history;
+mod memory;
 pub mod models;
 pub mod presets;
 pub mod provider_store;

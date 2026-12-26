@@ -499,8 +499,26 @@ impl BotStore {
         ensure_contained_bot_dir(&self.bots_dir, &bot_dir, bot_id)?;
         validate_markdown_size(content, MEMORY_FILE)?;
 
-        write_string_safely(&bot_dir.join(MEMORY_FILE), content)?;
+        with_file_lock(&bot_dir.join(".wiskbot.lock"), || {
+            write_string_safely(&bot_dir.join(MEMORY_FILE), content)
+        })?;
         self.get_bot(bot_id)
+    }
+
+    /// Re-read under the same lock as sync so an approved append keeps intervening edits.
+    pub(crate) fn append_memory(&self, bot_id: &str, content: &str) -> Result<bool, CoreError> {
+        let dir = safe_bot_dir(&self.bots_dir, bot_id)?;
+        ensure_contained_bot_dir(&self.bots_dir, &dir, bot_id)?;
+        with_file_lock(&dir.join(".wiskbot.lock"), || {
+            let path = dir.join(MEMORY_FILE);
+            let current = read_optional_string_bounded(&path, MAX_MARKDOWN_BYTES)?.unwrap_or_default();
+            let Some(next) = crate::memory::append_note(current, content) else {
+                return Ok(false);
+            };
+            validate_markdown_size(&next, MEMORY_FILE)?;
+            write_string_safely(&path, &next)?;
+            Ok(true)
+        })
     }
 
     /// Applies a remote sync push (`config.json`, `SKILL.md`, `MEMORY.md`) safely.
