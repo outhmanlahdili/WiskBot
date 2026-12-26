@@ -8,7 +8,6 @@ import {
   SlidersHorizontal,
   X,
 } from "@/components/icons";
-import { Button as ActionButton } from "@/components/ui/button-clean";
 import { ModelPickerField } from "./ModelPickerField";
 import type { ProviderSettingsSummary } from "../types/bot";
 import { defaultModelFor } from "../utils/providers";
@@ -27,7 +26,7 @@ function classifyError(message: string, botName: string): ClassifiedError {
   if (/401|403|api.?key|unauthoriz|invalid.?key|authentication|credential/i.test(m)) {
     return {
       title: "API key required",
-      guidance: "Add or update your key in Providers & keys, or switch to another provider below.",
+      guidance: "Update your key in Providers & keys, or switch providers.",
       tone: "warning",
       icon: ShieldAlert,
     };
@@ -35,7 +34,7 @@ function classifyError(message: string, botName: string): ClassifiedError {
   if (/rate.?limit|\b429\b|quota|too many requests/.test(m)) {
     return {
       title: "Rate limit reached",
-      guidance: "Wait a moment and retry, or switch to another model.",
+      guidance: "Wait a moment and retry, or switch models.",
       tone: "warning",
       icon: Clock,
     };
@@ -43,7 +42,7 @@ function classifyError(message: string, botName: string): ClassifiedError {
   if (/context|token limit|too long|maximum length|prompt is too/.test(m)) {
     return {
       title: "Context window full",
-      guidance: "Switch to a model with a larger context window or start a fresh chat.",
+      guidance: "Switch to a larger model or start a fresh chat.",
       tone: "warning",
       icon: AlertTriangle,
     };
@@ -51,7 +50,7 @@ function classifyError(message: string, botName: string): ClassifiedError {
   if (/safety|content.?filter|blocked|withheld|moderat/.test(m)) {
     return {
       title: "Reply withheld",
-      guidance: "The provider filtered this reply. Rephrase your message and try again.",
+      guidance: "The provider filtered this reply. Rephrase and retry.",
       tone: "warning",
       icon: ShieldAlert,
     };
@@ -59,14 +58,14 @@ function classifyError(message: string, botName: string): ClassifiedError {
   if (/timeout|timed out|offline|refused|network|connect|unreachable|fetch|econn/.test(m)) {
     return {
       title: "Connection failed",
-      guidance: "Check that the provider is running and reachable, then retry.",
+      guidance: "Make sure the provider is reachable, then retry.",
       tone: "danger",
       icon: AlertTriangle,
     };
   }
   return {
     title: `${botName} couldn't finish`,
-    guidance: "Retry the message or pick a different provider or model below.",
+    guidance: "Retry the message or switch models.",
     tone: "danger",
     icon: AlertTriangle,
   };
@@ -88,8 +87,7 @@ interface InlineErrorCardProps {
 }
 
 /**
- * Native WiskBot inline recovery card inspired by AppuBot's FixCard and DuskBot's ChatErrorCard.
- * One unified hairline surface with inline provider/model recovery and collapsible raw details.
+ * Compact, flat-tonal inline recovery card matching WiskBot's pure neutral palette.
  */
 export function InlineErrorCard({
   botName,
@@ -137,54 +135,56 @@ export function InlineErrorCard({
           aria-label="Dismiss error"
           title="Dismiss"
         >
-          <X size={14} strokeWidth={1.5} aria-hidden="true" />
+          <X size={13} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </div>
 
-      {onSwitchModel && <div className="inline-error-card__picker">
-        <div className="min-w-[150px] flex-[0.85]">
-          <ModelPickerField
-            label="Provider"
-            providers={providers}
-            disabled={busy}
-            value={activeProvider}
-            onValueChange={(next) => onSwitchModel(next, defaultModelFor(providers, next))}
-          />
+      {onSwitchModel && (
+        <div className="inline-error-card__picker">
+          <div className="min-w-[145px] flex-[0.9]">
+            <ModelPickerField
+              compact
+              label="Provider"
+              providers={providers}
+              disabled={busy}
+              value={activeProvider}
+              onValueChange={(next) => onSwitchModel(next, defaultModelFor(providers, next))}
+            />
+          </div>
+          <div className="min-w-[185px] flex-[1.35]">
+            <ModelPickerField
+              compact
+              label="Model"
+              models={modelChoices}
+              disabled={busy}
+              value={activeModel}
+              onValueChange={(next) => onSwitchModel(activeProvider, next)}
+            />
+          </div>
         </div>
-        <div className="min-w-[200px] flex-[1.5]">
-          <ModelPickerField
-            label="Model"
-            models={modelChoices}
-            disabled={busy}
-            value={activeModel}
-            onValueChange={(next) => onSwitchModel(activeProvider, next)}
-          />
-        </div>
-      </div>}
+      )}
 
       <div className="inline-error-card__footer">
         <div className="inline-error-card__actions">
           {canRetry && (
-            <ActionButton
+            <button
               type="button"
-              variant="primary"
-              size="md"
+              className="inline-error-card__retry"
               disabled={busy}
-              icon={<RefreshCw size={13} strokeWidth={1.5} />}
               onClick={onRetry}
             >
-              Try again
-            </ActionButton>
+              <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" />
+              <span>Try again</span>
+            </button>
           )}
-          <ActionButton
+          <button
             type="button"
-            variant="secondary"
-            size="md"
-            icon={<SlidersHorizontal size={13} strokeWidth={1.5} />}
+            className="inline-error-card__link"
             onClick={onOpenProviderSettings}
           >
-            Providers &amp; keys
-          </ActionButton>
+            <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
+            <span>Providers &amp; keys</span>
+          </button>
         </div>
 
         {hasSeparateDetails && (
@@ -196,7 +196,7 @@ export function InlineErrorCard({
           >
             <span>Details</span>
             <ChevronRight
-              size={13}
+              size={12}
               strokeWidth={1.5}
               className={showDetails ? "inline-error-card__chev--open" : undefined}
               aria-hidden="true"

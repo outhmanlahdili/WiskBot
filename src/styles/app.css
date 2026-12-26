@@ -7522,8 +7522,8 @@ textarea.composer-pill__input:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
   border: 0;
   border-radius: 7px;
@@ -7595,12 +7595,14 @@ textarea.composer-pill__input:focus-visible {
 
 .inline-error-card {
   width: 100%;
-  max-width: 68ch;
+  max-width: 560px;
   display: flex;
   flex-direction: column;
-  border: 0;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
   border-radius: 14px;
-  background: var(--bg-bubble);
+  background: var(--bg-surface);
   overflow: hidden;
 }
 
@@ -7608,15 +7610,15 @@ textarea.composer-pill__input:focus-visible {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 14px 12px 12px 16px;
+  padding: 0;
 }
 
 .inline-error-card__glyph {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
   margin-top: 1px;
   border-radius: 999px;
@@ -7635,7 +7637,7 @@ textarea.composer-pill__input:focus-visible {
 .inline-error-card__copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   flex: 1;
 }
@@ -7643,29 +7645,25 @@ textarea.composer-pill__input:focus-visible {
 .inline-error-card__title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.3;
   color: var(--text-primary);
 }
 
 .inline-error-card__desc {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.4;
   color: var(--text-secondary);
 }
 
 .inline-error-card__picker {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px;
-  margin: 0 16px 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg-code-inset);
-  border: 0;
+  align-items: center;
+  gap: 8px;
+  padding-left: 32px;
 }
 
 .inline-error-card__picker button {
@@ -7685,21 +7683,95 @@ textarea.composer-pill__input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 16px 14px;
+  padding-left: 32px;
+  padding-top: 2px;
 }
 
 .inline-error-card__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+}
+
+.inline-error-card__retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--tactile-primary-border);
+  border-radius: 9px;
+  background: var(--tactile-primary-bg);
+  color: var(--tactile-primary-fg);
+  box-shadow: var(--tactile-primary-shadow);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms var(--ease-out), box-shadow 140ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+
+.inline-error-card__retry:hover:not(:disabled) {
+  background: var(--tactile-primary-bg-hover);
+  box-shadow: var(--tactile-primary-shadow-hover);
+}
+
+.inline-error-card__retry:active:not(:disabled) {
+  background: var(--tactile-primary-bg-pressed);
+  box-shadow: var(--tactile-primary-shadow-pressed);
+}
+
+.inline-error-card__retry:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.inline-error-card__retry:focus,
+.inline-error-card__link:focus {
+  outline: none;
+}
+
+.inline-error-card__retry:focus-visible,
+.inline-error-card__link:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.inline-error-card__link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.inline-error-card__link:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
 }
 
 .inline-error-card__details-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
+  gap: 3px;
+  height: 26px;
+  padding: 0 6px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -7730,19 +7802,28 @@ textarea.composer-pill__input:focus-visible {
 }
 
 .inline-error-card__details {
-  margin: 0 16px 14px;
+  margin: 0 0 0 32px;
   max-height: 160px;
   overflow: auto;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 8px;
-  border: 0;
-  background: var(--bg-code-inset);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  .inline-error-card__picker,
+  .inline-error-card__footer,
+  .inline-error-card__details {
+    padding-left: 0;
+    margin-left: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -7754,6 +7835,8 @@ textarea.composer-pill__input:focus-visible {
   .approval-card,
   .approval-card__copy-btn,
   .inline-error-card__close,
+  .inline-error-card__retry,
+  .inline-error-card__link,
   .inline-error-card__details-toggle {
     transition: none;
   }

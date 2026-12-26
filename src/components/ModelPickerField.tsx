@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 type Props = {
   value: string;
   disabled?: boolean;
+  compact?: boolean;
   onValueChange: (value: string) => void;
 } & (
   | { label: "Provider"; providers?: ProviderSettingsSummary[] }
@@ -15,7 +16,7 @@ type Props = {
 
 export function ModelPickerField(props: Props) {
   const id = useId();
-  const { value, label, disabled, onValueChange } = props;
+  const { value, label, disabled, compact = false, onValueChange } = props;
   const options = new Map<string, string>();
   if (props.label === "Provider") {
     for (const p of providerOptions(props.providers)) options.set(p.value, p.label);
@@ -25,22 +26,36 @@ export function ModelPickerField(props: Props) {
   }
   if (value && !options.has(value)) options.set(value, value);
 
+  const select = (
+    <Select value={value} disabled={disabled} onValueChange={onValueChange}>
+      <SelectTrigger
+        id={compact ? undefined : id}
+        aria-label={compact ? label : undefined}
+        className={
+          compact
+            ? "h-8 w-full min-w-0 rounded-full px-3 text-[12.5px]"
+            : "w-full min-w-0 rounded-full px-4"
+        }
+      >
+        <SelectValue placeholder={`Choose a ${label.toLowerCase()}`} />
+      </SelectTrigger>
+      <SelectContent position="popper" className="z-[60] w-[var(--radix-select-trigger-width)] max-h-80 rounded-xl">
+        {Array.from(options, ([key, text]) => key && (
+          <SelectItem key={key} value={key} textValue={text} className="min-w-0 [&>span:last-child]:min-w-0">
+            {label === "Provider" && <ProviderLogo provider={key} size={14} />}
+            <span className="truncate">{text}</span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+
+  if (compact) return select;
+
   return (
     <div className="field min-w-0">
       <label className="field__label" htmlFor={id}>{label}</label>
-      <Select value={value} disabled={disabled} onValueChange={onValueChange}>
-        <SelectTrigger id={id} className="w-full min-w-0 rounded-full px-4">
-          <SelectValue placeholder={`Choose a ${label.toLowerCase()}`} />
-        </SelectTrigger>
-        <SelectContent position="popper" className="z-[60] w-[var(--radix-select-trigger-width)] max-h-80 rounded-xl">
-          {Array.from(options, ([key, text]) => key && (
-            <SelectItem key={key} value={key} textValue={text} className="min-w-0 [&>span:last-child]:min-w-0">
-              {label === "Provider" && <ProviderLogo provider={key} size={14} />}
-              <span className="truncate">{text}</span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      {select}
     </div>
   );
 }
