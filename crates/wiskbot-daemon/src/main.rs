@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 use wiskbot_core::{
     now_rfc3339, remove_daemon_runtime_info_if_pid, write_daemon_runtime_info, BotStore,
-    DaemonRuntimeInfo, DAEMON_PORT_ENV, DEFAULT_DAEMON_PORT,
+    DaemonRuntimeInfo, DAEMON_BIND_ENV, DAEMON_PORT_ENV, DEFAULT_DAEMON_PORT,
 };
 use wiskbot_daemon::api::build_router;
 use wiskbot_daemon::auth::load_or_create_daemon_token;
@@ -19,8 +19,10 @@ const DEFAULT_TICK_SECS: u64 = 30;
 
 struct CliArgs {
     data_dir: Option<PathBuf>,
+    bind: IpAddr,
     port: u16,
     tick_secs: u64,
+    allow_remote_shutdown: bool,
     once: bool,
 }
 
@@ -30,12 +32,20 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
+    let mut bind = match std::env::var(DAEMON_BIND_ENV) {
+        Ok(val) if !val.trim().is_empty() => val
+            .trim()
+            .parse::<IpAddr>()
+            .map_err(|_| format!("Invalid {DAEMON_BIND_ENV} IP address '{}'", val.trim()))?,
+        _ => IpAddr::V4(Ipv4Addr::LOCALHOST),
+    };
     let mut port = std::env::var(DAEMON_PORT_ENV)
         .ok()
         .and_then(|s| s.trim().parse::<u16>().ok())
         .filter(|&p| p > 0)
         .unwrap_or(DEFAULT_DAEMON_PORT);
     let mut tick_secs = DEFAULT_TICK_SECS;
+    let mut allow_remote_shutdown = false;
     let mut once = false;
 
     let mut args = std::env::args().skip(1);
@@ -46,6 +56,15 @@ fn parse_cli_args() -> Result<CliArgs, String> {
                     .next()
                     .ok_or_else(|| "--data-dir requires a path argument".to_string())?;
                 data_dir = Some(PathBuf::from(val));
+            }
+            "--bind" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--bind requires an IP address (e.g. 127.0.0.1 or 0.0.0.0)".to_string())?;
+                bind = val
+                    .trim()
+                    .parse::<IpAddr>()
+                    .map_err(|_| format!("Invalid --bind IP address '{val}'"))?;
             }
             "--port" => {
                 let val = args
@@ -67,12 +86,15 @@ fn parse_cli_args() -> Result<CliArgs, String> {
                     .map_err(|_| format!("Invalid --tick-secs value '{val}'"))?
                     .max(5);
             }
+            "--allow-remote-shutdown" => {
+                allow_remote_shutdown = true;
+            }
             "--once" => {
                 once = true;
             }
             "-h" | "--help" => {
                 println!(
-                    "wiskbot-daemon {}\n\nUSAGE:\n  wiskbot-daemon [--data-dir <PATH>] [--port <PORT>] [--tick-secs <SECS>] [--once]\n\nDefaults:\n  --port      {DEFAULT_DAEMON_PORT} (bound strictly to 127.0.0.1)\n  --tick-secs {DEFAULT_TICK_SECS}",
+                    "wiskbot-daemon {}\n\nUSAGE:\n  wiskbot-daemon [--data-dir <PATH>] [--bind <IP>] [--port <PORT>] [--tick-secs <SECS>] [--allow-remote-shutdown] [--once]\n\nDefaults:\n  --bind      127.0.0.1 (or set {DAEMON_BIND_ENV})\n  --port      {DEFAULT_DAEMON_PORT}\n  --tick-secs {DEFAULT_TICK_SECS}\n\nNote: POST /shutdown is disabled when --bind is non-loopback unless --allow-remote-shutdown is passed.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -85,8 +107,10 @@ fn parse_cli_args() -> Result<CliArgs, String> {
 
     Ok(CliArgs {
         data_dir,
+        bind,
         port,
         tick_secs,
+        allow_remote_shutdown,
         once,
     })
 }
@@ -214,11 +238,13 @@ async fn main() {
         }
     };
 
-    let state = Arc::new(DaemonState::new(
+    let allow_shutdown = cli.bind.is_loopback() || cli.allow_remote_shutdown;
+    let state = Arc::new(DaemonState::new_with_shutdown(
         data_dir.clone(),
         store,
         auth_token,
         cli.port,
+        allow_shutdown,
     ));
 
     if cli.once {
@@ -228,8 +254,14 @@ async fn main() {
         return;
     }
 
-    // Bind strictly to 127.0.0.1 — never expose the local control API to LAN/WAN interfaces.
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));
+    let addr = SocketAddr::new(cli.bind, cli.port);
+    if !cli.bind.is_loopback() {
+        warn!(
+            bind = %cli.bind,
+            allow_remote_shutdown = allow_shutdown,
+            "wiskbot-daemon bound to a non-loopback address — keep behind HTTPS reverse proxy, Tailscale, or firewall"
+        );
+    }
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(err) => {

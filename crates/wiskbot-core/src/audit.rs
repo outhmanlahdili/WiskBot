@@ -194,6 +194,121 @@ impl BotStore {
 
         Ok(entries)
     }
+
+    /// Loads audit entries strictly after `after_id`.
+    /// Returns `(entries, cursor_found)`. When `after_id` is not found (e.g. after rotation),
+    /// returns all current entries with `cursor_found = false` so sync never stalls.
+    pub fn load_audit_entries_after(
+        &self,
+        bot_id: &str,
+        after_id: Option<&str>,
+    ) -> Result<(Vec<AuditEntry>, bool), CoreError> {
+        let all = self.load_audit_log(bot_id)?;
+        let Some(cursor) = after_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok((all, true));
+        };
+        if let Some(pos) = all.iter().rposition(|e| e.id == cursor) {
+            Ok((all.into_iter().skip(pos + 1).collect(), true))
+        } else {
+            Ok((all, false))
+        }
+    }
+
+    /// Appends remote audit entries that are not already present locally (dedup by `id`).
+    pub fn merge_remote_audit_entries(
+        &self,
+        bot_id: &str,
+        incoming: &[AuditEntry],
+    ) -> Result<usize, CoreError> {
+        if incoming.is_empty() {
+            return Ok(0);
+        }
+        let bot_dir = safe_bot_dir(self.bots_dir(), bot_id)?;
+        ensure_contained_bot_dir(self.bots_dir(), &bot_dir, bot_id)?;
+
+        let audit_path = bot_dir.join(AUDIT_FILE);
+        reject_symlink_or_reparse(&audit_path)?;
+
+        crate::storage::with_file_lock(&bot_dir.join(".audit.lock"), || {
+            let mut seen = std::collections::HashSet::new();
+            if let Ok(file) = File::open(&audit_path) {
+                let mut reader = BufReader::new(file.take(MAX_AUDIT_BYTES));
+                let mut buf = Vec::new();
+                while let Ok(n) = reader.read_until(b'\n', &mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Ok(text) = std::str::from_utf8(&buf) {
+                        if let Ok(entry) = serde_json::from_str::<AuditEntry>(text.trim()) {
+                            seen.insert(entry.id);
+                        }
+                    }
+                    buf.clear();
+                }
+            }
+
+            let mut to_append = Vec::new();
+            for entry in incoming {
+                if entry.id.trim().is_empty() || !seen.insert(entry.id.clone()) {
+                    continue;
+                }
+                let line = serde_json::to_string(entry).map_err(|e| CoreError::InvalidJson {
+                    file: AUDIT_FILE.to_string(),
+                    message: e.to_string(),
+                })?;
+                to_append.push(line);
+            }
+
+            if to_append.is_empty() {
+                return Ok(0);
+            }
+
+            let mut file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .append(true)
+                .open(&audit_path)
+                .map_err(|source| CoreError::Io {
+                    path: audit_path.to_string_lossy().to_string(),
+                    source,
+                })?;
+
+            let current_len = file
+                .metadata()
+                .map_err(|source| CoreError::Io {
+                    path: audit_path.to_string_lossy().to_string(),
+                    source,
+                })?
+                .len();
+
+            if current_len > 0 {
+                let mut last = [0u8; 1];
+                let needs_newline = file
+                    .seek(SeekFrom::End(-1))
+                    .and_then(|_| file.read_exact(&mut last))
+                    .map(|()| last[0] != b'\n')
+                    .unwrap_or(false);
+                if needs_newline {
+                    writeln!(file).map_err(|source| CoreError::Io {
+                        path: audit_path.to_string_lossy().to_string(),
+                        source,
+                    })?;
+                }
+            }
+
+            for line in &to_append {
+                writeln!(file, "{line}").map_err(|source| CoreError::Io {
+                    path: audit_path.to_string_lossy().to_string(),
+                    source,
+                })?;
+            }
+            file.sync_all().map_err(|source| CoreError::Io {
+                path: audit_path.to_string_lossy().to_string(),
+                source,
+            })?;
+            Ok(to_append.len())
+        })
+    }
 }
 
 #[cfg(test)]

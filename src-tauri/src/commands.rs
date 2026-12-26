@@ -1892,6 +1892,16 @@ pub async fn get_daemon_status(
 pub async fn start_daemon(
     state: State<'_, AppState>,
 ) -> Result<DaemonStatusResponse, ErrorPayload> {
+    if wiskbot_core::read_daemon_connection_config(&state.data_dir).mode
+        == wiskbot_core::DaemonConnectionMode::Remote
+    {
+        return Err(ErrorPayload {
+            code: "REMOTE_DAEMON_MODE".to_string(),
+            message: "Daemon is set to Remote host. Switch to 'This PC' to start a local daemon."
+                .to_string(),
+            details: None,
+        });
+    }
     let _lifecycle = state.daemon_lifecycle_lock.lock().await;
 
     if let Ok(live) = fetch_daemon_status(&state.data_dir).await {
@@ -1936,6 +1946,16 @@ pub async fn start_daemon(
 pub async fn stop_daemon(
     state: State<'_, AppState>,
 ) -> Result<DaemonStatusResponse, ErrorPayload> {
+    if wiskbot_core::read_daemon_connection_config(&state.data_dir).mode
+        == wiskbot_core::DaemonConnectionMode::Remote
+    {
+        return Err(ErrorPayload {
+            code: "REMOTE_DAEMON_MODE".to_string(),
+            message: "Daemon is set to Remote host. Switch to 'This PC' to stop a local daemon."
+                .to_string(),
+            details: None,
+        });
+    }
     let _lifecycle = state.daemon_lifecycle_lock.lock().await;
 
     let _ = request_daemon_shutdown(&state.data_dir).await;
@@ -1990,16 +2010,31 @@ pub async fn list_queued_approvals(
     if let Some(ref id) = bot_id {
         validate_bot_id(id).map_err(ErrorPayload::from)?;
     }
-    if let Ok(items) = fetch_daemon_approvals(&state.data_dir, bot_id.as_deref()).await {
-        return Ok(items);
-    }
 
-    with_store(Arc::clone(&state.store), move |store| {
+    let filter_local = bot_id.clone();
+    let local_items = with_store(Arc::clone(&state.store), move |store| {
         store
-            .load_pending_approvals(bot_id.as_deref())
+            .load_pending_approvals(filter_local.as_deref())
             .map_err(ErrorPayload::from)
     })
-    .await
+    .await?;
+
+    let remote_items = fetch_daemon_approvals(&state.data_dir, bot_id.as_deref())
+        .await
+        .unwrap_or_default();
+
+    // Merge local and daemon approvals (dedup by request_id; daemon entry wins on overlap).
+    let mut by_id: std::collections::BTreeMap<String, QueuedApproval> =
+        std::collections::BTreeMap::new();
+    for item in local_items {
+        by_id.insert(item.request_id.clone(), item);
+    }
+    for item in remote_items {
+        by_id.insert(item.request_id.clone(), item);
+    }
+    let mut merged: Vec<QueuedApproval> = by_id.into_values().collect();
+    merged.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    Ok(merged)
 }
 
 #[tauri::command]
@@ -2013,25 +2048,462 @@ pub async fn resolve_queued_approval(
     validate_bot_id(&bot_id).map_err(ErrorPayload::from)?;
 
     let key = request_id.clone();
-    let queued = wiskbot_core::scheduler::with_store(state.store.clone(), move |s| {
-        s.get_queued_approval(&key)?
-            .ok_or_else(|| CoreError::Validation("Approval missing".into()))
+    let local_queued = wiskbot_core::scheduler::with_store(state.store.clone(), move |s| {
+        s.get_queued_approval(&key)
     })
     .await?;
-    if queued.execution_target != Some(ExecutionTarget::Local) {
-        match resolve_daemon_approval(&state.data_dir, &request_id, &bot_id, decision).await {
-            Ok(resp) => return Ok(resp),
-            Err(DaemonClientError::Remote(err)) => return Err(err.into()),
-            // Only legacy requests can be executed offline by the desktop.
-            Err(DaemonClientError::Unreachable(_)) if queued.execution_target.is_none() => {}
-            Err(err) => return Err(CoreError::from(err).into()),
-        }
+
+    // If present locally and explicitly Local, run locally.
+    if local_queued
+        .as_ref()
+        .is_some_and(|q| q.execution_target == Some(ExecutionTarget::Local))
+    {
+        return state
+            .scheduler
+            .resolve(&bot_id, &request_id, decision)
+            .await
+            .map_err(Into::into);
     }
+
+    // Otherwise route to daemon (covers both local 24/7 bots and remote-VPS-only approvals).
+    match resolve_daemon_approval(&state.data_dir, &request_id, &bot_id, decision).await {
+        Ok(resp) => return Ok(resp),
+        Err(DaemonClientError::Remote(err)) => return Err(err.into()),
+        // Only legacy requests stored on local disk can execute offline by the desktop.
+        Err(DaemonClientError::Unreachable(_))
+            if local_queued
+                .as_ref()
+                .is_some_and(|q| q.execution_target.is_none()) => {}
+        Err(err) => return Err(CoreError::from(err).into()),
+    }
+
     state
         .scheduler
         .resolve(&bot_id, &request_id, decision)
         .await
         .map_err(Into::into)
+}
+
+fn build_connection_summary(data_dir: &std::path::Path) -> wiskbot_core::DaemonConnectionSummary {
+    let conn = wiskbot_core::read_daemon_connection_config(data_dir);
+    let sync = wiskbot_core::read_sync_state(data_dir);
+    wiskbot_core::DaemonConnectionSummary {
+        mode: conn.mode,
+        remote_url: conn.remote_url,
+        has_remote_token: crate::daemon_client::has_remote_daemon_token(),
+        auto_sync_secs: conn.auto_sync_secs,
+        last_synced_at: sync.last_synced_at,
+        last_sync_error: sync.last_sync_error,
+    }
+}
+
+#[tauri::command]
+pub async fn get_daemon_connection(
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::DaemonConnectionSummary, ErrorPayload> {
+    let dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || build_connection_summary(&dir))
+        .await
+        .map_err(|e| ErrorPayload {
+            code: "TASK_JOIN_ERROR".to_string(),
+            message: format!("Failed to read daemon connection settings: {e}"),
+            details: None,
+        })
+}
+
+#[tauri::command]
+pub async fn save_daemon_connection(
+    mode: wiskbot_core::DaemonConnectionMode,
+    remote_url: Option<String>,
+    remote_token: Option<String>,
+    clear_remote_token: Option<bool>,
+    auto_sync_secs: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::DaemonConnectionSummary, ErrorPayload> {
+    let dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<_, CoreError> {
+        if clear_remote_token.unwrap_or(false) {
+            crate::daemon_client::delete_remote_daemon_token()?;
+        }
+        if let Some(tok) = remote_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            crate::daemon_client::save_remote_daemon_token(tok)?;
+        }
+
+        let current = wiskbot_core::read_daemon_connection_config(&dir);
+        let cleaned_url = remote_url
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty());
+        let next_cfg = wiskbot_core::DaemonConnectionConfig {
+            mode,
+            remote_url: cleaned_url,
+            auto_sync_secs: auto_sync_secs.unwrap_or(current.auto_sync_secs).max(10),
+        };
+        wiskbot_core::write_daemon_connection_config(&dir, &next_cfg)?;
+        Ok(build_connection_summary(&dir))
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save daemon connection settings: {e}"),
+        details: None,
+    })?
+    .map_err(ErrorPayload::from)
+}
+
+#[tauri::command]
+pub async fn test_daemon_connection(
+    remote_url: String,
+    remote_token: Option<String>,
+) -> Result<wiskbot_core::DaemonHealthResponse, ErrorPayload> {
+    let token = match remote_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => t.to_string(),
+        None => tauri::async_runtime::spawn_blocking(crate::daemon_client::resolve_remote_daemon_token)
+            .await
+            .map_err(|e| ErrorPayload {
+                code: "TASK_JOIN_ERROR".to_string(),
+                message: format!("Failed to read remote daemon token: {e}"),
+                details: None,
+            })?
+            .ok_or_else(|| ErrorPayload {
+                code: "MISSING_TOKEN".to_string(),
+                message: "Paste a remote daemon bearer token first.".to_string(),
+                details: None,
+            })?,
+    };
+
+    crate::daemon_client::test_remote_daemon_health(&remote_url, &token)
+        .await
+        .map_err(ErrorPayload::from)
+}
+
+#[tauri::command]
+pub async fn sync_remote_daemon(
+    bot_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::SyncReport, ErrorPayload> {
+    if let Some(ref id) = bot_id {
+        validate_bot_id(id).map_err(ErrorPayload::from)?;
+    }
+    let conn = wiskbot_core::read_daemon_connection_config(&state.data_dir);
+    if conn.mode != wiskbot_core::DaemonConnectionMode::Remote {
+        return Err(ErrorPayload {
+            code: "LOCAL_DAEMON_MODE".to_string(),
+            message: "Switch Daemon host to 'Remote host' before syncing.".to_string(),
+            details: None,
+        });
+    }
+
+    let remote_list = match crate::daemon_client::fetch_sync_bots(&state.data_dir).await {
+        Ok(list) => list,
+        Err(err) => {
+            let core = CoreError::from(err);
+            let mut sync_state = wiskbot_core::read_sync_state(&state.data_dir);
+            sync_state.last_sync_error = Some(core.to_string());
+            let _ = wiskbot_core::write_sync_state(&state.data_dir, &sync_state);
+            return Err(ErrorPayload::from(core));
+        }
+    };
+
+    let remote_ids: std::collections::HashSet<String> =
+        remote_list.iter().map(|b| b.id.clone()).collect();
+
+    let local_remote_ids: Vec<String> = with_store(Arc::clone(&state.store), |store| {
+        Ok::<_, ErrorPayload>(
+            store
+                .list_bots()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|b| b.execution_target == ExecutionTarget::Remote)
+                .map(|b| b.id)
+                .collect(),
+        )
+    })
+    .await?;
+
+    let mut targets: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Some(only) = bot_id {
+        targets.insert(only);
+    } else {
+        for id in local_remote_ids {
+            targets.insert(id);
+        }
+        for b in &remote_list {
+            if b.execution_target == ExecutionTarget::Remote {
+                targets.insert(b.id.clone());
+            }
+        }
+    }
+
+    let mut sync_state = wiskbot_core::read_sync_state(&state.data_dir);
+    let mut pushed_bots = Vec::new();
+    let mut pulled_bots = Vec::new();
+    let mut messages_merged = 0usize;
+    let mut audit_entries_merged = 0usize;
+    let mut conflicts = Vec::new();
+
+    for target_id in targets {
+        let local_snap = with_store(Arc::clone(&state.store), {
+            let id = target_id.clone();
+            move |store| match store.get_bot(&id) {
+                Ok(details) => Ok::<_, ErrorPayload>(Some(details)),
+                Err(CoreError::BotNotFound(_)) => Ok(None),
+                Err(err) => Err(ErrorPayload::from(err)),
+            }
+        })
+        .await?;
+
+        let on_remote = remote_ids.contains(&target_id);
+        let mut cursor = sync_state.bots.get(&target_id).cloned().unwrap_or_default();
+
+        // Case 1: exists locally (remote-targeted) but not yet on VPS -> push create.
+        if !on_remote {
+            let Some(details) = local_snap else { continue };
+            let Some(cfg) = details.config else { continue };
+            if cfg.execution_target != ExecutionTarget::Remote {
+                continue;
+            }
+            let req = wiskbot_core::BotSyncPushRequest {
+                config: cfg,
+                skill_md: details.skill_md,
+                memory_md: details.memory_md,
+            };
+            let pushed = crate::daemon_client::push_remote_bot_sync(&state.data_dir, &target_id, &req)
+                .await
+                .map_err(|e| ErrorPayload::from(CoreError::from(e)))?;
+            cursor.config_sha256 = Some(pushed.config_sha256);
+            cursor.skill_sha256 = Some(pushed.skill_sha256);
+            cursor.memory_sha256 = Some(pushed.memory_sha256);
+            sync_state.bots.insert(target_id.clone(), cursor);
+            pushed_bots.push(target_id);
+            continue;
+        }
+
+        // Case 2: exists on remote -> pull incremental snapshot.
+        let pulled = crate::daemon_client::pull_remote_bot_sync(
+            &state.data_dir,
+            &target_id,
+            cursor.last_message_id.as_deref(),
+            cursor.last_audit_id.as_deref(),
+        )
+        .await
+        .map_err(|e| ErrorPayload::from(CoreError::from(e)))?;
+
+        // Remote-only bot -> materialize locally.
+        if local_snap.is_none() {
+            let push_local = wiskbot_core::BotSyncPushRequest {
+                config: pulled.config.clone(),
+                skill_md: pulled.skill_md.clone(),
+                memory_md: pulled.memory_md.clone(),
+            };
+            let id_copy = target_id.clone();
+            let msgs = pulled.messages.clone();
+            let audits = pulled.audit_entries.clone();
+            let rstate = pulled.routine_state.clone();
+            let (m_count, a_count, hashes) = with_store(Arc::clone(&state.store), move |store| {
+                let res = store
+                    .apply_remote_sync_push(&id_copy, &push_local)
+                    .map_err(ErrorPayload::from)?;
+                let mc = store
+                    .merge_remote_messages(&id_copy, &msgs)
+                    .map_err(ErrorPayload::from)?;
+                let ac = store
+                    .merge_remote_audit_entries(&id_copy, &audits)
+                    .map_err(ErrorPayload::from)?;
+                if let Some(rs) = &rstate {
+                    let _ = store.apply_remote_routine_state(&id_copy, rs);
+                }
+                Ok::<_, ErrorPayload>((mc, ac, res))
+            })
+            .await?;
+
+            messages_merged += m_count;
+            audit_entries_merged += a_count;
+            if let Some(last) = pulled.messages.last() {
+                cursor.last_message_id = Some(last.id.clone());
+            }
+            if let Some(last) = pulled.audit_entries.last() {
+                cursor.last_audit_id = Some(last.id.clone());
+            }
+            cursor.config_sha256 = Some(hashes.config_sha256);
+            cursor.skill_sha256 = Some(hashes.skill_sha256);
+            cursor.memory_sha256 = Some(hashes.memory_sha256);
+            sync_state.bots.insert(target_id.clone(), cursor);
+            pulled_bots.push(target_id);
+            continue;
+        }
+
+        // Both exist: merge append-only logs & routine state first.
+        let local_details = local_snap.unwrap();
+        let Some(local_cfg) = local_details.config.clone() else {
+            conflicts.push(wiskbot_core::SyncConflict {
+                bot_id: target_id.clone(),
+                file: "config.json".to_string(),
+                message: "Local config.json is invalid — kept untouched.".to_string(),
+            });
+            continue;
+        };
+
+        let id_merge = target_id.clone();
+        let msgs = pulled.messages.clone();
+        let audits = pulled.audit_entries.clone();
+        let rstate = pulled.routine_state.clone();
+        let (m_count, a_count) = with_store(Arc::clone(&state.store), move |store| {
+            let mc = store
+                .merge_remote_messages(&id_merge, &msgs)
+                .map_err(ErrorPayload::from)?;
+            let ac = store
+                .merge_remote_audit_entries(&id_merge, &audits)
+                .map_err(ErrorPayload::from)?;
+            if let Some(rs) = &rstate {
+                let _ = store.apply_remote_routine_state(&id_merge, rs);
+            }
+            Ok::<_, ErrorPayload>((mc, ac))
+        })
+        .await?;
+        messages_merged += m_count;
+        audit_entries_merged += a_count;
+        if let Some(last) = pulled.messages.last() {
+            cursor.last_message_id = Some(last.id.clone());
+        }
+        if let Some(last) = pulled.audit_entries.last() {
+            cursor.last_audit_id = Some(last.id.clone());
+        }
+
+        // 3-way hash reconciliation per brain file (config.json, SKILL.md, MEMORY.md).
+        let local_cfg_h = wiskbot_core::bot_config_sync_hash(&local_cfg);
+        let remote_cfg_h = wiskbot_core::bot_config_sync_hash(&pulled.config);
+        let local_skill_h = wiskbot_core::sha256_hex(&local_details.skill_md);
+        let remote_skill_h = wiskbot_core::sha256_hex(&pulled.skill_md);
+        let local_mem_h = wiskbot_core::sha256_hex(&local_details.memory_md);
+        let remote_mem_h = wiskbot_core::sha256_hex(&pulled.memory_md);
+
+        let mut next_local_cfg = local_cfg.clone();
+        let mut next_local_skill = local_details.skill_md.clone();
+        let mut next_local_mem = local_details.memory_md.clone();
+        let mut next_remote_cfg = pulled.config.clone();
+        let mut next_remote_skill = pulled.skill_md.clone();
+        let mut next_remote_mem = pulled.memory_md.clone();
+        let mut did_pull_file = false;
+        let mut did_push_file = false;
+
+        let mut reconcile = |file: &str,
+                             lh: &str,
+                             rh: &str,
+                             bh: Option<&str>,
+                             apply_pull: &mut dyn FnMut(),
+                             apply_push: &mut dyn FnMut()| {
+            if lh == rh {
+                return;
+            }
+            if bh == Some(rh) {
+                apply_push();
+                did_push_file = true;
+            } else if bh == Some(lh) {
+                apply_pull();
+                did_pull_file = true;
+            } else {
+                conflicts.push(wiskbot_core::SyncConflict {
+                    bot_id: target_id.clone(),
+                    file: file.to_string(),
+                    message: format!("{file} changed on both this PC and the remote host — kept local copy."),
+                });
+            }
+        };
+
+        reconcile(
+            "config.json",
+            &local_cfg_h,
+            &remote_cfg_h,
+            cursor.config_sha256.as_deref(),
+            &mut || next_local_cfg = pulled.config.clone(),
+            &mut || next_remote_cfg = local_cfg.clone(),
+        );
+        reconcile(
+            "SKILL.md",
+            &local_skill_h,
+            &remote_skill_h,
+            cursor.skill_sha256.as_deref(),
+            &mut || next_local_skill = pulled.skill_md.clone(),
+            &mut || next_remote_skill = local_details.skill_md.clone(),
+        );
+        reconcile(
+            "MEMORY.md",
+            &local_mem_h,
+            &remote_mem_h,
+            cursor.memory_sha256.as_deref(),
+            &mut || next_local_mem = pulled.memory_md.clone(),
+            &mut || next_remote_mem = local_details.memory_md.clone(),
+        );
+
+        if did_pull_file {
+            let id_pull = target_id.clone();
+            let req = wiskbot_core::BotSyncPushRequest {
+                config: next_local_cfg.clone(),
+                skill_md: next_local_skill.clone(),
+                memory_md: next_local_mem.clone(),
+            };
+            with_store(Arc::clone(&state.store), move |store| {
+                store
+                    .apply_remote_sync_push(&id_pull, &req)
+                    .map(|_| ())
+                    .map_err(ErrorPayload::from)
+            })
+            .await?;
+            pulled_bots.push(target_id.clone());
+        } else if m_count > 0 || a_count > 0 {
+            pulled_bots.push(target_id.clone());
+        }
+
+        if did_push_file {
+            let req = wiskbot_core::BotSyncPushRequest {
+                config: next_remote_cfg.clone(),
+                skill_md: next_remote_skill.clone(),
+                memory_md: next_remote_mem.clone(),
+            };
+            crate::daemon_client::push_remote_bot_sync(&state.data_dir, &target_id, &req)
+                .await
+                .map_err(|e| ErrorPayload::from(CoreError::from(e)))?;
+            pushed_bots.push(target_id.clone());
+        }
+
+        // Update base hashes only for non-conflicted files so conflicts remain visible until resolved.
+        let conflicted_files: std::collections::HashSet<&str> = conflicts
+            .iter()
+            .filter(|c| c.bot_id == target_id)
+            .map(|c| c.file.as_str())
+            .collect();
+        if !conflicted_files.contains("config.json") {
+            let final_cfg = if did_pull_file { &next_local_cfg } else { &next_remote_cfg };
+            cursor.config_sha256 = Some(wiskbot_core::bot_config_sync_hash(final_cfg));
+        }
+        if !conflicted_files.contains("SKILL.md") {
+            let final_skill = if did_pull_file { &next_local_skill } else { &next_remote_skill };
+            cursor.skill_sha256 = Some(wiskbot_core::sha256_hex(final_skill));
+        }
+        if !conflicted_files.contains("MEMORY.md") {
+            let final_mem = if did_pull_file { &next_local_mem } else { &next_remote_mem };
+            cursor.memory_sha256 = Some(wiskbot_core::sha256_hex(final_mem));
+        }
+        sync_state.bots.insert(target_id, cursor);
+    }
+
+    let synced_at = wiskbot_core::now_rfc3339();
+    sync_state.last_synced_at = Some(synced_at.clone());
+    sync_state.last_sync_error = if conflicts.is_empty() {
+        None
+    } else {
+        Some(format!("{} sync conflict(s) kept local", conflicts.len()))
+    };
+    let _ = wiskbot_core::write_sync_state(&state.data_dir, &sync_state);
+
+    Ok(wiskbot_core::SyncReport {
+        synced_at,
+        pushed_bots,
+        pulled_bots,
+        messages_merged,
+        audit_entries_merged,
+        conflicts,
+    })
 }
 
 #[tauri::command]

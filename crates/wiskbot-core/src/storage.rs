@@ -503,6 +503,109 @@ impl BotStore {
         self.get_bot(bot_id)
     }
 
+    /// Applies a remote sync push (`config.json`, `SKILL.md`, `MEMORY.md`) safely.
+    /// Creates the bot folder if it does not exist yet. Preserves this host's existing
+    /// `permissions.allowed_root` and newer `schedule.last_run_at` timestamps so cross-OS
+    /// pushes (e.g. Windows → Linux VPS) never wipe host workspace paths or regress daemon state.
+    pub fn apply_remote_sync_push(
+        &self,
+        bot_id: &str,
+        req: &crate::daemon::BotSyncPushRequest,
+    ) -> Result<crate::daemon::BotSyncPushResponse, CoreError> {
+        let bot_dir = safe_bot_dir(&self.bots_dir, bot_id)?;
+        reject_symlink_or_reparse(&bot_dir)?;
+        validate_markdown_size(&req.skill_md, SKILL_FILE)?;
+        validate_markdown_size(&req.memory_md, MEMORY_FILE)?;
+
+        let created = !bot_dir.exists();
+        if created {
+            fs::create_dir_all(&self.bots_dir).map_err(|source| CoreError::Io {
+                path: self.bots_dir.to_string_lossy().to_string(),
+                source,
+            })?;
+            match fs::create_dir(&bot_dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(source) => {
+                    return Err(CoreError::Io {
+                        path: bot_dir.to_string_lossy().to_string(),
+                        source,
+                    });
+                }
+            }
+        } else {
+            ensure_contained_bot_dir(&self.bots_dir, &bot_dir, bot_id)?;
+        }
+
+        with_file_lock(&bot_dir.join(".wiskbot.lock"), || {
+            let existing_cfg = if created {
+                None
+            } else {
+                self.get_bot(bot_id).ok().and_then(|b| b.config)
+            };
+
+            let mut cfg = req.config.clone();
+            cfg.id = bot_id.to_string();
+            if let Some(prev) = &existing_cfg {
+                cfg.schema_version = prev.schema_version.max(CURRENT_SCHEMA_VERSION);
+                cfg.permissions.allowed_root = prev.permissions.allowed_root.clone();
+                preserve_run_times(&mut cfg.schedule, &prev.schedule);
+                cfg.created_at = prev.created_at.clone();
+            } else {
+                cfg.schema_version = CURRENT_SCHEMA_VERSION;
+                if cfg
+                    .permissions
+                    .allowed_root
+                    .as_deref()
+                    .is_some_and(is_foreign_os_path)
+                {
+                    cfg.permissions.allowed_root = None;
+                }
+                if cfg.created_at.trim().is_empty() {
+                    cfg.created_at = now_rfc3339();
+                }
+            }
+            cfg.updated_at = now_rfc3339();
+            validate_bot_config(&cfg)?;
+
+            let serialized = serde_json::to_string_pretty(&cfg).map_err(|e| {
+                CoreError::InvalidJson {
+                    file: CONFIG_FILE.to_string(),
+                    message: e.to_string(),
+                }
+            })?;
+            if serialized.len() > MAX_CONFIG_BYTES {
+                return Err(CoreError::Validation(format!(
+                    "config.json exceeds maximum allowed size of {} KiB",
+                    MAX_CONFIG_BYTES / 1024
+                )));
+            }
+
+            write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{serialized}\n"))?;
+            write_string_safely(&bot_dir.join(SKILL_FILE), &req.skill_md)?;
+            write_string_safely(&bot_dir.join(MEMORY_FILE), &req.memory_md)?;
+
+            Ok(crate::daemon::BotSyncPushResponse {
+                bot_id: bot_id.to_string(),
+                created,
+                config_sha256: crate::daemon::bot_config_sync_hash(&cfg),
+                skill_sha256: crate::daemon::sha256_hex(&req.skill_md),
+                memory_sha256: crate::daemon::sha256_hex(&req.memory_md),
+            })
+        })
+    }
+
+    /// Writes synced remote `routine_state.json` safely under the bot lock.
+    pub fn apply_remote_routine_state(
+        &self,
+        bot_id: &str,
+        state: &crate::run_state::State,
+    ) -> Result<(), CoreError> {
+        let bot_dir = safe_bot_dir(&self.bots_dir, bot_id)?;
+        ensure_contained_bot_dir(&self.bots_dir, &bot_dir, bot_id)?;
+        with_file_lock(&bot_dir.join(".wiskbot.lock"), || self.save_state(bot_id, state))
+    }
+
     /// Updates `schedule.last_run_at` (and the matching routine's `last_run_at`) atomically
     /// under cross-process lock without touching `SKILL.md` or `MEMORY.md`.
     pub fn mark_routine_run(
@@ -758,6 +861,17 @@ fn write_new_file_only(path: &Path, content: &str) -> Result<bool, CoreError> {
             path: path.to_string_lossy().to_string(),
             source,
         }),
+    }
+}
+
+fn is_foreign_os_path(path: &str) -> bool {
+    let p = path.trim();
+    if cfg!(windows) {
+        p.starts_with('/') && !p.starts_with("//")
+    } else {
+        let bytes = p.as_bytes();
+        (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/'))
+            || p.starts_with("\\\\")
     }
 }
 

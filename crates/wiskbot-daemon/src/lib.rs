@@ -15,6 +15,7 @@ pub struct DaemonState {
     pub store: Arc<Mutex<BotStore>>,
     pub auth_token: String,
     pub port: u16,
+    pub allow_shutdown: bool,
     pub started_at: Instant,
     pub last_tick_at: Arc<Mutex<Option<String>>>,
     pub scheduler: Arc<Scheduler>,
@@ -23,6 +24,16 @@ pub struct DaemonState {
 
 impl DaemonState {
     pub fn new(data_dir: PathBuf, store: BotStore, auth_token: String, port: u16) -> Self {
+        Self::new_with_shutdown(data_dir, store, auth_token, port, true)
+    }
+
+    pub fn new_with_shutdown(
+        data_dir: PathBuf,
+        store: BotStore,
+        auth_token: String,
+        port: u16,
+        allow_shutdown: bool,
+    ) -> Self {
         let store = Arc::new(Mutex::new(store));
         let scheduler = Scheduler::new(
             store.clone(),
@@ -36,6 +47,7 @@ impl DaemonState {
             store,
             auth_token,
             port,
+            allow_shutdown,
             started_at: Instant::now(),
             last_tick_at: Arc::new(Mutex::new(None)),
             shutdown: scheduler.shutdown.clone(),
@@ -406,5 +418,207 @@ mod tests {
         assert!(store.try_run_lock("wisk").is_err());
         drop(guard);
         assert!(store.try_run_lock("wisk").is_ok());
+    }
+
+    #[tokio::test]
+    async fn api_sync_push_pull_cursor_fallback_and_remote_shutdown_guard() {
+        let (_data_dir, work_dir, _base_state) = test_state();
+        let dir2 = tempdir().expect("dir2");
+        let store2 = BotStore::new(dir2.path().to_path_buf());
+        store2.init_and_seed().expect("seed");
+        {
+            let wisk = store2.get_bot("wisk").unwrap();
+            let mut cfg = wisk.config.unwrap();
+            cfg.execution_target = ExecutionTarget::Remote;
+            cfg.permissions.allowed_root = Some(work_dir.path().to_string_lossy().to_string());
+            cfg.schedule.last_run_at = Some("2026-12-26T01:00:00Z".to_string());
+            store2
+                .update_bot_config(
+                    "wisk",
+                    UpdateBotConfigRequest {
+                        name: cfg.name,
+                        avatar_id: cfg.avatar_id,
+                        description: cfg.description,
+                        role: cfg.role,
+                        execution_target: cfg.execution_target,
+                        model: cfg.model,
+                        permissions: cfg.permissions,
+                        schedule: cfg.schedule,
+                    },
+                )
+                .unwrap();
+            store2
+                .append_message(
+                    "wisk",
+                    &wiskbot_core::ChatMessage::new(
+                        wiskbot_core::ChatRole::User,
+                        "First remote msg".to_string(),
+                        None,
+                        None,
+                    ),
+                )
+                .unwrap();
+            store2
+                .append_message(
+                    "wisk",
+                    &wiskbot_core::ChatMessage::new(
+                        wiskbot_core::ChatRole::Assistant,
+                        "Second remote msg".to_string(),
+                        Some("ollama".to_string()),
+                        Some("llama3.2".to_string()),
+                    ),
+                )
+                .unwrap();
+        }
+        let token = generate_daemon_token().unwrap();
+        let state = Arc::new(DaemonState::new_with_shutdown(
+            dir2.path().to_path_buf(),
+            store2,
+            token.clone(),
+            47831,
+            false,
+        ));
+        let app = api::build_router(Arc::clone(&state));
+
+        // Remote shutdown disabled -> 403 Forbidden
+        let shut = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/shutdown")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(shut.status(), StatusCode::FORBIDDEN);
+
+        // Unauthorized sync -> 401
+        let unauth = app
+            .clone()
+            .oneshot(Request::builder().uri("/sync/bots").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // GET /sync/bots lists wisk
+        let list_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sync/bots")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_bytes = list_resp.into_body().collect().await.unwrap().to_bytes();
+        let meta: Vec<wiskbot_core::SyncBotMeta> = serde_json::from_slice(&list_bytes).unwrap();
+        assert!(meta.iter().any(|b| b.id == "wisk"));
+
+        // GET /sync/bots/wisk with unknown cursor falls back cleanly (cursor_found = false)
+        let pull_fallback = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sync/bots/wisk?after_message_id=missing_id")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pull_fallback.status(), StatusCode::OK);
+        let pb = pull_fallback.into_body().collect().await.unwrap().to_bytes();
+        let pulled: wiskbot_core::BotSyncPullResponse = serde_json::from_slice(&pb).unwrap();
+        assert!(!pulled.messages_cursor_found);
+        assert_eq!(pulled.messages.len(), 2);
+
+        // Incremental pull after first message returns only second message (cursor_found = true)
+        let first_id = pulled.messages[0].id.clone();
+        let pull_inc = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sync/bots/wisk?after_message_id={first_id}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ib = pull_inc.into_body().collect().await.unwrap().to_bytes();
+        let inc: wiskbot_core::BotSyncPullResponse = serde_json::from_slice(&ib).unwrap();
+        assert!(inc.messages_cursor_found);
+        assert_eq!(inc.messages.len(), 1);
+        assert_eq!(inc.messages[0].content, "Second remote msg");
+
+        // PUT /sync/bots/wisk preserves daemon allowed_root & fresher last_run_at
+        let mut push_cfg = pulled.config.clone();
+        push_cfg.description = "Pushed from laptop".to_string();
+        push_cfg.permissions.allowed_root = Some("/different/laptop/path".to_string());
+        push_cfg.schedule.last_run_at = None;
+        let push_body = serde_json::to_vec(&wiskbot_core::BotSyncPushRequest {
+            config: push_cfg.clone(),
+            skill_md: "# Updated Skill".to_string(),
+            memory_md: "# Updated Memory".to_string(),
+        })
+        .unwrap();
+        let push_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/sync/bots/wisk")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(push_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(push_resp.status(), StatusCode::OK);
+        let check = state.store.lock().unwrap().get_bot("wisk").unwrap();
+        let saved = check.config.unwrap();
+        assert_eq!(saved.description, "Pushed from laptop");
+        assert_eq!(
+            saved.permissions.allowed_root.as_deref(),
+            Some(work_dir.path().to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            saved.schedule.last_run_at.as_deref(),
+            Some("2026-12-26T01:00:00Z")
+        );
+        assert_eq!(check.skill_md, "# Updated Skill");
+
+        // PUT /sync/bots/newremote creates a brand-new bot folder safely
+        push_cfg.id = "newremote".to_string();
+        push_cfg.name = "New Remote".to_string();
+        let upsert_body = serde_json::to_vec(&wiskbot_core::BotSyncPushRequest {
+            config: push_cfg,
+            skill_md: "# New".to_string(),
+            memory_md: "# Mem".to_string(),
+        })
+        .unwrap();
+        let upsert_resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/sync/bots/newremote")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(upsert_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(upsert_resp.status(), StatusCode::OK);
+        let ub = upsert_resp.into_body().collect().await.unwrap().to_bytes();
+        let upserted: wiskbot_core::BotSyncPushResponse = serde_json::from_slice(&ub).unwrap();
+        assert!(upserted.created);
     }
 }

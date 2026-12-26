@@ -15,6 +15,7 @@ import {
   formatBackendError,
   getBot,
   getContextBudget,
+  getDaemonConnection,
   getDaemonStatus,
   getRoutineStatus,
   activateLocalSchedules,
@@ -27,6 +28,7 @@ import {
   loadChatHistory,
   resolveQueuedApproval,
   resolveToolApproval,
+  saveDaemonConnection,
   saveMemory,
   saveProviderSettings,
   saveRawConfig,
@@ -35,6 +37,8 @@ import {
   startDaemon,
   stopDaemon,
   stopGeneration,
+  syncRemoteDaemon,
+  testDaemonConnection,
   triggerBotRoutine,
   updateBotConfig,
   upsertCustomProvider,
@@ -81,6 +85,9 @@ import type {
   ChatToolEvent,
   ContextBudget,
   CreateBotRequest,
+  DaemonConnectionMode,
+  DaemonConnectionSummary,
+  DaemonHealthResponse,
   DaemonStatusResponse,
   BotRoutineStatus,
   InspectorTab,
@@ -168,7 +175,9 @@ export function App() {
   const [routineStatus, setRoutineStatus] = useState<Record<string, BotRoutineStatus>>({});
   const [reviewRequest, setReviewRequest] = useState<{ botId: string } | null>(null);
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatusResponse | null>(null);
+  const [daemonConnection, setDaemonConnection] = useState<DaemonConnectionSummary | null>(null);
   const [daemonBusy, setDaemonBusy] = useState(false);
+  const [daemonSyncing, setDaemonSyncing] = useState(false);
   const [runningRoutines, setRunningRoutines] = useState<Record<string, boolean>>({});
   const [budgetByBot, setBudgetByBot] = useState<Record<string, ContextBudget>>({});
   const [streamAnnouncement, setStreamAnnouncement] = useState("");
@@ -365,10 +374,11 @@ export function App() {
     if (!isTauriRuntime()) return;
     const pollSeq = ++daemonPollSeqRef.current;
     try {
-      const [status, pending, runtime] = await Promise.all([
+      const [status, pending, runtime, conn] = await Promise.all([
         getDaemonStatus(),
         listQueuedApprovals(null),
         getRoutineStatus(),
+        getDaemonConnection(),
       ]);
       // Drop stale poll results if a newer poll or start/stop action ran in the meantime.
       if (daemonPollSeqRef.current !== pollSeq) return pending;
@@ -376,6 +386,7 @@ export function App() {
       pollError.current = "";
       setRoutineStatus(runtime);
       setDaemonStatus(status);
+      setDaemonConnection(conn);
       setQueuedApprovals(pending);
 
       if (pending.length > prevQueuedCountRef.current) {
@@ -820,6 +831,56 @@ export function App() {
     [refreshWorkspace, showToast],
   );
 
+  const handleSyncRemoteDaemon = useCallback(
+    async (botId?: string | null, silent = false): Promise<boolean> => {
+      if (!isTauriRuntime()) return false;
+      setDaemonSyncing(true);
+      try {
+        const report = await syncRemoteDaemon(botId ?? null);
+        const conn = await getDaemonConnection();
+        setDaemonConnection(conn);
+        if (report.pulled_bots.length > 0 || report.messages_merged > 0) {
+          const list = await listBots();
+          setBots(list);
+          const current = selectedBotIdRef.current;
+          if (current && report.pulled_bots.includes(current)) {
+            await loadBotChatState(current);
+            if (!dirtyRef.current) {
+              const fresh = await getBot(current);
+              if (selectedBotIdRef.current === current && !dirtyRef.current) {
+                setActiveBot(fresh);
+                setConfigSyncVersion((v) => v + 1);
+                setMemorySyncVersion((v) => v + 1);
+              }
+            }
+          }
+        }
+        await refreshDaemonState();
+        if (report.conflicts.length > 0) {
+          showToast(
+            "warning",
+            `${report.conflicts.length} sync conflict(s) kept local (${report.conflicts.map((c) => `${c.bot_id}/${c.file}`).join(", ")})`,
+          );
+        } else if (!silent) {
+          const summary =
+            report.pushed_bots.length === 0 &&
+            report.pulled_bots.length === 0 &&
+            report.messages_merged === 0
+              ? "Already up to date"
+              : `Synced (${report.pushed_bots.length} pushed, ${report.pulled_bots.length} pulled)`;
+          showToast("success", summary);
+        }
+        return true;
+      } catch (err) {
+        if (!silent) showToast("error", formatBackendError(err));
+        return false;
+      } finally {
+        setDaemonSyncing(false);
+      }
+    },
+    [loadBotChatState, refreshDaemonState, showToast],
+  );
+
   const handleSaveConfig = useCallback(
     async (botId: string, update: UpdateBotConfigRequest): Promise<boolean> => {
       setBusy(true);
@@ -838,6 +899,12 @@ export function App() {
           );
         }
         void refreshDaemonState();
+        if (
+          daemonConnection?.mode === "remote" &&
+          updated.config?.execution_target === "remote"
+        ) {
+          void handleSyncRemoteDaemon(botId, true);
+        }
         showToast("success", "Bot settings saved");
         return true;
       } catch (err) {
@@ -847,7 +914,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [refreshDaemonState, refreshProviderHealth, showToast],
+    [daemonConnection?.mode, handleSyncRemoteDaemon, refreshDaemonState, refreshProviderHealth, showToast],
   );
 
   const handleSaveRawConfig = useCallback(
@@ -890,6 +957,12 @@ export function App() {
         setActiveBot(updated);
         const budget = await getContextBudget(botId);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
+        if (
+          daemonConnection?.mode === "remote" &&
+          updated.config?.execution_target === "remote"
+        ) {
+          void handleSyncRemoteDaemon(botId, true);
+        }
         showToast("success", "Instructions saved");
         return true;
       } catch (err) {
@@ -899,7 +972,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [showToast],
+    [daemonConnection?.mode, handleSyncRemoteDaemon, showToast],
   );
 
   const handleSaveMemory = useCallback(
@@ -910,6 +983,12 @@ export function App() {
         setActiveBot(updated);
         const budget = await getContextBudget(botId);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
+        if (
+          daemonConnection?.mode === "remote" &&
+          updated.config?.execution_target === "remote"
+        ) {
+          void handleSyncRemoteDaemon(botId, true);
+        }
         showToast("success", "Memory saved");
         return true;
       } catch (err) {
@@ -919,7 +998,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [showToast],
+    [daemonConnection?.mode, handleSyncRemoteDaemon, showToast],
   );
 
   const handleDeleteBot = useCallback(
@@ -1237,9 +1316,73 @@ export function App() {
     },
     [showToast],
   );
+  const handleSaveDaemonConnection = useCallback(
+    async (params: {
+      mode: DaemonConnectionMode;
+      remoteUrl: string | null;
+      remoteToken: string | null;
+      clearRemoteToken?: boolean;
+    }): Promise<boolean> => {
+      if (!isTauriRuntime()) return false;
+      setDaemonBusy(true);
+      try {
+        const next = await saveDaemonConnection(params);
+        setDaemonConnection(next);
+        await refreshDaemonState();
+        showToast(
+          "success",
+          next.mode === "remote"
+            ? "Connected to remote daemon host"
+            : "Switched to local daemon on this PC",
+        );
+        if (next.mode === "remote" && next.has_remote_token && next.remote_url) {
+          void handleSyncRemoteDaemon(null, true);
+        }
+        return true;
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+        return false;
+      } finally {
+        setDaemonBusy(false);
+      }
+    },
+    [handleSyncRemoteDaemon, refreshDaemonState, showToast],
+  );
+
+  const handleTestDaemonConnection = useCallback(
+    async (
+      remoteUrl: string,
+      remoteToken: string | null,
+    ): Promise<DaemonHealthResponse> => {
+      return testDaemonConnection(remoteUrl, remoteToken);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void (async () => {
+      try {
+        const conn = await getDaemonConnection();
+        setDaemonConnection(conn);
+        if (conn.mode === "remote" && conn.has_remote_token && conn.remote_url) {
+          void handleSyncRemoteDaemon(null, true);
+        }
+      } catch {
+        // Ignore initial preview/read errors.
+      }
+    })();
+    // Only run once on mount to auto-sync remote daemon state when opening Desktop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleToggleDaemon = useCallback(async () => {
     if (!isTauriRuntime()) {
       showToast("warning", "Open the desktop app to start the daemon");
+      return;
+    }
+    if (daemonConnection?.mode === "remote") {
+      openSettings("daemon");
       return;
     }
     setDaemonBusy(true);
@@ -1304,6 +1447,9 @@ export function App() {
       daemonPollSeqRef.current += 1;
       try {
         const res = await resolveQueuedApproval(requestId, botId, decision);
+        if (daemonConnection?.mode === "remote") {
+          await handleSyncRemoteDaemon(botId, true);
+        }
         await Promise.all([loadBotChatState(botId), refreshDaemonState()]);
         if (selectedBotIdRef.current === botId) {
           const fresh = await getBot(botId);
@@ -1636,7 +1782,9 @@ export function App() {
         providers={providerSettings}
         healthByProvider={healthByProvider}
         daemonStatus={daemonStatus}
+        daemonConnection={daemonConnection}
         daemonBusy={daemonBusy}
+        daemonSyncing={daemonSyncing}
         busy={busy}
         onClose={() => setSettingsOpen(false)}
         onChangeTheme={setThemePref}
@@ -1650,6 +1798,9 @@ export function App() {
         onDeleteKey={handleDeleteProviderKey}
         onTestProvider={refreshProviderHealth}
         onToggleDaemon={() => void handleToggleDaemon()}
+        onSaveDaemonConnection={handleSaveDaemonConnection}
+        onTestDaemonConnection={handleTestDaemonConnection}
+        onSyncDaemon={() => void handleSyncRemoteDaemon(null, false)}
         onRefreshWorkspace={handleRequestRefresh}
         onSelectBot={handleRequestSelectBot}
       />

@@ -7,16 +7,27 @@ use keyring::Entry;
 use reqwest::{redirect::Policy, Client, Url};
 use wiskbot_core::validation::reject_symlink_or_reparse;
 use wiskbot_core::{
-    generate_daemon_token, read_daemon_runtime_info, read_daemon_token_file,
-    remove_daemon_runtime_info_if_pid, validate_bot_id, validate_daemon_token,
-    validate_request_id, write_daemon_token_file, ApprovalDecision, CoreError,
+    generate_daemon_token, read_daemon_connection_config, read_daemon_runtime_info,
+    read_daemon_token_file, remove_daemon_runtime_info_if_pid, validate_bot_id,
+    validate_daemon_token, validate_remote_daemon_url, validate_request_id,
+    write_daemon_token_file, ApprovalDecision, BotSyncPullResponse, BotSyncPushRequest,
+    BotSyncPushResponse, CoreError, DaemonConnectionMode, DaemonHealthResponse,
     DaemonStatusResponse, ErrorPayload, QueuedApproval, ResolveQueuedApprovalRequest,
-    ResolveQueuedApprovalResponse, TriggerRunRequest, TriggerRunResponse, DAEMON_KEYRING_ACCOUNT,
-    DAEMON_KEYRING_SERVICE, DAEMON_PORT_ENV, DAEMON_TOKEN_ENV, DEFAULT_DAEMON_HOST,
-    DEFAULT_DAEMON_PORT,
+    ResolveQueuedApprovalResponse, SyncBotMeta, TriggerRunRequest, TriggerRunResponse,
+    DAEMON_KEYRING_ACCOUNT, DAEMON_KEYRING_SERVICE, DAEMON_PORT_ENV,
+    DAEMON_REMOTE_KEYRING_ACCOUNT, DAEMON_REMOTE_TOKEN_ENV, DAEMON_TOKEN_ENV,
+    DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT,
 };
 
-static DAEMON_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+static LOCAL_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+static REMOTE_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+pub struct DaemonEndpoint {
+    pub base_url: String,
+    pub token: String,
+    pub is_remote: bool,
+}
 
 #[derive(Debug)]
 pub enum DaemonClientError {
@@ -38,19 +49,67 @@ impl From<DaemonClientError> for CoreError {
     }
 }
 
-fn http_client() -> Result<&'static Client, CoreError> {
-    if let Some(existing) = DAEMON_HTTP_CLIENT.get() {
+fn http_client(is_remote: bool) -> Result<&'static Client, CoreError> {
+    let slot = if is_remote {
+        &REMOTE_HTTP_CLIENT
+    } else {
+        &LOCAL_HTTP_CLIENT
+    };
+    if let Some(existing) = slot.get() {
         return Ok(existing);
     }
+    let connect_secs = if is_remote { 6 } else { 2 };
     let client = Client::builder()
-        .connect_timeout(Duration::from_secs(2))
+        .connect_timeout(Duration::from_secs(connect_secs))
         .redirect(Policy::none())
         .build()
         .map_err(|e| CoreError::Provider {
             provider: "wiskbot-daemon".to_string(),
-            message: format!("Failed to build local daemon HTTP client: {e}"),
+            message: format!("Failed to build daemon HTTP client: {e}"),
         })?;
-    Ok(DAEMON_HTTP_CLIENT.get_or_init(|| client))
+    Ok(slot.get_or_init(|| client))
+}
+
+pub fn resolve_remote_daemon_token() -> Option<String> {
+    if let Ok(env_val) = std::env::var(DAEMON_REMOTE_TOKEN_ENV) {
+        if let Ok(valid) = validate_daemon_token(&env_val) {
+            return Some(valid);
+        }
+    }
+    if let Ok(entry) = Entry::new(DAEMON_KEYRING_SERVICE, DAEMON_REMOTE_KEYRING_ACCOUNT) {
+        if let Ok(secret) = entry.get_password() {
+            if let Ok(valid) = validate_daemon_token(&secret) {
+                return Some(valid);
+            }
+        }
+    }
+    None
+}
+
+pub fn save_remote_daemon_token(raw_token: &str) -> Result<(), CoreError> {
+    let validated = validate_daemon_token(raw_token)?;
+    let entry = Entry::new(DAEMON_KEYRING_SERVICE, DAEMON_REMOTE_KEYRING_ACCOUNT).map_err(|e| {
+        CoreError::Validation(format!("OS keyring unavailable for remote daemon token: {e}"))
+    })?;
+    entry.set_password(&validated).map_err(|e| {
+        CoreError::Validation(format!("Failed to save remote daemon token to OS keyring: {e}"))
+    })
+}
+
+pub fn delete_remote_daemon_token() -> Result<(), CoreError> {
+    let entry = Entry::new(DAEMON_KEYRING_SERVICE, DAEMON_REMOTE_KEYRING_ACCOUNT).map_err(|e| {
+        CoreError::Validation(format!("OS keyring unavailable for remote daemon token: {e}"))
+    })?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(CoreError::Validation(format!(
+            "Failed to delete remote daemon token from OS keyring: {e}"
+        ))),
+    }
+}
+
+pub fn has_remote_daemon_token() -> bool {
+    resolve_remote_daemon_token().is_some()
 }
 
 pub fn resolve_daemon_port(data_dir: &Path) -> u16 {
@@ -103,41 +162,60 @@ pub fn ensure_daemon_token(data_dir: &Path) -> Result<String, CoreError> {
     Ok(generated)
 }
 
-async fn resolve_endpoint_and_token(
+pub async fn resolve_daemon_endpoint(
     data_dir: &Path,
-) -> Result<(u16, String), DaemonClientError> {
+) -> Result<DaemonEndpoint, DaemonClientError> {
     let dir = data_dir.to_path_buf();
-    let (port, token_opt) = tauri::async_runtime::spawn_blocking(move || {
-        (resolve_daemon_port(&dir), resolve_daemon_token(&dir))
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = read_daemon_connection_config(&dir);
+        if conn.mode == DaemonConnectionMode::Remote {
+            let raw_url = conn.remote_url.ok_or_else(|| {
+                DaemonClientError::Unreachable("Remote daemon URL not configured".to_string())
+            })?;
+            let base_url =
+                validate_remote_daemon_url(&raw_url).map_err(DaemonClientError::Remote)?;
+            let token = resolve_remote_daemon_token().ok_or_else(|| {
+                DaemonClientError::Unreachable("Remote daemon bearer token not set".to_string())
+            })?;
+            return Ok(DaemonEndpoint {
+                base_url,
+                token,
+                is_remote: true,
+            });
+        }
+
+        let port = resolve_daemon_port(&dir);
+        let token = resolve_daemon_token(&dir).ok_or_else(|| {
+            DaemonClientError::Unreachable("Daemon auth token not initialized".to_string())
+        })?;
+        Ok(DaemonEndpoint {
+            base_url: format!("http://{DEFAULT_DAEMON_HOST}:{port}"),
+            token,
+            is_remote: false,
+        })
     })
     .await
     .map_err(|e| {
         DaemonClientError::Remote(CoreError::Validation(format!(
             "Failed to read daemon credentials: {e}"
         )))
-    })?;
-
-    let token = token_opt.ok_or_else(|| {
-        DaemonClientError::Unreachable("Daemon auth token not initialized".to_string())
-    })?;
-    Ok((port, token))
+    })?
 }
 
-/// Safely constructs a localhost daemon URL via `Url::path_segments_mut` & `query_pairs_mut`,
-/// preventing dot-segment path traversal or query/fragment injection.
+/// Safely constructs a daemon URL by appending path segments onto `base_url`'s existing path
+/// (preserving reverse-proxy subpaths like `https://vps.example.com/wiskbot`) and encoding queries.
 fn build_daemon_url(
-    port: u16,
+    base_url: &str,
     segments: &[&str],
     query: &[(&str, &str)],
 ) -> Result<Url, CoreError> {
-    let mut url = Url::parse(&format!("http://{DEFAULT_DAEMON_HOST}:{port}")).map_err(|_| {
-        CoreError::Validation("Invalid localhost daemon URL".to_string())
-    })?;
+    let mut url = Url::parse(base_url.trim().trim_end_matches('/'))
+        .map_err(|_| CoreError::Validation("Invalid daemon URL".to_string()))?;
     {
         let mut path_segs = url
             .path_segments_mut()
             .map_err(|()| CoreError::Validation("Invalid daemon URL path".to_string()))?;
-        path_segs.clear();
+        path_segs.pop_if_empty();
         for seg in segments {
             path_segs.push(seg);
         }
@@ -192,17 +270,100 @@ async fn decode_response<T: serde::de::DeserializeOwned>(
 }
 
 pub async fn fetch_daemon_status(data_dir: &Path) -> Result<DaemonStatusResponse, DaemonClientError> {
-    let (port, token) = resolve_endpoint_and_token(data_dir).await?;
-    let url = build_daemon_url(port, &["status"], &[]).map_err(DaemonClientError::Remote)?;
-    let resp = http_client()
+    let ep = resolve_daemon_endpoint(data_dir).await?;
+    let url = build_daemon_url(&ep.base_url, &["status"], &[]).map_err(DaemonClientError::Remote)?;
+    let timeout = if ep.is_remote { 8 } else { 3 };
+    let resp = http_client(ep.is_remote)
         .map_err(DaemonClientError::Remote)?
         .get(url)
-        .bearer_auth(token)
-        .timeout(Duration::from_secs(3))
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(timeout))
         .send()
         .await
         .map_err(classify_send_error)?;
 
+    decode_response(resp).await
+}
+
+pub async fn test_remote_daemon_health(
+    remote_url: &str,
+    token: &str,
+) -> Result<DaemonHealthResponse, CoreError> {
+    let base_url = validate_remote_daemon_url(remote_url)?;
+    let validated_token = validate_daemon_token(token)?;
+    let url = build_daemon_url(&base_url, &["health"], &[])?;
+    let resp = http_client(true)?
+        .get(url)
+        .bearer_auth(validated_token)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(classify_send_error)
+        .map_err(CoreError::from)?;
+    decode_response(resp).await.map_err(CoreError::from)
+}
+
+pub async fn fetch_sync_bots(data_dir: &Path) -> Result<Vec<SyncBotMeta>, DaemonClientError> {
+    let ep = resolve_daemon_endpoint(data_dir).await?;
+    let url =
+        build_daemon_url(&ep.base_url, &["sync", "bots"], &[]).map_err(DaemonClientError::Remote)?;
+    let resp = http_client(ep.is_remote)
+        .map_err(DaemonClientError::Remote)?
+        .get(url)
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(classify_send_error)?;
+    decode_response(resp).await
+}
+
+pub async fn pull_remote_bot_sync(
+    data_dir: &Path,
+    bot_id: &str,
+    after_message_id: Option<&str>,
+    after_audit_id: Option<&str>,
+) -> Result<BotSyncPullResponse, DaemonClientError> {
+    validate_bot_id(bot_id).map_err(DaemonClientError::Remote)?;
+    let ep = resolve_daemon_endpoint(data_dir).await?;
+    let mut query = Vec::new();
+    if let Some(m) = after_message_id.filter(|s| !s.is_empty()) {
+        query.push(("after_message_id", m));
+    }
+    if let Some(a) = after_audit_id.filter(|s| !s.is_empty()) {
+        query.push(("after_audit_id", a));
+    }
+    let url = build_daemon_url(&ep.base_url, &["sync", "bots", bot_id], &query)
+        .map_err(DaemonClientError::Remote)?;
+    let resp = http_client(ep.is_remote)
+        .map_err(DaemonClientError::Remote)?
+        .get(url)
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(classify_send_error)?;
+    decode_response(resp).await
+}
+
+pub async fn push_remote_bot_sync(
+    data_dir: &Path,
+    bot_id: &str,
+    req: &BotSyncPushRequest,
+) -> Result<BotSyncPushResponse, DaemonClientError> {
+    validate_bot_id(bot_id).map_err(DaemonClientError::Remote)?;
+    let ep = resolve_daemon_endpoint(data_dir).await?;
+    let url = build_daemon_url(&ep.base_url, &["sync", "bots", bot_id], &[])
+        .map_err(DaemonClientError::Remote)?;
+    let resp = http_client(ep.is_remote)
+        .map_err(DaemonClientError::Remote)?
+        .put(url)
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(30))
+        .json(req)
+        .send()
+        .await
+        .map_err(classify_send_error)?;
     decode_response(resp).await
 }
 
@@ -213,15 +374,17 @@ pub async fn fetch_daemon_approvals(
     if let Some(id) = bot_id {
         validate_bot_id(id).map_err(DaemonClientError::Remote)?;
     }
-    let (port, token) = resolve_endpoint_and_token(data_dir).await?;
+    let ep = resolve_daemon_endpoint(data_dir).await?;
     let query: Vec<(&str, &str)> = bot_id.map(|id| vec![("bot_id", id)]).unwrap_or_default();
-    let url = build_daemon_url(port, &["approvals"], &query).map_err(DaemonClientError::Remote)?;
+    let url =
+        build_daemon_url(&ep.base_url, &["approvals"], &query).map_err(DaemonClientError::Remote)?;
+    let timeout = if ep.is_remote { 8 } else { 3 };
 
-    let resp = http_client()
+    let resp = http_client(ep.is_remote)
         .map_err(DaemonClientError::Remote)?
         .get(url)
-        .bearer_auth(token)
-        .timeout(Duration::from_secs(3))
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(timeout))
         .send()
         .await
         .map_err(classify_send_error)?;
@@ -236,14 +399,14 @@ pub async fn trigger_daemon_run(
     prompt: Option<String>,
 ) -> Result<TriggerRunResponse, CoreError> {
     validate_bot_id(bot_id)?;
-    let (port, token) = resolve_endpoint_and_token(data_dir)
+    let ep = resolve_daemon_endpoint(data_dir)
         .await
         .map_err(CoreError::from)?;
-    let url = build_daemon_url(port, &["bots", bot_id, "run"], &[])?;
+    let url = build_daemon_url(&ep.base_url, &["bots", bot_id, "run"], &[])?;
 
-    let resp = http_client()?
+    let resp = http_client(ep.is_remote)?
         .post(url)
-        .bearer_auth(token)
+        .bearer_auth(ep.token)
         .timeout(Duration::from_secs(120))
         .json(&TriggerRunRequest { routine_id, prompt })
         .send()
@@ -263,14 +426,14 @@ pub async fn resolve_daemon_approval(
     validate_request_id(request_id).map_err(DaemonClientError::Remote)?;
     validate_bot_id(bot_id).map_err(DaemonClientError::Remote)?;
 
-    let (port, token) = resolve_endpoint_and_token(data_dir).await?;
-    let url = build_daemon_url(port, &["approvals", request_id], &[])
+    let ep = resolve_daemon_endpoint(data_dir).await?;
+    let url = build_daemon_url(&ep.base_url, &["approvals", request_id], &[])
         .map_err(DaemonClientError::Remote)?;
 
-    let resp = http_client()
+    let resp = http_client(ep.is_remote)
         .map_err(DaemonClientError::Remote)?
         .post(url)
-        .bearer_auth(token)
+        .bearer_auth(ep.token)
         .timeout(Duration::from_secs(60))
         .json(&ResolveQueuedApprovalRequest {
             bot_id: bot_id.to_string(),
@@ -289,12 +452,12 @@ pub async fn cancel_daemon_run(
     routine_id: &str,
 ) -> Result<(), CoreError> {
     validate_bot_id(bot_id)?;
-    let (port, token) = resolve_endpoint_and_token(data_dir).await?;
-    let url = build_daemon_url(port, &["bots", bot_id, "cancel", routine_id], &[])?;
-    let resp = http_client()?
+    let ep = resolve_daemon_endpoint(data_dir).await?;
+    let url = build_daemon_url(&ep.base_url, &["bots", bot_id, "cancel", routine_id], &[])?;
+    let resp = http_client(ep.is_remote)?
         .post(url)
-        .bearer_auth(token)
-        .timeout(Duration::from_secs(5))
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(8))
         .send()
         .await
         .map_err(classify_send_error)?;
@@ -303,13 +466,16 @@ pub async fn cancel_daemon_run(
 }
 
 pub async fn request_daemon_shutdown(data_dir: &Path) -> Result<(), CoreError> {
-    let Ok((port, token)) = resolve_endpoint_and_token(data_dir).await else {
+    let Ok(ep) = resolve_daemon_endpoint(data_dir).await else {
         return Ok(());
     };
-    let url = build_daemon_url(port, &["shutdown"], &[])?;
-    let _ = http_client()?
+    if ep.is_remote {
+        return Ok(());
+    }
+    let url = build_daemon_url(&ep.base_url, &["shutdown"], &[])?;
+    let _ = http_client(false)?
         .post(url)
-        .bearer_auth(token)
+        .bearer_auth(ep.token)
         .timeout(Duration::from_secs(2))
         .send()
         .await;
@@ -461,11 +627,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn build_daemon_url_encodes_segments_and_prevents_traversal() {
-        let u = build_daemon_url(47831, &["bots", "wisk", "run"], &[]).expect("url");
+    fn build_daemon_url_encodes_segments_preserves_subpath_and_prevents_traversal() {
+        let u = build_daemon_url("http://127.0.0.1:47831", &["bots", "wisk", "run"], &[])
+            .expect("url");
         assert_eq!(u.as_str(), "http://127.0.0.1:47831/bots/wisk/run");
 
-        let q = build_daemon_url(47831, &["approvals"], &[("bot_id", "wisk")]).expect("query");
+        let sub = build_daemon_url(
+            "https://vps.example.com/wiskbot/",
+            &["sync", "bots", "wisk"],
+            &[("after_message_id", "msg_1")],
+        )
+        .expect("subpath url");
+        assert_eq!(
+            sub.as_str(),
+            "https://vps.example.com/wiskbot/sync/bots/wisk?after_message_id=msg_1"
+        );
+
+        let q = build_daemon_url("http://127.0.0.1:47831", &["approvals"], &[("bot_id", "wisk")])
+            .expect("query");
         assert_eq!(q.as_str(), "http://127.0.0.1:47831/approvals?bot_id=wisk");
 
         // validate_request_id blocks path traversal before build_daemon_url is ever reached.

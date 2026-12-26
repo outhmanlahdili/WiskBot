@@ -8,7 +8,11 @@ import type {
   ChatMessage,
   ContextBudget,
   CreateBotRequest,
+  DaemonConnectionMode,
+  DaemonConnectionSummary,
+  DaemonHealthResponse,
   DaemonStatusResponse,
+  SyncReport,
   DirectoryCheckResult,
   ErrorPayload,
   ProviderHealth,
@@ -218,6 +222,42 @@ export async function startDaemon(): Promise<DaemonStatusResponse> {
 
 export async function stopDaemon(): Promise<DaemonStatusResponse> {
   return invoke<DaemonStatusResponse>("stop_daemon");
+}
+
+export async function getDaemonConnection(): Promise<DaemonConnectionSummary> {
+  return invoke<DaemonConnectionSummary>("get_daemon_connection");
+}
+
+export async function saveDaemonConnection(params: {
+  mode: DaemonConnectionMode;
+  remoteUrl: string | null;
+  remoteToken: string | null;
+  clearRemoteToken?: boolean;
+  autoSyncSecs?: number;
+}): Promise<DaemonConnectionSummary> {
+  return invoke<DaemonConnectionSummary>("save_daemon_connection", {
+    mode: params.mode,
+    remoteUrl: params.remoteUrl,
+    remoteToken: params.remoteToken,
+    clearRemoteToken: params.clearRemoteToken ?? false,
+    autoSyncSecs: params.autoSyncSecs ?? null,
+  });
+}
+
+export async function testDaemonConnection(
+  remoteUrl: string,
+  remoteToken: string | null,
+): Promise<DaemonHealthResponse> {
+  return invoke<DaemonHealthResponse>("test_daemon_connection", {
+    remoteUrl,
+    remoteToken,
+  });
+}
+
+export async function syncRemoteDaemon(botId?: string | null): Promise<SyncReport> {
+  return invoke<SyncReport>("sync_remote_daemon", {
+    botId: botId ?? null,
+  });
 }
 
 export function getRoutineStatus() {

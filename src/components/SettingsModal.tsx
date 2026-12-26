@@ -32,6 +32,9 @@ import {
 } from "@/components/icons";
 import type {
   BotSummary,
+  DaemonConnectionMode,
+  DaemonConnectionSummary,
+  DaemonHealthResponse,
   DaemonStatusResponse,
   ProviderHealth,
   ProviderSettingsSummary,
@@ -90,7 +93,9 @@ interface SettingsModalProps {
   providers: ProviderSettingsSummary[];
   healthByProvider: Record<string, ProviderHealth | undefined>;
   daemonStatus: DaemonStatusResponse | null;
+  daemonConnection: DaemonConnectionSummary | null;
   daemonBusy: boolean;
+  daemonSyncing: boolean;
   busy: boolean;
   onClose: () => void;
   onChangeTheme: (theme: ThemePreference) => void;
@@ -111,6 +116,17 @@ interface SettingsModalProps {
   onDeleteKey: (provider: string) => Promise<boolean>;
   onTestProvider: (provider: string, baseUrl?: string | null) => Promise<void>;
   onToggleDaemon: () => void;
+  onSaveDaemonConnection: (params: {
+    mode: DaemonConnectionMode;
+    remoteUrl: string | null;
+    remoteToken: string | null;
+    clearRemoteToken?: boolean;
+  }) => Promise<boolean>;
+  onTestDaemonConnection: (
+    remoteUrl: string,
+    remoteToken: string | null,
+  ) => Promise<DaemonHealthResponse>;
+  onSyncDaemon: () => void;
   onRefreshWorkspace: () => void;
   onSelectBot: (botId: string) => void;
 }
@@ -246,7 +262,9 @@ export function SettingsModal({
   providers,
   healthByProvider,
   daemonStatus,
+  daemonConnection,
   daemonBusy,
+  daemonSyncing,
   busy,
   onClose,
   onChangeTheme,
@@ -260,6 +278,9 @@ export function SettingsModal({
   onDeleteKey,
   onTestProvider,
   onToggleDaemon,
+  onSaveDaemonConnection,
+  onTestDaemonConnection,
+  onSyncDaemon,
   onRefreshWorkspace,
   onSelectBot,
 }: SettingsModalProps) {
@@ -267,6 +288,14 @@ export function SettingsModal({
   const [navSearch, setNavSearch] = useState("");
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [daemonModeDraft, setDaemonModeDraft] = useState<DaemonConnectionMode>("local");
+  const [remoteUrlDraft, setRemoteUrlDraft] = useState("");
+  const [remoteTokenDraft, setRemoteTokenDraft] = useState("");
+  const [remoteTestState, setRemoteTestState] = useState<{
+    tone: "ok" | "error";
+    message: string;
+  } | null>(null);
+  const [testingRemote, setTestingRemote] = useState(false);
   const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
   const [confirmRemoveProvider, setConfirmRemoveProvider] = useState<string | null>(null);
   const [confirmDeleteCustom, setConfirmDeleteCustom] = useState<string | null>(null);
@@ -317,6 +346,10 @@ export function SettingsModal({
       }
       setUrlDrafts(urls);
       setKeyDrafts({});
+      setDaemonModeDraft(daemonConnection?.mode ?? "local");
+      setRemoteUrlDraft(daemonConnection?.remote_url ?? "");
+      setRemoteTokenDraft("");
+      setRemoteTestState(null);
       setExpandedProvider(null);
       setConfirmRemoveProvider(null);
       setConfirmDeleteCustom(null);
@@ -328,11 +361,13 @@ export function SettingsModal({
     if (!open && wasOpenRef.current) {
       wasOpenRef.current = false;
       setKeyDrafts({});
+      setRemoteTokenDraft("");
+      setRemoteTestState(null);
       setConfirmRemoveProvider(null);
       setConfirmDeleteCustom(null);
       setCustomFormMode(null);
     }
-  }, [open, initialSection, providers]);
+  }, [open, initialSection, providers, daemonConnection?.mode, daemonConnection?.remote_url]);
 
   useEffect(() => {
     return () => {
@@ -477,8 +512,47 @@ export function SettingsModal({
     configuredCloudProviders.length > 0 && availableCloudProviders.length > 0;
 
   const daemonCliCommand = workspaceInfo
-    ? `wiskbot-daemon --data-dir "${workspaceInfo.data_dir}" --port ${daemonStatus?.port ?? 17890}`
-    : `wiskbot-daemon --port ${daemonStatus?.port ?? 17890}`;
+    ? `wiskbot-daemon --data-dir "${workspaceInfo.data_dir}" --bind 0.0.0.0 --port ${daemonStatus?.port ?? 47831}`
+    : `wiskbot-daemon --bind 0.0.0.0 --port ${daemonStatus?.port ?? 47831}`;
+
+  const isRemoteModeActive = daemonConnection?.mode === "remote";
+  const showRemoteHostPanel = daemonModeDraft === "remote";
+
+  async function handleTestRemoteDaemon() {
+    setTestingRemote(true);
+    setRemoteTestState(null);
+    try {
+      const health = await onTestDaemonConnection(
+        remoteUrlDraft,
+        remoteTokenDraft.trim() || null,
+      );
+      setRemoteTestState({
+        tone: "ok",
+        message: `Connected · v${health.version} · Up ${formatUptime(health.uptime_secs)}`,
+      });
+    } catch (err) {
+      const msg =
+        err && typeof err === "object" && "message" in err
+          ? String((err as { message: unknown }).message)
+          : String(err);
+      setRemoteTestState({ tone: "error", message: msg });
+    } finally {
+      setTestingRemote(false);
+    }
+  }
+
+  async function handleSaveRemoteDaemon(clearToken = false) {
+    const ok = await onSaveDaemonConnection({
+      mode: "remote",
+      remoteUrl: remoteUrlDraft.trim() || null,
+      remoteToken: clearToken ? null : remoteTokenDraft.trim() || null,
+      clearRemoteToken: clearToken,
+    });
+    if (ok) {
+      setRemoteTokenDraft("");
+      setRemoteTestState(null);
+    }
+  }
 
   async function handleSaveCustomProvider(
     request: UpsertCustomProviderRequest,
@@ -1317,36 +1391,215 @@ export function SettingsModal({
                       <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__info">
-                            <span className="settings-row__label">
-                              <span
-                                className={`settings-status-dot ${daemonOnline ? "settings-status-dot--ok" : "settings-status-dot--muted"}`}
-                                aria-hidden="true"
-                              />
-                              <span>{daemonOnline ? "Running" : "Stopped"}</span>
+                            <span className="settings-row__label" id="settings-daemon-host-label">
+                              Host
                             </span>
-                            <span className="settings-daemon-banner__meta">
-                              {daemonOnline && daemonStatus
-                                ? `127.0.0.1:${daemonStatus.port} · Up ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} ${daemonStatus.active_bots.length === 1 ? "bot" : "bots"} · ${daemonStatus.total_pending_approvals} queued`
-                                : "Start to run routines for bots set to 24/7 Daemon"}
+                            <span className="settings-row__hint">
+                              Run 24/7 bots on this PC or connect to an always-on host
                             </span>
                           </div>
-                          <ActionButton
-                            type="button"
-                            variant={daemonOnline ? "destructive" : "primary"}
-                            size="lg"
-                            loading={daemonBusy}
-                            icon={<Power size={16} strokeWidth={1.5} />}
-                            onClick={onToggleDaemon}
-                          >
-                            {daemonBusy
-                              ? daemonOnline
-                                ? "Stopping"
-                                : "Starting"
-                              : daemonOnline
-                                ? "Stop daemon"
-                                : "Start daemon"}
-                          </ActionButton>
+                          <SegmentedControl<DaemonConnectionMode>
+                            aria-labelledby="settings-daemon-host-label"
+                            variant="tray"
+                            size="sm"
+                            value={daemonModeDraft}
+                            onChange={(next) => {
+                              setDaemonModeDraft(next);
+                              setRemoteTestState(null);
+                              if (next === "local" && isRemoteModeActive) {
+                                void onSaveDaemonConnection({
+                                  mode: "local",
+                                  remoteUrl: remoteUrlDraft.trim() || daemonConnection?.remote_url || null,
+                                  remoteToken: null,
+                                });
+                              }
+                            }}
+                            options={[
+                              { value: "local", label: "This PC" },
+                              { value: "remote", label: "Remote host" },
+                            ]}
+                          />
                         </div>
+
+                        {!showRemoteHostPanel ? (
+                          <div className="settings-row">
+                            <div className="settings-row__info">
+                              <span className="settings-row__label">
+                                <span
+                                  className={`settings-status-dot ${daemonOnline ? "settings-status-dot--ok" : "settings-status-dot--muted"}`}
+                                  aria-hidden="true"
+                                />
+                                <span>{daemonOnline ? "Running" : "Stopped"}</span>
+                              </span>
+                              <span className="settings-daemon-banner__meta">
+                                {daemonOnline && daemonStatus
+                                  ? `127.0.0.1:${daemonStatus.port} · Up ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} ${daemonStatus.active_bots.length === 1 ? "bot" : "bots"} · ${daemonStatus.total_pending_approvals} queued`
+                                  : "Start to run routines for bots set to 24/7 Daemon"}
+                              </span>
+                            </div>
+                            <ActionButton
+                              type="button"
+                              variant={daemonOnline ? "destructive" : "primary"}
+                              size="lg"
+                              loading={daemonBusy}
+                              icon={<Power size={16} strokeWidth={1.5} />}
+                              onClick={onToggleDaemon}
+                            >
+                              {daemonBusy
+                                ? daemonOnline
+                                  ? "Stopping"
+                                  : "Starting"
+                                : daemonOnline
+                                  ? "Stop daemon"
+                                  : "Start daemon"}
+                            </ActionButton>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="settings-row">
+                              <div className="settings-row__info">
+                                <span className="settings-row__label">
+                                  <span
+                                    className={`settings-status-dot ${isRemoteModeActive && daemonOnline ? "settings-status-dot--ok" : "settings-status-dot--muted"}`}
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    {isRemoteModeActive && daemonOnline
+                                      ? "Connected"
+                                      : isRemoteModeActive
+                                        ? "Offline"
+                                        : "Not active"}
+                                  </span>
+                                </span>
+                                <span className="settings-daemon-banner__meta">
+                                  {daemonConnection?.last_synced_at
+                                    ? `Last synced ${new Date(daemonConnection.last_synced_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                                    : "Save URL and token below to sync remote bots"}
+                                </span>
+                              </div>
+                              {isRemoteModeActive && (
+                                <ActionButton
+                                  type="button"
+                                  variant="secondary"
+                                  size="lg"
+                                  loading={daemonSyncing}
+                                  disabled={daemonBusy}
+                                  icon={<RefreshCw size={15} strokeWidth={1.5} />}
+                                  onClick={onSyncDaemon}
+                                >
+                                  {daemonSyncing ? "Syncing" : "Sync now"}
+                                </ActionButton>
+                              )}
+                            </div>
+
+                            <form
+                              className="settings-row settings-row--stack"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleSaveRemoteDaemon(false);
+                              }}
+                            >
+                              <div className="field">
+                                <label className="field__label" htmlFor="settings-remote-daemon-url">
+                                  Remote URL
+                                </label>
+                                <Input
+                                  id="settings-remote-daemon-url"
+                                  className="settings-input"
+                                  value={remoteUrlDraft}
+                                  onChange={(e) => setRemoteUrlDraft(e.target.value)}
+                                  placeholder="https://daemon.example.com or http://100.x.y.z:47831"
+                                />
+                                <span className="field__hint">
+                                  Use HTTPS for public hosts, or HTTP for Tailscale / local LAN
+                                </span>
+                              </div>
+
+                              <div className="field">
+                                <label className="field__label" htmlFor="settings-remote-daemon-token">
+                                  Bearer token
+                                </label>
+                                <div className="key-input-row">
+                                  <Input
+                                    id="settings-remote-daemon-token"
+                                    className="settings-input"
+                                    type="password"
+                                    autoComplete="off"
+                                    value={remoteTokenDraft}
+                                    onChange={(e) => setRemoteTokenDraft(e.target.value)}
+                                    placeholder={
+                                      daemonConnection?.has_remote_token
+                                        ? "Saved in OS keyring · paste to replace"
+                                        : "Paste remote daemon_token (32+ chars)"
+                                    }
+                                  />
+                                  {daemonConnection?.has_remote_token && (
+                                    <ActionButton
+                                      type="button"
+                                      variant="destructive"
+                                      size="lg"
+                                      disabled={daemonBusy}
+                                      onClick={() => void handleSaveRemoteDaemon(true)}
+                                    >
+                                      Remove
+                                    </ActionButton>
+                                  )}
+                                </div>
+                              </div>
+
+                              {remoteTestState && (
+                                <div
+                                  className="provider-acc-notice"
+                                  role={remoteTestState.tone === "error" ? "alert" : "status"}
+                                  data-tone={remoteTestState.tone === "error" ? "error" : "ok"}
+                                >
+                                  {remoteTestState.tone === "ok" ? (
+                                    <Check size={14} strokeWidth={1.5} aria-hidden="true" />
+                                  ) : (
+                                    <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
+                                  )}
+                                  <span>{remoteTestState.message}</span>
+                                </div>
+                              )}
+
+                              {!remoteTestState && daemonConnection?.last_sync_error && isRemoteModeActive && (
+                                <div className="provider-acc-notice" role="status" data-tone="warn">
+                                  <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
+                                  <span>{daemonConnection.last_sync_error}</span>
+                                </div>
+                              )}
+
+                              <div className="provider-row__footer">
+                                <span className="field__hint">
+                                  Stored in Windows Credential Manager
+                                </span>
+                                <div className="provider-row__actions">
+                                  <ActionButton
+                                    type="button"
+                                    variant="secondary"
+                                    size="lg"
+                                    loading={testingRemote}
+                                    disabled={daemonBusy || !remoteUrlDraft.trim()}
+                                    icon={<RefreshCw size={15} strokeWidth={1.5} />}
+                                    onClick={() => void handleTestRemoteDaemon()}
+                                  >
+                                    {testingRemote ? "Testing" : "Test"}
+                                  </ActionButton>
+                                  <ActionButton
+                                    type="submit"
+                                    variant="primary"
+                                    size="lg"
+                                    loading={daemonBusy}
+                                    disabled={!remoteUrlDraft.trim()}
+                                    icon={<Check size={15} strokeWidth={1.5} />}
+                                  >
+                                    Save
+                                  </ActionButton>
+                                </div>
+                              </div>
+                            </form>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -1418,8 +1671,8 @@ export function SettingsModal({
                             </ActionButton>
                           </div>
                           <p className="field__hint">
-                            Write and shell actions pause in pending_approvals.json until you
-                            review them here
+                            Bind to your Tailscale IP or put behind an HTTPS reverse proxy. Remote
+                            shutdown stays disabled unless --allow-remote-shutdown is passed.
                           </p>
                         </div>
                       </div>

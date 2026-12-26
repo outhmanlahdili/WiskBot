@@ -26,13 +26,19 @@ pub use context::{
     ContextBudget, PreparedContext,
 };
 pub use daemon::{
-    constant_time_eq, generate_daemon_token, read_daemon_runtime_info, read_daemon_token_file,
-    remove_daemon_runtime_info, remove_daemon_runtime_info_if_pid, validate_bearer_header,
-    validate_daemon_token, write_daemon_runtime_info, write_daemon_token_file, DaemonBotStatus,
+    bot_config_sync_hash, constant_time_eq, generate_daemon_token,
+    read_daemon_connection_config, read_daemon_runtime_info, read_daemon_token_file,
+    read_sync_state, remove_daemon_runtime_info, remove_daemon_runtime_info_if_pid, sha256_hex,
+    validate_bearer_header, validate_daemon_token, validate_remote_daemon_url,
+    write_daemon_connection_config, write_daemon_runtime_info, write_daemon_token_file,
+    write_sync_state, BotSyncCursor, BotSyncPullResponse, BotSyncPushRequest, BotSyncPushResponse,
+    DaemonBotStatus, DaemonConnectionConfig, DaemonConnectionMode, DaemonConnectionSummary,
     DaemonHealthResponse, DaemonRoutineStatus, DaemonRuntimeInfo, DaemonStatusResponse,
     ResolveQueuedApprovalRequest, ResolveQueuedApprovalResponse, ScheduleValidationResult,
-    TriggerRunRequest, TriggerRunResponse, DAEMON_KEYRING_ACCOUNT, DAEMON_KEYRING_SERVICE,
-    DAEMON_PORT_ENV, DAEMON_RUNTIME_FILE, DAEMON_TOKEN_ENV, DAEMON_TOKEN_FILE,
+    SyncBotMeta, SyncConflict, SyncReport, SyncState, TriggerRunRequest, TriggerRunResponse,
+    DAEMON_BIND_ENV, DAEMON_CONNECTION_FILE, DAEMON_KEYRING_ACCOUNT, DAEMON_KEYRING_SERVICE,
+    DAEMON_PORT_ENV, DAEMON_REMOTE_KEYRING_ACCOUNT, DAEMON_REMOTE_TOKEN_ENV, DAEMON_RUNTIME_FILE,
+    DAEMON_SYNC_STATE_FILE, DAEMON_TOKEN_ENV, DAEMON_TOKEN_FILE, DEFAULT_AUTO_SYNC_SECS,
     DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT,
 };
 pub use error::{CoreError, ErrorPayload};

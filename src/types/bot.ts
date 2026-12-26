@@ -357,6 +357,41 @@ export interface DaemonStatusResponse {
   last_tick_at: string | null;
 }
 
+export type DaemonConnectionMode = "local" | "remote";
+
+export interface DaemonConnectionSummary {
+  mode: DaemonConnectionMode;
+  remote_url: string | null;
+  has_remote_token: boolean;
+  auto_sync_secs: number;
+  last_synced_at: string | null;
+  last_sync_error: string | null;
+}
+
+export interface DaemonHealthResponse {
+  status: string;
+  version: string;
+  uptime_secs: number;
+  data_dir: string;
+  pid: number;
+  port: number;
+}
+
+export interface SyncConflict {
+  bot_id: string;
+  file: string;
+  message: string;
+}
+
+export interface SyncReport {
+  synced_at: string;
+  pushed_bots: string[];
+  pulled_bots: string[];
+  messages_merged: number;
+  audit_entries_merged: number;
+  conflicts: SyncConflict[];
+}
+
 export interface TriggerRunResponse {
   bot_id: string;
   routine_id: string | null;

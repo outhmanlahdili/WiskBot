@@ -7081,6 +7081,11 @@ textarea.composer-pill__input:focus-visible {
   color: var(--danger-text);
 }
 
+.provider-acc-notice[data-tone="ok"] {
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
 .approval-card {
   width: 100%;
   max-width: 68ch;
