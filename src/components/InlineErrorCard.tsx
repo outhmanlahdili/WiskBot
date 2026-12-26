@@ -104,6 +104,7 @@ export function InlineErrorCard({
   onOpenProviderSettings,
 }: InlineErrorCardProps) {
   const [showDetails, setShowDetails] = useState(false);
+  const [showPicker, setShowPicker] = useState(false);
   const classified = classifyError(message, botName);
   const Icon = classified.icon;
   const trimmedMsg = message.trim();
@@ -139,7 +140,7 @@ export function InlineErrorCard({
         </button>
       </div>
 
-      {onSwitchModel && (
+      {onSwitchModel && showPicker && (
         <div className="inline-error-card__picker">
           <div className="min-w-[145px] flex-[0.9]">
             <ModelPickerField
@@ -177,14 +178,22 @@ export function InlineErrorCard({
               <span>Try again</span>
             </button>
           )}
-          <button
+          {onSwitchModel && <button
+            type="button"
+            className="inline-error-card__link"
+            aria-expanded={showPicker}
+            onClick={() => setShowPicker(open => !open)}
+          >
+            Change model
+          </button>}
+          {(showDetails || !hasSeparateDetails || classified.title === "API key required") && <button
             type="button"
             className="inline-error-card__link"
             onClick={onOpenProviderSettings}
           >
             <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
             <span>Providers &amp; keys</span>
-          </button>
+          </button>}
         </div>
 
         {hasSeparateDetails && (
