@@ -100,6 +100,7 @@ pub fn run() {
             commands::save_memory,
             commands::delete_bot,
             commands::load_chat_history,
+            commands::set_message_reaction,
             commands::clear_chat_history,
             commands::get_context_budget,
             commands::get_provider_settings,

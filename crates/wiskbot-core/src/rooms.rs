@@ -77,7 +77,7 @@ impl Room {
             }
             msg.token_estimate = estimate_tokens(&msg.content);
         }
-        prepare_context_messages(&bot, &history)
+        prepare_chat(&bot, &history)
     }
 }
 
@@ -88,7 +88,7 @@ impl BotStore {
         Ok(path)
     }
 
-    fn read_room(&self, id: &str) -> Result<(Room, PathBuf), CoreError> {
+    pub(crate) fn read_room(&self, id: &str) -> Result<(Room, PathBuf), CoreError> {
         let root = self.rooms_root()?;
         let dir = safe_bot_dir(&root, id)?;
         ensure_contained_bot_dir(&root, &dir, id)?;
@@ -234,11 +234,23 @@ impl RoomTurn {
         store: &BotStore,
         message: Option<&mut ChatMessage>,
     ) -> Result<ContextBudget, CoreError> {
+        self.finish_with_reaction(store, message, None)
+    }
+
+    pub fn finish_with_reaction(
+        &self,
+        store: &BotStore,
+        message: Option<&mut ChatMessage>,
+        reaction: Option<(String, crate::history::Reaction)>,
+    ) -> Result<ContextBudget, CoreError> {
         let (current, dir) = store.read_room(&self.room.id)?;
         if current != self.room {
             return Err(CoreError::Validation(
                 "Room changed while the bot was replying. Response was not shared.".into(),
             ));
+        }
+        if let Some((id, emoji)) = reaction {
+            BotStore::react_at(&dir, id, emoji, Some(&self.bot_id))?;
         }
         if let Some(msg) = message {
             msg.room_bot_id = Some(self.bot_id.clone());

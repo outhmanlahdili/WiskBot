@@ -6,6 +6,7 @@ import type {
   BotRoutineStatus,
   BotSummary,
   ChatMessage,
+  Reaction,
   ContextBudget,
   CreateBotRequest,
   DaemonConnectionMode,
@@ -114,6 +115,10 @@ export async function saveMemory(
 
 export async function deleteBot(botId: string): Promise<void> {
   return invoke<void>("delete_bot", { botId });
+}
+
+export function setMessageReaction(thread: string, messageId: string, emoji: Reaction | null) {
+  return invoke<void>("set_message_reaction", { thread, messageId, emoji });
 }
 
 export async function loadChatHistory(botId: string): Promise<ChatMessage[]> {

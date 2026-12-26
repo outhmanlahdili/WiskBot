@@ -34,6 +34,7 @@ import {
   saveRawConfig,
   saveSkill,
   sendChatMessage,
+  setMessageReaction,
   startDaemon,
   stopDaemon,
   stopGeneration,
@@ -78,6 +79,7 @@ import type {
   BotDetails,
   BotSummary,
   ChatMessage,
+  Reaction,
   ChatStreamChunkEvent,
   ChatStreamDoneEvent,
   ChatStreamErrorEvent,
@@ -106,6 +108,10 @@ interface StreamBuffer {
   streamId: string;
   text: string;
   tools: ToolCallRecord[];
+}
+
+function withReaction(messages: ChatMessage[] = [], id: string, emoji: Reaction | null) {
+  return messages.map(m => m.id === id ? { ...m, reaction: emoji ?? undefined } : m);
 }
 
 function appendOnce(messages: ChatMessage[] = [], next: ChatMessage) {
@@ -589,7 +595,7 @@ export function App() {
       const u2 = await listen<ChatStreamDoneEvent>("chat-stream-done", (event) => {
         if (!active) return;
         flushPendingDeltas();
-        const { conversation_id, stream_id, message, cancelled, context_budget } = event.payload;
+        const { conversation_id, stream_id, message, reaction, cancelled, context_budget } = event.payload;
         delete pendingDeltas[conversation_id];
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
@@ -604,13 +610,13 @@ export function App() {
           delete next[conversation_id];
           return next;
         });
-        if (message) {
+        if (message || reaction) {
           historyEpochByBotRef.current[conversation_id] =
             (historyEpochByBotRef.current[conversation_id] ?? 0) + 1;
-          setMessagesByBot((prev) => ({
-            ...prev,
-            [conversation_id]: appendOnce(prev[conversation_id], message),
-          }));
+          setMessagesByBot((prev) => {
+            const history = reaction ? withReaction(prev[conversation_id], ...reaction) : prev[conversation_id];
+            return { ...prev, [conversation_id]: message ? appendOnce(history, message) : history };
+          });
         }
         setBudgetByBot((prev) => ({ ...prev, [conversation_id]: context_budget }));
         setStreamAnnouncement(cancelled ? "Generation stopped." : "Response complete.");
@@ -1042,6 +1048,16 @@ export function App() {
     [refreshDaemonState, refreshWorkspace, showToast],
   );
 
+  const handleReaction = useCallback(async (id: string, emoji: Reaction | null) => {
+    try {
+      await setMessageReaction(thread, id, emoji);
+      historyEpochByBotRef.current[thread] = (historyEpochByBotRef.current[thread] ?? 0) + 1;
+      setMessagesByBot(prev => ({ ...prev, [thread]: withReaction(prev[thread], id, emoji) }));
+    } catch (err) {
+      showToast("error", formatBackendError(err));
+    }
+  }, [thread, showToast]);
+
   const handleSendMessage = useCallback(
     async (content: string, handoffFrom?: string): Promise<boolean> => {
       if (!thread || !isTauriRuntime()) return false;
@@ -1066,10 +1082,10 @@ export function App() {
         const ack = await sendChatMessage(recipient.id, task, activeRoom?.id, handoffFrom);
         // A fast local reply can finish before the IPC acknowledgement. In that
         // case use the persisted order, so a handoff points at the latest reply.
-        if (activeRoom && finishedStreamsRef.current.has(ack.stream_id)) {
+        if (finishedStreamsRef.current.has(ack.stream_id)) {
           const epoch = historyEpochByBotRef.current[thread];
           try {
-            const history = await loadRoomHistory(activeRoom.id);
+            const history = activeRoom ? await loadRoomHistory(activeRoom.id) : await loadChatHistory(recipient.id);
             if (epoch === historyEpochByBotRef.current[thread]) {
               setMessagesByBot((prev) => ({ ...prev, [thread]: history }));
             }
@@ -1716,6 +1732,7 @@ export function App() {
           window.localStorage.setItem("wiskbot-inspector", "open");
           setFocusWorkspaceNonce((n) => n + 1);
         }}
+        onReact={handleReaction}
         onSendMessage={handleSendMessage}
         onStopGeneration={handleStopGeneration}
         onClearHistory={handleClearHistory}

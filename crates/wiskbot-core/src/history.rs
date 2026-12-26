@@ -27,6 +27,9 @@ pub enum ChatRole {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
+    // Derived from local events only. A synced message cannot supply feedback.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<Reaction>,
     /// Recipient for a room prompt, author for a room reply. Absent in private chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_bot_id: Option<String>,
@@ -44,6 +47,39 @@ pub struct ChatMessage {
     pub token_estimate: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallRecord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reaction {
+    #[serde(rename = "👍")]
+    Like,
+    #[serde(rename = "🔥")]
+    Fire,
+    #[serde(rename = "😂")]
+    Laugh,
+    #[serde(rename = "👀")]
+    Eyes,
+    #[serde(rename = "✅")]
+    Done,
+    #[serde(rename = "❤️")]
+    Heart,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename = "reaction")]
+struct ReactionEvent {
+    message_id: String,
+    actor: ChatRole,
+    emoji: Option<Reaction>,
+}
+
+impl ReactionEvent {
+    fn matches(&self, message: &ChatMessage) -> bool {
+        matches!(
+            (self.actor, message.role),
+            (ChatRole::User, ChatRole::Assistant) | (ChatRole::Assistant, ChatRole::User)
+        )
+    }
 }
 
 impl ChatMessage {
@@ -70,6 +106,7 @@ impl ChatMessage {
         let token_estimate = crate::context::estimate_tokens(&content);
 
         Self {
+            reaction: None,
             room_bot_id: None,
             handoff_from: None,
             id: format!("msg_{millis}_{pid}_{seq}"),
@@ -85,6 +122,70 @@ impl ChatMessage {
 }
 
 impl BotStore {
+    pub fn set_user_reaction(
+        &self,
+        thread: &str,
+        message_id: String,
+        emoji: Option<Reaction>,
+    ) -> Result<(), CoreError> {
+        let dir = if let Some(id) = thread.strip_prefix("room:") {
+            self.read_room(id)?.1
+        } else {
+            let dir = safe_bot_dir(self.bots_dir(), thread)?;
+            ensure_contained_bot_dir(self.bots_dir(), &dir, thread)?;
+            dir
+        };
+        let event = ReactionEvent {
+            message_id,
+            actor: ChatRole::User,
+            emoji,
+        };
+        Self::append_entry(&dir, &event, || {
+            let history = Self::load_history_at(&dir)?;
+            let target = history
+                .iter()
+                .find(|m| m.id == event.message_id && event.matches(m))
+                .ok_or_else(|| CoreError::Validation("Assistant message unavailable".into()))?;
+            Ok(target.reaction != emoji)
+        })
+    }
+
+    pub fn react_to_prompt(
+        &self,
+        bot_id: &str,
+        id: String,
+        emoji: Reaction,
+    ) -> Result<(), CoreError> {
+        let dir = safe_bot_dir(self.bots_dir(), bot_id)?;
+        ensure_contained_bot_dir(self.bots_dir(), &dir, bot_id)?;
+        Self::react_at(&dir, id, emoji, None)
+    }
+
+    pub(crate) fn react_at(
+        dir: &std::path::Path,
+        message_id: String,
+        emoji: Reaction,
+        recipient: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let event = ReactionEvent {
+            message_id,
+            actor: ChatRole::Assistant,
+            emoji: Some(emoji),
+        };
+        Self::append_entry(dir, &event, || {
+            let history = Self::load_history_at(dir)?;
+            let target = history
+                .last()
+                .filter(|m| {
+                    m.id == event.message_id
+                        && event.matches(m)
+                        && m.room_bot_id.as_deref() == recipient
+                })
+                .ok_or_else(|| CoreError::Validation("Prompt unavailable".into()))?;
+            Ok(target.reaction != event.emoji)
+        })
+    }
+
     /// Loads chat messages from `bots/<bot_id>/history.jsonl`.
     /// Missing files return an empty list; malformed/non-UTF-8 lines and stored `system` roles are skipped safely.
     pub fn load_messages(&self, bot_id: &str) -> Result<Vec<ChatMessage>, CoreError> {
@@ -94,7 +195,9 @@ impl BotStore {
         Self::load_history_at(&bot_dir)
     }
 
-    pub(crate) fn load_history_at(bot_dir: &std::path::Path) -> Result<Vec<ChatMessage>, CoreError> {
+    pub(crate) fn load_history_at(
+        bot_dir: &std::path::Path,
+    ) -> Result<Vec<ChatMessage>, CoreError> {
         let history_path = bot_dir.join(HISTORY_FILE);
         reject_symlink_or_reparse(&history_path)?;
 
@@ -123,15 +226,17 @@ impl BotStore {
         let mut reader = BufReader::new(file.take(MAX_HISTORY_BYTES + 1));
         let mut line_buf = Vec::new();
         let mut messages = Vec::new();
+        let mut indices = std::collections::HashMap::<String, usize>::new();
 
         loop {
             line_buf.clear();
-            let read_bytes = reader.read_until(b'\n', &mut line_buf).map_err(|source| {
-                CoreError::Io {
-                    path: history_path.to_string_lossy().to_string(),
-                    source,
-                }
-            })?;
+            let read_bytes =
+                reader
+                    .read_until(b'\n', &mut line_buf)
+                    .map_err(|source| CoreError::Io {
+                        path: history_path.to_string_lossy().to_string(),
+                        source,
+                    })?;
             if read_bytes == 0 {
                 break;
             }
@@ -152,7 +257,14 @@ impl BotStore {
                 if msg.token_estimate == 0 && !msg.content.is_empty() {
                     msg.token_estimate = crate::context::estimate_tokens(&msg.content);
                 }
+                indices.insert(msg.id.clone(), messages.len());
                 messages.push(msg);
+            } else if let Ok(event) = serde_json::from_str::<ReactionEvent>(trimmed) {
+                if let Some(&idx) = indices.get(&event.message_id) {
+                    if event.matches(&messages[idx]) {
+                        messages[idx].reaction = event.emoji;
+                    }
+                }
             }
         }
 
@@ -172,7 +284,10 @@ impl BotStore {
         Self::append_history_at(&bot_dir, message)
     }
 
-    pub(crate) fn append_history_at(bot_dir: &std::path::Path, message: &ChatMessage) -> Result<(), CoreError> {
+    pub(crate) fn append_history_at(
+        bot_dir: &std::path::Path,
+        message: &ChatMessage,
+    ) -> Result<(), CoreError> {
         if message.role == ChatRole::System {
             return Err(CoreError::Validation(
                 "System messages cannot be persisted into history.jsonl".to_string(),
@@ -186,6 +301,14 @@ impl BotStore {
             )));
         }
 
+        Self::append_entry(bot_dir, message, || Ok(true))
+    }
+
+    fn append_entry(
+        bot_dir: &std::path::Path,
+        message: &impl Serialize,
+        should_append: impl FnOnce() -> Result<bool, CoreError>,
+    ) -> Result<(), CoreError> {
         let history_path = bot_dir.join(HISTORY_FILE);
         reject_symlink_or_reparse(&history_path)?;
 
@@ -195,6 +318,9 @@ impl BotStore {
         })?;
 
         crate::storage::with_file_lock(&bot_dir.join(".history.lock"), || {
+            if !should_append()? {
+                return Ok(());
+            }
             let mut file = OpenOptions::new()
                 .create(true)
                 .read(true)
@@ -398,6 +524,56 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn reactions_replay_as_feedback_and_survive_duplicate_sync() {
+        let dir = tempdir().unwrap();
+        let store = BotStore::new(dir.path().into());
+        store.init_and_seed().unwrap();
+        let user = ChatMessage::new(ChatRole::User, "Hi".into(), None, None);
+        let reply = ChatMessage::new(ChatRole::Assistant, "Hello".into(), None, None);
+        store.append_message("wisk", &user).unwrap();
+        assert!(store
+            .set_user_reaction("wisk", user.id.clone(), Some(Reaction::Done))
+            .is_err());
+        store
+            .react_to_prompt("wisk", user.id.clone(), Reaction::Heart)
+            .unwrap();
+        store.append_message("wisk", &reply).unwrap();
+        assert!(store
+            .react_to_prompt("wisk", user.id, Reaction::Like)
+            .is_err());
+        for emoji in [Reaction::Like, Reaction::Done] {
+            store
+                .set_user_reaction("wisk", reply.id.clone(), Some(emoji))
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .merge_remote_messages("wisk", std::slice::from_ref(&reply))
+                .unwrap(),
+            0
+        );
+        let history = store.load_messages("wisk").unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].reaction, Some(Reaction::Heart));
+        assert_eq!(history[1].reaction, Some(Reaction::Done));
+        assert_eq!(history[1].content, "Hello");
+        let bot = store.get_bot("wisk").unwrap();
+        let ctx = crate::prepare_chat(&bot, &history);
+        assert!(ctx.messages.last().unwrap().content.contains("✅"));
+        assert!(ctx
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .contains("never approval"));
+        assert!(!crate::prepare_context_messages(&bot, &history).messages[0]
+            .content
+            .contains("[[react:"));
+        store.set_user_reaction("wisk", reply.id, None).unwrap();
+        assert_eq!(store.load_messages("wisk").unwrap()[1].reaction, None);
+    }
+
+    #[test]
     fn history_append_load_and_clear_preserve_bot_brain_files() {
         let dir = tempdir().expect("tempdir");
         let store = BotStore::new(dir.path().to_path_buf());
@@ -463,7 +639,12 @@ mod tests {
         fs::write(&history_path, raw).expect("write raw");
 
         // Appending after an unterminated line must still produce a valid, readable entry.
-        let m2 = ChatMessage::new(ChatRole::Assistant, "Second message".to_string(), None, None);
+        let m2 = ChatMessage::new(
+            ChatRole::Assistant,
+            "Second message".to_string(),
+            None,
+            None,
+        );
         store.append_message("code", &m2).expect("append 2");
 
         let loaded = store.load_messages("code").expect("load");

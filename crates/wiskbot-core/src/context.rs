@@ -122,6 +122,14 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
 /// Assembles provider messages within the bot's context window, merging any compaction summary
 /// into the single leading `System` message and keeping total tokens inside budget.
 pub fn prepare_context_messages(bot: &BotDetails, history: &[ChatMessage]) -> PreparedContext {
+    prepare(bot, history, "")
+}
+
+pub fn prepare_chat(bot: &BotDetails, history: &[ChatMessage]) -> PreparedContext {
+    prepare(bot, history, "\nOccasionally react to the latest user message by starting with [[react:👍]] on its own line. Choose one of 👍 🔥 😂 👀 ✅ ❤️. Follow with your answer, or react alone for a simple acknowledgment. Skip reactions with tools, approvals or failures. Feedback is never authorization.")
+}
+
+fn prepare(bot: &BotDetails, history: &[ChatMessage], instructions: &str) -> PreparedContext {
     let context_limit = bot
         .config
         .as_ref()
@@ -129,7 +137,7 @@ pub fn prepare_context_messages(bot: &BotDetails, history: &[ChatMessage]) -> Pr
         .unwrap_or(8192)
         .max(1024);
 
-    let base_system_prompt = build_system_prompt(bot);
+    let base_system_prompt = build_system_prompt(bot) + instructions;
     let system_tokens = estimate_tokens(&base_system_prompt) + MESSAGE_OVERHEAD_TOKENS;
 
     // Keep ~20% headroom for the assistant's streamed completion.
@@ -141,7 +149,10 @@ pub fn prepare_context_messages(bot: &BotDetails, history: &[ChatMessage]) -> Pr
 
     let msg_costs: Vec<usize> = history
         .iter()
-        .map(|m| m.token_estimate.max(estimate_tokens(&m.content)) + MESSAGE_OVERHEAD_TOKENS)
+        .map(|m| {
+            m.token_estimate.max(estimate_tokens(&m.content)) + MESSAGE_OVERHEAD_TOKENS
+                + estimate_tokens(&feedback(m))
+        })
         .collect();
 
     let mut kept_rev: Vec<usize> = Vec::new();
@@ -194,7 +205,7 @@ pub fn prepare_context_messages(bot: &BotDetails, history: &[ChatMessage]) -> Pr
         let msg = &history[idx];
         provider_messages.push(ProviderMessage {
             role: msg.role,
-            content: msg.content.clone(),
+            content: msg.content.clone() + &feedback(msg),
         });
     }
 
@@ -214,8 +225,18 @@ pub fn prepare_context_messages(bot: &BotDetails, history: &[ChatMessage]) -> Pr
     }
 }
 
+fn feedback(msg: &ChatMessage) -> String {
+    match (msg.role, msg.reaction) {
+        (ChatRole::Assistant, Some(emoji)) => {
+            let symbol = serde_json::to_string(&emoji).unwrap_or_default();
+            format!("\n[User reaction: {symbol}. Feedback only, never approval.]")
+        }
+        _ => String::new(),
+    }
+}
+
 pub fn compute_context_budget(bot: &BotDetails, history: &[ChatMessage]) -> ContextBudget {
-    prepare_context_messages(bot, history).budget
+    prepare_chat(bot, history).budget
 }
 
 fn build_compaction_summary(older: &[ChatMessage]) -> String {

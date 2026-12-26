@@ -38,6 +38,7 @@ import type {
   BotDetails,
   BotSummary,
   ChatMessage,
+  Reaction,
   ContextBudget,
   InspectorTab,
   ProviderHealth,
@@ -260,6 +261,9 @@ function compactModelLabel(modelId: string): string {
 
 /** Strips raw fenced `wiskbot_tool` blocks from live streaming preview while an approval card is active. */
 function cleanStreamingPreview(text: string, hideToolBlock: boolean): string {
+  const start = text.trimStart();
+  if (start && ("[[react:".startsWith(start) || /^\[\[react:[^\n]*$/.test(start))) return "";
+  text = text.replace(/^\s*\[\[react:(?:👍|🔥|😂|👀|✅|❤️)\]\][ \t]*\r?\n\s*/, "");
   if (!hideToolBlock) return text;
   const idx = text.indexOf("```wiskbot_tool");
   if (idx === -1) return text;
@@ -289,7 +293,10 @@ function AssistantBubbles({ text, streaming = false, children }: {
   ));
 }
 
+type ReactToMessage = (id: string, emoji: Reaction | null) => Promise<void>;
+
 interface ChatMessageItemProps {
+  onReact: ReactToMessage;
   msg: ChatMessage;
   showDivider: boolean;
   avatarId: string;
@@ -306,6 +313,7 @@ interface ChatMessageItemProps {
 
 const ChatMessageItem = memo(function ChatMessageItem({
   msg,
+  onReact,
   showDivider,
   avatarId,
   displayName,
@@ -390,6 +398,8 @@ const ChatMessageItem = memo(function ChatMessageItem({
                   {parsed.answer.length > 0 && (
                     <AssistantBubbles text={parsed.answer}>
                       <MessageActionMenu
+                        reaction={msg.reaction}
+                        onReact={emoji => void onReact(msg.id, emoji)}
                         content={parsed.answer}
                         placement="right"
                         canRetry={Boolean(retryPrompt)}
@@ -402,6 +412,16 @@ const ChatMessageItem = memo(function ChatMessageItem({
               )}
             </div>
           )}
+          {msg.reaction && (msg.role === "assistant" ? (
+            <button type="button" className="reaction-pill" aria-label={`Remove your ${msg.reaction} reaction`}
+              onClick={() => void onReact(msg.id, null)}>
+              {msg.reaction}
+            </button>
+          ) : (
+            <span className="reaction-pill" role="img" aria-label={`${displayName} reacted ${msg.reaction}`}>
+              {msg.reaction}
+            </span>
+          ))}
         </div>
       </article>
     </div>
@@ -443,6 +463,7 @@ interface CenterWorkspaceProps {
   onOpenProviderSettings: () => void;
   onOpenInspectorTab: (tab: InspectorTab) => void;
   onOpenWorkspaceSettings: () => void;
+  onReact: ReactToMessage;
   onSendMessage: (content: string, handoffFrom?: string) => Promise<boolean>;
   onStopGeneration: () => Promise<void>;
   onClearHistory: () => Promise<void>;
@@ -496,6 +517,7 @@ export function CenterWorkspace({
   onOpenProviderSettings,
   onOpenInspectorTab,
   onOpenWorkspaceSettings,
+  onReact,
   onSendMessage,
   onStopGeneration,
   onClearHistory,
@@ -1484,6 +1506,7 @@ export function CenterWorkspace({
                 return <ChatMessageItem
                   key={msg.id}
                   msg={msg}
+                  onReact={onReact}
                   showDivider={shouldShowTimeDivider(messages, idx)}
                   avatarId={author?.avatar_id ?? avatarId}
                   displayName={author?.name ?? msg.room_bot_id ?? displayName}

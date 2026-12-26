@@ -22,7 +22,7 @@ pub use approvals::{
 };
 pub use audit::{AuditEntry, AUDIT_FILE};
 pub use context::{
-    build_system_prompt, compute_context_budget, estimate_tokens, prepare_context_messages,
+    build_system_prompt, compute_context_budget, estimate_tokens, prepare_chat, prepare_context_messages,
     ContextBudget, PreparedContext,
 };
 pub use daemon::{

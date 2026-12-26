@@ -112,3 +112,30 @@ fn reject_invalid_members_paths_and_conflicting_or_corrupt_rooms() {
     assert!(store.room_history(&room.id).is_err());
     assert_eq!(fs::read_to_string(path).unwrap(), "not JSON");
 }
+
+#[test]
+fn reactions_stay_in_the_room() {
+    use crate::history::Reaction;
+    let (_dir, store, room) = setup();
+    let mut question = prompt();
+    let (turn, _) = store
+        .begin_room_turn(&room.id, store.get_bot("code").unwrap(), &mut question)
+        .unwrap();
+    let mut reply = ChatMessage::new(ChatRole::Assistant, "Yes".into(), None, None);
+    turn.finish_with_reaction(
+        &store,
+        Some(&mut reply),
+        Some((question.id, Reaction::Eyes)),
+    )
+    .unwrap();
+    assert!(store
+        .set_user_reaction("code", reply.id.clone(), Some(Reaction::Like))
+        .is_err());
+    store
+        .set_user_reaction(&format!("room:{}", room.id), reply.id, Some(Reaction::Like))
+        .unwrap();
+    let history = store.room_history(&room.id).unwrap();
+    assert_eq!(history[0].reaction, Some(Reaction::Eyes));
+    assert_eq!(history[1].reaction, Some(Reaction::Like));
+    assert!(store.load_messages("code").unwrap().is_empty());
+}

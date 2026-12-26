@@ -6538,6 +6538,42 @@ button.creator-btn--primary:disabled {
   font-family: var(--font-sans);
 }
 
+.reaction-picker {
+  display: flex;
+  gap: 2px;
+  padding: 2px 0 4px;
+}
+
+.reaction-picker [role="menuitem"] {
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.reaction-pill {
+  width: fit-content;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+button.reaction-pill {
+  cursor: pointer;
+}
+
+button.reaction-pill:hover,
+.reaction-picker [data-selected="true"],
+.reaction-picker [data-highlighted] {
+  background: var(--bg-surface-hover);
+}
+
 .chat-msg-menu__item {
   display: flex;
   align-items: center;

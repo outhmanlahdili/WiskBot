@@ -141,7 +141,11 @@ export interface Room {
   members: string[];
 }
 
+export const reactions = ["👍", "🔥", "😂", "👀", "✅", "❤️"] as const;
+export type Reaction = (typeof reactions)[number];
+
 export interface ChatMessage {
+  reaction?: Reaction;
   room_bot_id?: string;
   handoff_from?: string;
   id: string;
@@ -217,6 +221,7 @@ export interface ChatStreamChunkEvent {
 }
 
 export interface ChatStreamDoneEvent {
+  reaction: [string, Reaction] | null;
   conversation_id: string;
   stream_id: string;
   bot_id: string;

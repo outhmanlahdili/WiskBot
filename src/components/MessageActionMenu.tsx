@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { reactions, type Reaction } from "../types/bot";
 import { Check, Copy, MoreHorizontal, RefreshCw } from "@/components/icons";
 import {
   DropdownMenu,
@@ -8,6 +9,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 interface MessageActionMenuProps {
+  reaction?: Reaction;
+  onReact?: (emoji: Reaction | null) => void;
   content: string;
   placement: "left" | "right";
   canRetry?: boolean;
@@ -45,6 +48,8 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 export function MessageActionMenu({
   content,
   placement,
+  reaction,
+  onReact,
   canRetry = false,
   retryDisabled = false,
   onRetry,
@@ -92,6 +97,20 @@ export function MessageActionMenu({
           sideOffset={6}
           className="chat-msg-menu__content"
         >
+          {onReact && (
+            <div className="reaction-picker" role="group" aria-label="React to message">
+              {reactions.map(emoji => (
+                <DropdownMenuItem
+                  key={emoji}
+                  aria-label={reaction === emoji ? `Remove ${emoji}` : `React with ${emoji}`}
+                  data-selected={reaction === emoji}
+                  onSelect={() => onReact(reaction === emoji ? null : emoji)}
+                >
+                  {emoji}
+                </DropdownMenuItem>
+              ))}
+            </div>
+          )}
           <DropdownMenuItem
             className="chat-msg-menu__item"
             onSelect={() => void handleCopy()}

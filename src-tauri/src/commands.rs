@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+use wiskbot_core::history::Reaction;
 use wiskbot_core::{
     api_format_for_provider, category_for_provider,
     check_provider_health_with_options as core_check_provider_health_with_options,
@@ -16,7 +17,7 @@ use wiskbot_core::{
     default_model_for_provider, describe_schedule, display_name_for_provider,
     evaluate_tool_policy, execute_command_tool, execute_sync_tool, is_builtin_provider,
     next_run_after, parse_schedule_expr, parse_tool_call_from_response,
-    prepare_context_messages, provider_requires_api_key, resolve_and_validate_provider_url,
+    prepare_chat, provider_requires_api_key, resolve_and_validate_provider_url,
     stream_chat, strip_verbatim_prefix, validate_bot_id, validate_model_id, validate_request_id,
     verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, AuditEntry, BotDetails,
     BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
@@ -118,6 +119,7 @@ struct ChatStreamDoneEvent {
     stream_id: String,
     bot_id: String,
     message: Option<ChatMessage>,
+    reaction: Option<(String, Reaction)>,
     cancelled: bool,
     context_budget: ContextBudget,
 }
@@ -464,6 +466,18 @@ pub async fn load_chat_history(
         store.load_messages(&bot_id).map_err(ErrorPayload::from)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn set_message_reaction(
+    thread: String,
+    message_id: String,
+    emoji: Option<Reaction>,
+    state: State<'_, AppState>,
+) -> Result<(), ErrorPayload> {
+    with_store(state.store.clone(), move |store| {
+        Ok(store.set_user_reaction(&thread, message_id, emoji)?)
+    }).await
 }
 
 #[tauri::command]
@@ -1029,7 +1043,7 @@ pub async fn send_chat_message(
             let history = store
                 .load_messages(&bot_id_for_append)
                 .map_err(ErrorPayload::from)?;
-            let prepared = prepare_context_messages(&bot, &history);
+            let prepared = prepare_chat(&bot, &history);
             Ok((user_msg, prepared, execution_lock, None))
         })
         .await?;
@@ -1063,6 +1077,7 @@ pub async fn send_chat_message(
         );
     }
 
+    let prompt_id = user_message.id.clone();
     let ack = SendMessageAck {
         stream_id: stream_id.clone(),
         user_message,
@@ -1635,6 +1650,7 @@ pub async fn send_chat_message(
             provider: String,
             model_id: String,
             text: String,
+            reaction: Option<(String, Reaction)>,
             tools: Vec<ToolCallRecord>,
         ) -> Result<(Option<ChatMessage>, ContextBudget), ErrorPayload> {
             with_store(store, move |store| {
@@ -1652,8 +1668,11 @@ pub async fn send_chat_message(
                 };
 
                 if let Some(turn) = room_turn {
-                    let budget = turn.finish(store, saved.as_mut())?;
+                    let budget = turn.finish_with_reaction(store, saved.as_mut(), reaction)?;
                     return Ok((saved, budget));
+                }
+                if let Some((id, emoji)) = reaction {
+                    store.react_to_prompt(&bot_id, id, emoji)?;
                 }
                 if let Some(msg) = &saved {
                     store.append_message(&bot_id, msg)?;
@@ -1668,13 +1687,16 @@ pub async fn send_chat_message(
 
         match loop_error {
             None => {
+                let (emoji, answer) = split_reaction(&final_text);
+                let reaction = emoji.filter(|_| collected_tools.is_empty()).map(|e| (prompt_id, e));
                 match persist_output(
                     store_bg,
                     room_turn,
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
-                    final_text,
+                    answer.to_owned(),
+                    reaction.clone(),
                     collected_tools,
                 )
                 .await
@@ -1687,6 +1709,7 @@ pub async fn send_chat_message(
                                 stream_id: stream_id_bg,
                                 bot_id: bot_id_bg,
                                 message: saved,
+                                reaction,
                                 cancelled: false,
                                 context_budget: budget,
                             },
@@ -1717,7 +1740,8 @@ pub async fn send_chat_message(
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
-                    last_turn_text,
+                    split_reaction(&last_turn_text).1.to_owned(),
+                    None,
                     collected_tools,
                 )
                 .await
@@ -1729,6 +1753,7 @@ pub async fn send_chat_message(
                                 stream_id: stream_id_bg,
                                 bot_id: bot_id_bg,
                                 message: saved,
+                                reaction: None,
                                 cancelled: true,
                                 context_budget: budget,
                             },
@@ -1755,7 +1780,8 @@ pub async fn send_chat_message(
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
-                    last_turn_text,
+                    split_reaction(&last_turn_text).1.to_owned(),
+                    None,
                     collected_tools,
                 )
                 .await
@@ -2527,5 +2553,22 @@ pub async fn validate_schedule_expression(expr: String) -> ScheduleValidationRes
             next_run_at: None,
             error: Some(err.to_string()),
         },
+    }
+}
+
+fn split_reaction(text: &str) -> (Option<Reaction>, &str) {
+    let (first, rest) = text.trim_start().split_once('\n').unwrap_or((text.trim(), ""));
+    let emoji = first.trim_end().strip_prefix("[[react:")
+        .and_then(|s| s.strip_suffix("]]"))
+        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.into())).ok());
+    if emoji.is_some() { (emoji, rest.trim_start_matches(['\r', '\n'])) } else { (None, text) }
+}
+
+#[test]
+fn only_accept_one_leading_reaction_line() {
+    assert_eq!(split_reaction("[[react:👍]]"), (Some(Reaction::Like), ""));
+    assert_eq!(split_reaction("[[react:🔥]]\r\nNice!"), (Some(Reaction::Fire), "Nice!"));
+    for text in ["[[react:tool]]", "Example\n[[react:👍]]", "[[react:👍]] text"] {
+        assert_eq!(split_reaction(text), (None, text));
     }
 }
