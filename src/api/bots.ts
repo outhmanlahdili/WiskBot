@@ -14,6 +14,7 @@ import type {
   ProviderHealth,
   ProviderSettingsSummary,
   QueuedApproval,
+  Room,
   ResolveQueuedApprovalResponse,
   ScheduleValidationResult,
   SendMessageAck,
@@ -160,11 +161,25 @@ export async function checkProviderHealth(
   });
 }
 
+export function listRooms() {
+  return invoke<{ rooms: Room[]; errors: string[] }>("list_rooms");
+}
+
+export function createRoom(name: string, members: string[]) {
+  return invoke<Room>("create_room", { name, members });
+}
+
+export function loadRoomHistory(roomId: string) {
+  return invoke<ChatMessage[]>("load_room_history", { roomId });
+}
+
 export async function sendChatMessage(
   botId: string,
   content: string,
+  roomId?: string,
+  handoffFrom?: string,
 ): Promise<SendMessageAck> {
-  return invoke<SendMessageAck>("send_chat_message", { botId, content });
+  return invoke<SendMessageAck>("send_chat_message", { botId, content, roomId, handoffFrom });
 }
 
 export async function stopGeneration(botId: string): Promise<boolean> {

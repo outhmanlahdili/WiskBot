@@ -135,7 +135,15 @@ export interface ToolCallRecord {
   output: string;
 }
 
+export interface Room {
+  id: string;
+  name: string;
+  members: string[];
+}
+
 export interface ChatMessage {
+  room_bot_id?: string;
+  handoff_from?: string;
   id: string;
   role: ChatRole;
   content: string;
@@ -202,12 +210,14 @@ export interface SendMessageAck {
 }
 
 export interface ChatStreamChunkEvent {
+  conversation_id: string;
   stream_id: string;
   bot_id: string;
   delta: string;
 }
 
 export interface ChatStreamDoneEvent {
+  conversation_id: string;
   stream_id: string;
   bot_id: string;
   message: ChatMessage | null;
@@ -216,6 +226,7 @@ export interface ChatStreamDoneEvent {
 }
 
 export interface ChatStreamErrorEvent {
+  conversation_id: string;
   stream_id: string;
   bot_id: string;
   error: ErrorPayload;
@@ -224,17 +235,20 @@ export interface ChatStreamErrorEvent {
 }
 
 export interface ChatStreamResetEvent {
+  conversation_id: string;
   stream_id: string;
   bot_id: string;
 }
 
 export interface ChatToolEvent {
+  conversation_id: string;
   stream_id: string;
   bot_id: string;
   record: ToolCallRecord;
 }
 
 export interface ToolApprovalRequest {
+  conversation_id?: string;
   request_id: string;
   stream_id: string;
   bot_id: string;
@@ -245,6 +259,7 @@ export interface ToolApprovalRequest {
 }
 
 export interface ToolApprovalClearedEvent {
+  conversation_id: string;
   request_id: string;
   bot_id: string;
 }

@@ -1,4 +1,5 @@
 pub mod run_state;
+pub mod rooms;
 pub mod scheduler;
 mod runner;
 pub mod approvals;

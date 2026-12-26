@@ -11,7 +11,7 @@ import {
   Server,
   X,
 } from "@/components/icons";
-import type { BotSummary, DaemonStatusResponse } from "../types/bot";
+import type { BotSummary, DaemonStatusResponse, Room } from "../types/bot";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import {
   GlassMenu,
@@ -37,6 +37,10 @@ function formatUptime(secs: number): string {
 }
 
 interface SidebarProps {
+  rooms: Room[];
+  roomId?: string;
+  onRoom: (room: Room) => void;
+  onNewRoom: () => void;
   bots: BotSummary[];
   selectedBotId: string | null;
   streamingBotIds: string[];
@@ -55,6 +59,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({
+  rooms, roomId, onRoom, onNewRoom,
   bots,
   selectedBotId,
   streamingBotIds,
@@ -217,6 +222,28 @@ export function Sidebar({
       )}
 
       <ScrollArea className="min-h-0 flex-1">
+        {filter === "all" && (
+          <nav aria-label="Rooms" className="room-nav">
+            <div className="room-nav__title">
+              Rooms
+              <button type="button" onClick={onNewRoom}><Plus size={14} /> New room</button>
+            </div>
+            {rooms.filter((room) => room.name.toLowerCase().includes(query)).map((room) => {
+              const key = "room:" + room.id;
+              return (
+                <button type="button" className="room-nav__row" key={room.id}
+                  aria-current={room.id === roomId ? "page" : undefined}
+                  onClick={() => onRoom(room)}>
+                  <span aria-hidden="true">#</span>
+                  <span className="truncate">{room.name}</span>
+                  <small>{pendingApprovalBotIds.includes(key) ? "Approval" :
+                    streamingBotIds.includes(key) ? "Working…" : room.members.length}</small>
+                </button>
+              );
+            })}
+            <div className="room-nav__title">Bots</div>
+          </nav>
+        )}
         <nav className="sidebar__nav" aria-label="Bot list">
           <div className="sidebar__list">
             {visibleBots.length === 0 ? (

@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { NewRoomModal } from "./components/NewRoomModal";
+import { roomAddress } from "./lib/rooms";
+import { listRooms, loadRoomHistory } from "./api/bots";
+import type { Room } from "./types/bot";
 import { CatchUpBanner } from "./components/CatchUpBanner";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -97,7 +101,12 @@ interface StreamBuffer {
   tools: ToolCallRecord[];
 }
 
+function appendOnce(messages: ChatMessage[] = [], next: ChatMessage) {
+  return messages.some((msg) => msg.id === next.id) ? messages : [...messages, next];
+}
+
 type PendingNavigation =
+  | { type: "room"; room: Room }
   | { type: "select"; botId: string }
   | { type: "refresh" };
 
@@ -142,6 +151,14 @@ export function App() {
   const [bots, setBots] = useState<BotSummary[]>([]);
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
   const [activeBot, setActiveBot] = useState<BotDetails | null>(null);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [activeRoom, setActiveRoom] = useState<Room | null>(null);
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const thread = activeRoom ? "room:" + activeRoom.id : activeBot?.id ?? "";
+  const members = (activeRoom?.members ?? []).flatMap((id) =>
+    bots.filter((b) => b.id === id && b.status.kind === "ok"),
+  );
+  // Private threads use the bot ID. Room keys cannot collide with validated bot IDs.
   const [messagesByBot, setMessagesByBot] = useState<Record<string, ChatMessage[]>>({});
   const [streamingByBot, setStreamingByBot] = useState<Record<string, StreamBuffer>>({});
   const [approvalByBot, setApprovalByBot] = useState<Record<string, ToolApprovalRequest>>({});
@@ -288,15 +305,18 @@ export function App() {
       setRawConfigError(null);
       setLoading(true);
       try {
-        const [info, botList, providers] = await Promise.all([
+        const [info, botList, providers, groups] = await Promise.all([
           getWorkspaceInfo(),
           listBots(),
           getProviderSettings(),
+          listRooms().catch((err) => ({ rooms: [], errors: [formatBackendError(err)] })),
         ]);
         if (reqId !== selectReqRef.current) return;
 
         setWorkspaceInfo(info);
         setBots(botList);
+        setRooms(groups.rooms);
+        if (groups.errors.length) showToast("warning", groups.errors.join(" · "));
         setProviderSettings(providers);
 
         const targetId =
@@ -447,11 +467,11 @@ export function App() {
     async function subscribe() {
       const u1 = await listen<ChatStreamChunkEvent>("chat-stream-chunk", (event) => {
         if (!active) return;
-        const { bot_id, stream_id, delta } = event.payload;
+        const { conversation_id, stream_id, delta } = event.payload;
         if (finishedStreamsRef.current.has(stream_id)) return;
-        const queued = pendingDeltas[bot_id];
+        const queued = pendingDeltas[conversation_id];
         if (queued && queued.streamId !== stream_id) return;
-        pendingDeltas[bot_id] = {
+        pendingDeltas[conversation_id] = {
           streamId: stream_id,
           delta: (queued?.delta ?? "") + delta,
         };
@@ -468,14 +488,14 @@ export function App() {
       const uReset = await listen<ChatStreamResetEvent>("chat-stream-reset", (event) => {
         if (!active) return;
         flushPendingDeltas();
-        const { bot_id, stream_id } = event.payload;
-        delete pendingDeltas[bot_id];
+        const { conversation_id, stream_id } = event.payload;
+        delete pendingDeltas[conversation_id];
         setStreamingByBot((prev) => {
-          const current = prev[bot_id];
+          const current = prev[conversation_id];
           if (!current || current.streamId !== stream_id) return prev;
           return {
             ...prev,
-            [bot_id]: { ...current, text: "" },
+            [conversation_id]: { ...current, text: "" },
           };
         });
       });
@@ -488,14 +508,14 @@ export function App() {
       const uTool = await listen<ChatToolEvent>("chat-tool-event", (event) => {
         if (!active) return;
         flushPendingDeltas();
-        const { bot_id, stream_id, record } = event.payload;
+        const { conversation_id, stream_id, record } = event.payload;
         if (finishedStreamsRef.current.has(stream_id)) return;
         setStreamingByBot((prev) => {
-          const current = prev[bot_id];
+          const current = prev[conversation_id];
           if (current && current.streamId !== stream_id) return prev;
           return {
             ...prev,
-            [bot_id]: {
+            [conversation_id]: {
               streamId: stream_id,
               text: current?.text ?? "",
               tools: [...(current?.tools ?? []), record],
@@ -505,11 +525,11 @@ export function App() {
         if (
           record.tool === "update_memory" &&
           record.ok &&
-          selectedBotIdRef.current === bot_id
+          selectedBotIdRef.current === conversation_id
         ) {
-          void getBot(bot_id)
+          void getBot(conversation_id)
             .then((fresh) => {
-              if (!active || selectedBotIdRef.current !== bot_id) return;
+              if (!active || selectedBotIdRef.current !== conversation_id) return;
               setActiveBot(fresh);
               setMemorySyncVersion((v) => v + 1);
             })
@@ -527,7 +547,7 @@ export function App() {
       const uAppr = await listen<ToolApprovalRequest>("tool-approval-required", (event) => {
         if (!active) return;
         const req = event.payload;
-        setApprovalByBot((prev) => ({ ...prev, [req.bot_id]: req }));
+        setApprovalByBot((prev) => ({ ...prev, [req.conversation_id ?? req.bot_id]: req }));
         setStreamAnnouncement(`Approval required for ${req.tool}.`);
       });
       if (!active) {
@@ -540,11 +560,11 @@ export function App() {
         "tool-approval-cleared",
         (event) => {
           if (!active) return;
-          const { bot_id, request_id } = event.payload;
+          const { conversation_id, request_id } = event.payload;
           setApprovalByBot((prev) => {
-            if (prev[bot_id]?.request_id !== request_id) return prev;
+            if (prev[conversation_id]?.request_id !== request_id) return prev;
             const next = { ...prev };
-            delete next[bot_id];
+            delete next[conversation_id];
             return next;
           });
         },
@@ -558,30 +578,30 @@ export function App() {
       const u2 = await listen<ChatStreamDoneEvent>("chat-stream-done", (event) => {
         if (!active) return;
         flushPendingDeltas();
-        const { bot_id, stream_id, message, cancelled, context_budget } = event.payload;
-        delete pendingDeltas[bot_id];
+        const { conversation_id, stream_id, message, cancelled, context_budget } = event.payload;
+        delete pendingDeltas[conversation_id];
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
-          if (prev[bot_id] && prev[bot_id].streamId !== stream_id) return prev;
+          if (prev[conversation_id] && prev[conversation_id].streamId !== stream_id) return prev;
           const next = { ...prev };
-          delete next[bot_id];
+          delete next[conversation_id];
           return next;
         });
         setApprovalByBot((prev) => {
-          if (prev[bot_id]?.stream_id !== stream_id) return prev;
+          if (prev[conversation_id]?.stream_id !== stream_id) return prev;
           const next = { ...prev };
-          delete next[bot_id];
+          delete next[conversation_id];
           return next;
         });
         if (message) {
-          historyEpochByBotRef.current[bot_id] =
-            (historyEpochByBotRef.current[bot_id] ?? 0) + 1;
+          historyEpochByBotRef.current[conversation_id] =
+            (historyEpochByBotRef.current[conversation_id] ?? 0) + 1;
           setMessagesByBot((prev) => ({
             ...prev,
-            [bot_id]: [...(prev[bot_id] ?? []), message],
+            [conversation_id]: appendOnce(prev[conversation_id], message),
           }));
         }
-        setBudgetByBot((prev) => ({ ...prev, [bot_id]: context_budget }));
+        setBudgetByBot((prev) => ({ ...prev, [conversation_id]: context_budget }));
         setStreamAnnouncement(cancelled ? "Generation stopped." : "Response complete.");
         if (cancelled) {
           showToast("info", "Generation stopped");
@@ -596,39 +616,39 @@ export function App() {
       const u3 = await listen<ChatStreamErrorEvent>("chat-stream-error", (event) => {
         if (!active) return;
         flushPendingDeltas();
-        const { bot_id, stream_id, error, partial_message, context_budget } = event.payload;
-        delete pendingDeltas[bot_id];
+        const { conversation_id, stream_id, error, partial_message, context_budget } = event.payload;
+        delete pendingDeltas[conversation_id];
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
-          if (prev[bot_id] && prev[bot_id].streamId !== stream_id) return prev;
+          if (prev[conversation_id] && prev[conversation_id].streamId !== stream_id) return prev;
           const next = { ...prev };
-          delete next[bot_id];
+          delete next[conversation_id];
           return next;
         });
         setApprovalByBot((prev) => {
-          if (prev[bot_id]?.stream_id !== stream_id) return prev;
+          if (prev[conversation_id]?.stream_id !== stream_id) return prev;
           const next = { ...prev };
-          delete next[bot_id];
+          delete next[conversation_id];
           return next;
         });
         if (partial_message) {
-          historyEpochByBotRef.current[bot_id] =
-            (historyEpochByBotRef.current[bot_id] ?? 0) + 1;
+          historyEpochByBotRef.current[conversation_id] =
+            (historyEpochByBotRef.current[conversation_id] ?? 0) + 1;
           setMessagesByBot((prev) => ({
             ...prev,
-            [bot_id]: [...(prev[bot_id] ?? []), partial_message],
+            [conversation_id]: appendOnce(prev[conversation_id], partial_message),
           }));
         }
         if (context_budget) {
-          setBudgetByBot((prev) => ({ ...prev, [bot_id]: context_budget }));
+          setBudgetByBot((prev) => ({ ...prev, [conversation_id]: context_budget }));
         }
         setStreamAnnouncement("Response failed.");
         const errMsg = formatBackendError(error);
         setStreamErrorByBot((prev) => ({
           ...prev,
-          [bot_id]: {
+          [conversation_id]: {
             message: errMsg,
-            lastPrompt: lastPromptByBotRef.current[bot_id] ?? "",
+            lastPrompt: lastPromptByBotRef.current[conversation_id] ?? "",
           },
         }));
       });
@@ -652,9 +672,34 @@ export function App() {
     };
   }, [showToast]);
 
+  const openRoom = useCallback(async (room: Room) => {
+    const key = "room:" + room.id;
+    const epoch = historyEpochByBotRef.current[key];
+    const reqId = ++selectReqRef.current;
+    try {
+      const history = await loadRoomHistory(room.id);
+      if (reqId !== selectReqRef.current) return;
+      if (epoch === historyEpochByBotRef.current[key]) {
+        setMessagesByBot((prev) => ({ ...prev, [key]: history }));
+      }
+      setActiveRoom(room);
+      setSearchQuery("");
+    } catch (err) {
+      showToast("error", formatBackendError(err));
+    } finally {
+      if (reqId === selectReqRef.current) setLoading(false);
+    }
+  }, [showToast]);
+
+  function requestRoom(room: Room) {
+    if (inspectorDirty) setPendingNav({ type: "room", room });
+    else void openRoom(room);
+  }
+
   const executeSelectBot = useCallback(
     async (botId: string) => {
       const reqId = ++selectReqRef.current;
+      setActiveRoom(null);
       const previousId = selectedBotId;
       setSelectedBotId(botId);
       setRawConfigError(null);
@@ -688,14 +733,18 @@ export function App() {
 
   const handleRequestSelectBot = useCallback(
     (botId: string) => {
-      if (botId === selectedBotId) return;
+      if (!activeRoom && botId === selectedBotId && botId === activeBot?.id) {
+        ++selectReqRef.current;
+        setLoading(false);
+        return;
+      }
       if (inspectorDirty) {
         setPendingNav({ type: "select", botId });
         return;
       }
       void executeSelectBot(botId);
     },
-    [selectedBotId, inspectorDirty, executeSelectBot],
+    [activeRoom, activeBot?.id, selectedBotId, inspectorDirty, executeSelectBot],
   );
 
   function reviewBot(botId: string) {
@@ -705,7 +754,11 @@ export function App() {
 
   const reviewPending = useEffectEvent((pending: QueuedApproval[]) => {
     const botId = Object.keys(approvalByBot)[0] ?? pending[0]?.bot_id;
-    if (botId) reviewBot(botId);
+    const room = rooms.find((r) => "room:" + r.id === botId);
+    if (room) {
+      setReviewRequest({ botId });
+      requestRoom(room);
+    } else if (botId) reviewBot(botId);
     else showToast("info", "No pending approvals.");
   });
 
@@ -733,12 +786,14 @@ export function App() {
     setPendingNav(null);
     setInspectorDirty(false);
     if (!action) return;
-    if (action.type === "select") {
+    if (action.type === "room") {
+      void openRoom(action.room);
+    } else if (action.type === "select") {
       void executeSelectBot(action.botId);
     } else {
       void refreshWorkspace(selectedBotId);
     }
-  }, [pendingNav, executeSelectBot, refreshWorkspace, selectedBotId]);
+  }, [pendingNav, openRoom, executeSelectBot, refreshWorkspace, selectedBotId]);
 
   const handleCreateBot = useCallback(
     async (request: CreateBotRequest) => {
@@ -753,6 +808,7 @@ export function App() {
         const created = await createBot(request);
         setModalOpen(false);
         setInspectorTab("details");
+        setActiveRoom(null);
         await refreshWorkspace(created.id);
         showToast("success", `Created ${created.config?.name || created.id}`);
       } catch (err) {
@@ -908,75 +964,101 @@ export function App() {
   );
 
   const handleSendMessage = useCallback(
-    async (content: string): Promise<boolean> => {
-      if (!activeBot || !isTauriRuntime()) return false;
-      const botId = activeBot.id;
-      lastPromptByBotRef.current[botId] = content;
+    async (content: string, handoffFrom?: string): Promise<boolean> => {
+      if (!thread || !isTauriRuntime()) return false;
+      const address = activeRoom ? roomAddress(content, members) : null;
+      const last = messagesByBot[thread]?.at(-1)?.room_bot_id;
+      const recipient = activeRoom
+        ? address?.bot ?? (content.startsWith("@") ? undefined : members.find((m) => m.id === last) ?? members[0])
+        : activeBot;
+      const task = address?.task ?? content;
+      if (!recipient || !task.trim()) {
+        showToast("warning", "Choose a room member and add a message after the @mention.");
+        return false;
+      }
+      lastPromptByBotRef.current[thread] = content;
       setStreamErrorByBot((prev) => {
-        if (!prev[botId]) return prev;
+        if (!prev[thread]) return prev;
         const next = { ...prev };
-        delete next[botId];
+        delete next[thread];
         return next;
       });
       try {
-        const ack = await sendChatMessage(botId, content);
-        historyEpochByBotRef.current[botId] =
-          (historyEpochByBotRef.current[botId] ?? 0) + 1;
+        const ack = await sendChatMessage(recipient.id, task, activeRoom?.id, handoffFrom);
+        // A fast local reply can finish before the IPC acknowledgement. In that
+        // case use the persisted order, so a handoff points at the latest reply.
+        if (activeRoom && finishedStreamsRef.current.has(ack.stream_id)) {
+          const epoch = historyEpochByBotRef.current[thread];
+          try {
+            const history = await loadRoomHistory(activeRoom.id);
+            if (epoch === historyEpochByBotRef.current[thread]) {
+              setMessagesByBot((prev) => ({ ...prev, [thread]: history }));
+            }
+          } catch (err) {
+            showToast("error", formatBackendError(err));
+          }
+          return true;
+        }
+        historyEpochByBotRef.current[thread] =
+          (historyEpochByBotRef.current[thread] ?? 0) + 1;
         setMessagesByBot((prev) => ({
           ...prev,
-          [botId]: [...(prev[botId] ?? []), ack.user_message],
+          [thread]: appendOnce(prev[thread], ack.user_message),
         }));
-        setBudgetByBot((prev) => ({ ...prev, [botId]: ack.context_budget }));
+        setBudgetByBot((prev) => ({ ...prev, [thread]: ack.context_budget }));
         setStreamAnnouncement("Generating response.");
 
         // Guard against the event-before-ACK race: never initialize a buffer for an already-finished
         // stream, and never overwrite chunks that arrived before `ack` resolved.
         if (!finishedStreamsRef.current.has(ack.stream_id)) {
           setStreamingByBot((prev) => {
-            const existing = prev[botId];
+            const existing = prev[thread];
             if (existing && existing.streamId === ack.stream_id) {
               return prev;
             }
             return {
               ...prev,
-              [botId]: { streamId: ack.stream_id, text: "", tools: [] },
+              [thread]: { streamId: ack.stream_id, text: "", tools: [] },
             };
           });
         }
         return true;
       } catch (err) {
         const errMsg = formatBackendError(err);
+        if (activeRoom) {
+          showToast("error", errMsg);
+          return false;
+        }
         setStreamErrorByBot((prev) => ({
           ...prev,
-          [botId]: { message: errMsg, lastPrompt: content },
+          [thread]: { message: errMsg, lastPrompt: content },
         }));
         return false;
       }
     },
-    [activeBot, showToast],
+    [activeBot, activeRoom, thread, members, messagesByBot, showToast],
   );
 
   const handleStopGeneration = useCallback(async () => {
-    if (!activeBot || !isTauriRuntime()) return;
-    const botId = activeBot.id;
+    if (!thread || !isTauriRuntime()) return;
     try {
-      const stopped = await stopGeneration(botId);
+      const stopped = await stopGeneration(thread);
       if (!stopped) {
         setStreamingByBot((prev) => {
           const next = { ...prev };
-          delete next[botId];
+          delete next[thread];
           return next;
         });
         setApprovalByBot((prev) => {
           const next = { ...prev };
-          delete next[botId];
+          delete next[thread];
           return next;
         });
       }
     } catch (err) {
       showToast("error", formatBackendError(err));
     }
-  }, [activeBot, showToast]);
+  }, [thread, showToast]);
 
   const handleClearHistory = useCallback(async () => {
     if (!activeBot || !isTauriRuntime()) return;
@@ -1139,9 +1221,10 @@ export function App() {
         const resolved = await resolveToolApproval(requestId, botId, decision);
         if (!resolved) {
           setApprovalByBot((prev) => {
-            if (prev[botId]?.request_id !== requestId) return prev;
+            const key = Object.keys(prev).find((key) => prev[key].request_id === requestId);
+            if (!key) return prev;
             const next = { ...prev };
-            delete next[botId];
+            delete next[key];
             return next;
           });
           showToast("warning", "Approval expired or was already cancelled");
@@ -1287,7 +1370,7 @@ export function App() {
     setSettingsOpen(true);
   }, []);
 
-  const anyModalOpen = modalOpen || settingsOpen || paletteOpen || pendingNav !== null;
+  const anyModalOpen = creatingRoom || modalOpen || settingsOpen || paletteOpen || pendingNav !== null;
   useEffect(() => {
     if (anyModalOpen) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -1349,19 +1432,19 @@ export function App() {
     .map((id) => bots.find((b) => b.id === id))
     .filter((b): b is BotSummary => Boolean(b));
 
-  const activeMessages = activeBot ? messagesByBot[activeBot.id] ?? [] : [];
-  const activeStream = activeBot ? streamingByBot[activeBot.id] ?? null : null;
+  const activeMessages = messagesByBot[thread] ?? [];
+  const activeStream = streamingByBot[thread] ?? null;
   const activeStreamingText = activeStream ? activeStream.text : null;
   const activeStreamingTools = activeStream ? activeStream.tools : [];
-  const rawPendingApproval = activeBot ? approvalByBot[activeBot.id] ?? null : null;
+  const rawPendingApproval = approvalByBot[thread] ?? null;
   const activePendingApproval =
     rawPendingApproval && activeStream && rawPendingApproval.stream_id === activeStream.streamId
       ? rawPendingApproval
       : null;
-  const activeQueuedApprovals = activeBot
+  const activeQueuedApprovals = activeBot && !activeRoom
     ? queuedApprovals.filter((q) => q.bot_id === activeBot.id)
     : [];
-  const activeBudget = activeBot ? budgetByBot[activeBot.id] ?? null : null;
+  const activeBudget = budgetByBot[thread] ?? null;
   const activeProviderName = activeBot?.config?.model.provider ?? "ollama";
   const activeProviderHealth = healthByProvider[activeProviderName] ?? null;
   const activeCheckingHealth = Boolean(checkingHealthByProvider[activeProviderName]);
@@ -1379,12 +1462,12 @@ export function App() {
       lastPreviewByBot[botId] = last.content.replace(/\s+/g, " ").trim().slice(0, 72);
     }
   }
-  const activeStreamError = activeBot ? streamErrorByBot[activeBot.id] ?? null : null;
+  const activeStreamError = streamErrorByBot[thread] ?? null;
 
   const workspaceShellClass = [
     "workspace-shell",
     !sidebarOpen ? "workspace-shell--sidebar-closed" : "",
-    !inspectorOpen ? "workspace-shell--inspector-closed" : "",
+    !inspectorOpen || activeRoom ? "workspace-shell--inspector-closed" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -1407,7 +1490,11 @@ export function App() {
       {sidebarOpen && (
         <Sidebar
           bots={bots}
-          selectedBotId={selectedBotId}
+          selectedBotId={activeRoom ? null : selectedBotId}
+          rooms={rooms}
+          roomId={activeRoom?.id}
+          onRoom={requestRoom}
+          onNewRoom={() => setCreatingRoom(true)}
           streamingBotIds={streamingBotIds}
           pendingApprovalBotIds={pendingApprovalBotIds}
           lastPreviewByBot={lastPreviewByBot}
@@ -1427,7 +1514,18 @@ export function App() {
         />
       )}
 
+      {creatingRoom && (
+        <NewRoomModal bots={bots} onClose={() => setCreatingRoom(false)}
+          onCreated={(room) => {
+            setCreatingRoom(false);
+            setRooms((prev) => [...prev, room]);
+            requestRoom(room);
+          }} />
+      )}
+
       <CenterWorkspace
+        room={activeRoom}
+        members={members}
         bot={activeBot}
         reviewRequest={reviewRequest}
         catchUpBanner={<CatchUpBanner bots={bots} runtime={routineStatus} onReview={reviewBot} />}
@@ -1476,7 +1574,7 @@ export function App() {
         onStopGeneration={handleStopGeneration}
         onClearHistory={handleClearHistory}
         onSwitchModel={async (provider, modelId) => {
-          if (activeBot) handleDismissStreamError(activeBot.id);
+          handleDismissStreamError(thread);
           await handleSwitchModel(provider, modelId);
         }}
         onRefreshProviderHealth={() =>
@@ -1485,11 +1583,11 @@ export function App() {
         onResolveApproval={handleResolveApproval}
         onResolveQueuedApproval={handleResolveQueuedApproval}
         onDismissStreamError={() => {
-          if (activeBot) handleDismissStreamError(activeBot.id);
+          handleDismissStreamError(thread);
         }}
       />
 
-      {inspectorOpen && (
+      {inspectorOpen && !activeRoom && (
         <RightInspector
           bot={activeBot}
           reloadVersion={reloadVersion}

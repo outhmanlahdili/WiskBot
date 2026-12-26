@@ -201,13 +201,17 @@ impl BotStore {
 
     pub(crate) fn available_lock(&self, id: &str) -> Result<Option<File>, CoreError> {
         let path = self.runtime_dir(id)?.join(".routine.lock");
-        reject_symlink_or_reparse(&path)?;
+        Self::try_file_lock(&path)
+    }
+
+    pub(crate) fn try_file_lock(path: &std::path::Path) -> Result<Option<File>, CoreError> {
+        reject_symlink_or_reparse(path)?;
         let f = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)
+            .open(path)
             .map_err(|source| CoreError::Io {
                 path: path.display().to_string(),
                 source,

@@ -64,6 +64,9 @@ import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { Room } from "../types/bot";
+import { roomAddress } from "@/lib/rooms";
+import { RoomHandoff } from "./RoomHandoff";
 import { ApprovalCard } from "./ApprovalCard";
 import { BotAvatar } from "./BotAvatar";
 import { InlineErrorCard } from "./InlineErrorCard";
@@ -190,8 +193,8 @@ interface ChatMessageItemProps {
   retryPrompt: string | null;
   retryDisabled: boolean;
   onRetry: (prompt: string) => void;
-  onOpenMemory: () => void;
-  onOpenWorkspace: () => void;
+  onOpenMemory?: () => void;
+  onOpenWorkspace?: () => void;
 }
 
 const ChatMessageItem = memo(function ChatMessageItem({
@@ -246,6 +249,11 @@ const ChatMessageItem = memo(function ChatMessageItem({
         )}
 
         <div className="chat-msg__stack">
+          {msg.room_bot_id && (
+            <span className="room-author">
+              {msg.role === "assistant" ? displayName : (msg.handoff_from ? "Handoff to @" : "To @") + msg.room_bot_id}
+            </span>
+          )}
           {msg.role === "user" ? (
             <div className="chat-bubble-row chat-bubble-row--user">
               <MessageActionMenu content={msg.content} placement="left" />
@@ -297,6 +305,8 @@ const ChatMessageItem = memo(function ChatMessageItem({
 });
 
 interface CenterWorkspaceProps {
+  room: Room | null;
+  members: BotSummary[];
   bot: BotDetails | null;
   catchUpBanner: ReactNode;
   reviewRequest: { botId: string } | null;
@@ -329,7 +339,7 @@ interface CenterWorkspaceProps {
   onOpenProviderSettings: () => void;
   onOpenInspectorTab: (tab: InspectorTab) => void;
   onOpenWorkspaceSettings: () => void;
-  onSendMessage: (content: string) => Promise<boolean>;
+  onSendMessage: (content: string, handoffFrom?: string) => Promise<boolean>;
   onStopGeneration: () => Promise<void>;
   onClearHistory: () => Promise<void>;
   onSwitchModel: (provider: string, modelId: string) => Promise<void>;
@@ -349,6 +359,8 @@ interface CenterWorkspaceProps {
 
 export function CenterWorkspace({
   bot,
+  room,
+  members,
   catchUpBanner,
   reviewRequest,
   openTabs,
@@ -413,7 +425,7 @@ export function CenterWorkspace({
   const prevStreamingRef = useRef(false);
 
   const isStreaming = streamingText !== null;
-  const currentBotId = bot?.id ?? "";
+  const currentBotId = room ? "room:" + room.id : bot?.id ?? "";
   const draft = currentBotId ? draftByBot[currentBotId] ?? "" : "";
 
   const visibleStreamTextRaw =
@@ -459,15 +471,15 @@ export function CenterWorkspace({
     stickToBottomRef.current = true;
     lastScrollTopRef.current = 0;
     setShowScrollBottom(false);
-  }, [bot?.id]);
+  }, [currentBotId]);
 
   useEffect(() => {
-    if (reviewRequest && reviewRequest.botId === bot?.id) {
+    if (reviewRequest && reviewRequest.botId === currentBotId) {
       stickToBottomRef.current = true;
       const thread = threadRef.current;
       if (thread) thread.scrollTop = thread.scrollHeight;
     }
-  }, [reviewRequest, bot?.id]);
+  }, [reviewRequest, currentBotId]);
 
   useEffect(() => {
     if (!stickToBottomRef.current) return;
@@ -480,7 +492,7 @@ export function CenterWorkspace({
       lastScrollTopRef.current = el.scrollTop;
     });
   }, [
-    bot?.id,
+    currentBotId,
     messages.length,
     smoothedStreamAnswer,
     smoothedStreamReasoning,
@@ -496,7 +508,7 @@ export function CenterWorkspace({
     el.style.height = "auto";
     el.style.height = `${Math.max(36, Math.min(el.scrollHeight, 152))}px`;
     composerHostRef.current?.dispatchEvent(new Event("glass-measure"));
-  }, [draft, bot?.id]);
+  }, [draft, currentBotId]);
 
   useEffect(() => {
     if (prevStreamingRef.current && !isStreaming) {
@@ -562,7 +574,7 @@ export function CenterWorkspace({
 
   async function submitMessage(text: string, fromDraft: boolean) {
     const trimmed = text.trim();
-    if (!trimmed || !bot || !bot.config || isStreaming || sending) return;
+    if (!trimmed || (!room && !bot?.config) || isStreaming || sending) return;
     setSending(true);
     setSendPulse((n) => n + 1);
     setModelPopoverOpen(false);
@@ -603,7 +615,7 @@ export function CenterWorkspace({
     }
   }
 
-  if (!bot) {
+  if (!bot && !room) {
     return (
       <main className="center-pane">
         <header className="center-pane__topbar">
@@ -685,10 +697,13 @@ export function CenterWorkspace({
     );
   }
 
-  const config = bot.config;
-  const displayName = config?.name || bot.id;
+  const config = room ? null : bot?.config;
+  const latest = messages.at(-1);
+  const speaker = members.find((member) => member.id === latest?.room_bot_id) ?? members[0];
+  const recipient = room && draft.trim().startsWith("@") ? roomAddress(draft, members)?.bot : speaker;
+  const displayName = room ? speaker?.name ?? room.name : config?.name || bot?.id || "";
   const displayRole = config?.role || "Configuration needs repair";
-  const avatarId = config?.avatar_id || "wisk";
+  const avatarId = speaker?.avatar_id || config?.avatar_id || "wisk";
   const activeProvider = config?.model.provider || "ollama";
   const activeModel = config?.model.model_id?.trim() || "llama3.2";
 
@@ -715,8 +730,8 @@ export function CenterWorkspace({
   } as CSSProperties;
 
   const configErrorMessage =
-    bot.status.kind === "invalid_config" ? bot.status.message : null;
-  const hasConfigError = configErrorMessage !== null;
+    !room && bot?.status.kind === "invalid_config" ? bot.status.message : null;
+  const hasConfigError = configErrorMessage !== null || Boolean(room && !members.length);
 
   const allProviders = providerOptions(providers);
   const activeProviderOption = allProviders.find((p) => p.value === activeProvider);
@@ -767,10 +782,16 @@ export function CenterWorkspace({
         {streamAnnouncement}
       </span>
 
+      {room ? (
+        <header className="center-pane__topbar room-topbar">
+          <h2 className="truncate"># {room.name}</h2>
+          <span>{members.length} of {room.members.length} available</span>
+        </header>
+      ) : (
       <header className="center-pane__topbar">
         <div className="tab-strip" role="tablist" aria-label="Open bot tabs">
           {openTabs.map((tab) => {
-            const active = tab.id === bot.id;
+            const active = tab.id === bot?.id;
             return (
               <div
                 key={tab.id}
@@ -1097,6 +1118,7 @@ export function CenterWorkspace({
           </Tooltip>
         </div>
       </header>
+      )}
 
       {catchUpBanner}
       <div className="center-pane__stage">
@@ -1139,7 +1161,15 @@ export function CenterWorkspace({
             </div>
           )}
 
-          {isEmptyThread ? (
+          {isEmptyThread && room ? (
+            <section className="stage-center room-welcome">
+              <h2>{room.name}</h2>
+              <p className="banner__text">
+                {speaker ? "Choose a member below or start with @ to direct your message. Only the bot you address replies."
+                  : "No members are available. Check their bot folders and configuration."}
+              </p>
+            </section>
+          ) : isEmptyThread && bot ? (
             <section className="empty-stage" aria-label="Fresh conversation">
               {queuedApprovals.length > 0 && (
                 <div
@@ -1232,27 +1262,31 @@ export function CenterWorkspace({
             </section>
           ) : (
             <div className="chat-thread" role="log" aria-label="Conversation">
-              {messages.map((msg, idx) => (
-                <ChatMessageItem
+              {messages.map((msg, idx) => {
+                const author = members.find((m) => m.id === msg.room_bot_id);
+                return <ChatMessageItem
                   key={msg.id}
                   msg={msg}
                   showDivider={shouldShowTimeDivider(messages, idx)}
-                  avatarId={avatarId}
-                  displayName={displayName}
+                  avatarId={author?.avatar_id ?? avatarId}
+                  displayName={author?.name ?? msg.room_bot_id ?? displayName}
                   isLast={idx === messages.length - 1}
                   hasStreamError={Boolean(streamError)}
                   justFinished={justFinished}
                   retryPrompt={
-                    msg.role === "assistant"
+                    !room && msg.role === "assistant"
                       ? findPrecedingUserPrompt(messages, idx)
                       : null
                   }
                   retryDisabled={isStreaming || sending || hasConfigError}
                   onRetry={handleRetryPrompt}
-                  onOpenMemory={handleOpenMemory}
-                  onOpenWorkspace={handleOpenWorkspace}
-                />
-              ))}
+                  onOpenMemory={room ? undefined : handleOpenMemory}
+                  onOpenWorkspace={room ? undefined : handleOpenWorkspace}
+                />;
+              })}
+              {room && latest?.role === "assistant" && !isStreaming && !streamError && (
+                <RoomHandoff key={latest.id} members={members} reply={latest} onConfirm={onSendMessage} />
+              )}
 
               {isStreaming && (() => {
                 const workingPhase = deriveWorkingPhase({
@@ -1278,6 +1312,7 @@ export function CenterWorkspace({
                       />
                     </div>
                     <div className="chat-msg__stack">
+                      {room && <span className="room-author">{displayName}</span>}
                       <div className="chat-msg__assistant-content">
                         {streamingTools.length > 0 && (
                           <div className="tool-block-list">
@@ -1285,8 +1320,8 @@ export function CenterWorkspace({
                               <ToolCallBlock
                                 key={tc.id}
                                 record={tc}
-                                onOpenMemory={handleOpenMemory}
-                                onOpenWorkspace={handleOpenWorkspace}
+                                onOpenMemory={room ? undefined : handleOpenMemory}
+                                onOpenWorkspace={room ? undefined : handleOpenWorkspace}
                               />
                             ))}
                           </div>
@@ -1294,6 +1329,7 @@ export function CenterWorkspace({
                         {pendingApproval && (
                           <ApprovalCard
                             request={pendingApproval}
+                            sourceLabel={room ? room.name + " · @" + pendingApproval.bot_id : undefined}
                             submitting={submittingApprovalId === pendingApproval.request_id}
                             onDecide={onResolveApproval}
                           />
@@ -1338,7 +1374,7 @@ export function CenterWorkspace({
                     }
                   }}
                   onDismiss={onDismissStreamError}
-                  onSwitchModel={(provider, modelId) => void onSwitchModel(provider, modelId)}
+                  onSwitchModel={room ? undefined : (provider, modelId) => void onSwitchModel(provider, modelId)}
                   onOpenProviderSettings={onOpenProviderSettings}
                 />
               )}
@@ -1401,6 +1437,26 @@ export function CenterWorkspace({
       </div>
 
       <div className="composer-wrap">
+        {room && (
+          <div className="room-members" role="group" aria-label="Address a room member">
+            {room.members.map((id) => {
+              const member = members.find((m) => m.id === id);
+              return (
+                <button type="button" key={id} disabled={!member || sending || isStreaming}
+                  aria-pressed={id === recipient?.id}
+                  title={member ? member.name + " · " + member.role : "Member unavailable"}
+                  onClick={() => {
+                    const text = roomAddress(draft, members)?.task ?? draft;
+                    setCurrentDraft("@" + id + " " + text);
+                    composerRef.current?.focus();
+                  }}>
+                  {member && <BotAvatar name={member.name} avatarId={member.avatar_id} size="sm" decorative />}
+                  @{id}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div className="composer-stage">
           <div
             ref={composerHostRef}
@@ -1423,7 +1479,7 @@ export function CenterWorkspace({
               optics={COMPOSER_GLASS_OPTICS}
             />
 
-            <GlassMenu tempo="quick">
+            {!room && <GlassMenu tempo="quick">
               <GlassMenuTrigger
                 className="wisk-glass-trigger wisk-glass-trigger--composer"
                 disabled={hasConfigError}
@@ -1469,7 +1525,7 @@ export function CenterWorkspace({
                   <span>Providers &amp; Keys</span>
                 </GlassMenuItem>
               </GlassMenuContent>
-            </GlassMenu>
+            </GlassMenu>}
 
             <textarea
               ref={composerRef}
@@ -1479,8 +1535,9 @@ export function CenterWorkspace({
               value={draft}
               onChange={(e) => setCurrentDraft(e.target.value)}
               onKeyDown={handleComposerKeyDown}
-              aria-label={`Message ${displayName}`}
+              aria-label={room ? "Message " + room.name : "Message " + displayName}
               placeholder={
+                room ? (speaker ? "Message @" + speaker.id + " or mention another bot" : "No available members") :
                 hasConfigError
                   ? "Repair config.json in the inspector to chat"
                   : `Message ${displayName}`
@@ -1508,7 +1565,7 @@ export function CenterWorkspace({
                     }
                   }}
                   aria-label={
-                    isStreaming ? "Stop generating" : `Send message to ${displayName}`
+                    isStreaming ? "Stop generating" : "Send message to " + (recipient?.name ?? displayName)
                   }
                 >
                   <span className="composer-pill__action-icon">

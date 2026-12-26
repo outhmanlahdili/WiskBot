@@ -84,7 +84,7 @@ interface InlineErrorCardProps {
   modelChoices: string[];
   onRetry: () => void;
   onDismiss: () => void;
-  onSwitchModel: (provider: string, modelId: string) => void;
+  onSwitchModel?: (provider: string, modelId: string) => void;
   onOpenProviderSettings: () => void;
 }
 
@@ -143,7 +143,7 @@ export function InlineErrorCard({
         </button>
       </div>
 
-      <div className="inline-error-card__picker">
+      {onSwitchModel && <div className="inline-error-card__picker">
         <div className="min-w-[150px] flex-[0.85]">
           <GlassSelect
             label="Provider"
@@ -200,7 +200,7 @@ export function InlineErrorCard({
             }))}
           />
         </div>
-      </div>
+      </div>}
 
       <div className="inline-error-card__footer">
         <div className="inline-error-card__actions">

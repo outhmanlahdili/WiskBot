@@ -34,6 +34,7 @@ use crate::daemon_client::{
     trigger_daemon_run, DaemonClientError,
 };
 use crate::secrets::{delete_keyring_key, resolve_provider_secret, set_keyring_key};
+use wiskbot_core::rooms::{Room, RoomList, RoomTurn};
 use crate::{ActiveStream, AppState, PendingApproval};
 
 static STREAM_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -427,6 +428,31 @@ pub async fn delete_bot(bot_id: String, state: State<'_, AppState>) -> Result<()
         store.delete_bot(&bot_id).map_err(ErrorPayload::from)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn list_rooms(state: State<'_, AppState>) -> Result<RoomList, ErrorPayload> {
+    with_store(state.store.clone(), |s| Ok(s.list_rooms()?)).await
+}
+
+#[tauri::command]
+pub async fn create_room(
+    name: String,
+    members: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Room, ErrorPayload> {
+    with_store(state.store.clone(), move |s| {
+        Ok(s.create_room(name, members)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn load_room_history(
+    room_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ChatMessage>, ErrorPayload> {
+    with_store(state.store.clone(), move |s| Ok(s.room_history(&room_id)?)).await
 }
 
 #[tauri::command]
@@ -829,11 +855,91 @@ pub async fn resolve_tool_approval(
     }
 }
 
+fn room_policy(call: &wiskbot_core::ToolCall, verdict: PolicyVerdict) -> PolicyVerdict {
+    match (call, verdict) {
+        (wiskbot_core::ToolCall::UpdateMemory { .. }, _) => PolicyVerdict::Deny {
+            reason: "Private bot memory cannot be changed in a room.".into(),
+        },
+        (_, denied @ PolicyVerdict::Deny { .. }) => denied,
+        _ => PolicyVerdict::RequireApproval {
+            allow_session_option: false,
+        },
+    }
+}
+
+#[test]
+fn room_tools_require_individual_approval_and_cannot_edit_memory() {
+    use wiskbot_core::ToolCall;
+    let read = ToolCall::ReadFile {
+        path: "notes.txt".into(),
+    };
+    let shell = ToolCall::RunCommand {
+        command: "echo example".into(),
+    };
+    for call in [&read, &shell] {
+        for verdict in [
+            PolicyVerdict::AutoAllow,
+            PolicyVerdict::RequireApproval {
+                allow_session_option: true,
+            },
+        ] {
+            assert!(matches!(
+                room_policy(call, verdict),
+                PolicyVerdict::RequireApproval {
+                    allow_session_option: false
+                }
+            ));
+        }
+        let denied = PolicyVerdict::Deny {
+            reason: "Out of scope".into(),
+        };
+        assert!(matches!(
+            room_policy(call, denied),
+            PolicyVerdict::Deny { .. }
+        ));
+    }
+    let memory = ToolCall::UpdateMemory {
+        content: "private".into(),
+        mode: "append".into(),
+    };
+    assert!(matches!(
+        room_policy(&memory, PolicyVerdict::AutoAllow),
+        PolicyVerdict::Deny { .. }
+    ));
+}
+
+// Route every event, including early chunks and approval clears, to the right thread.
+// Keep the real bot_id for tool authorization and the audit trail.
+struct ChatEvents<'a> {
+    app: &'a AppHandle,
+    id: &'a str,
+}
+
+impl ChatEvents<'_> {
+    fn emit<T: Clone + Serialize>(&self, event: &str, payload: T) -> tauri::Result<()> {
+        #[derive(Clone, Serialize)]
+        struct Envelope<'a, T> {
+            conversation_id: &'a str,
+            #[serde(flatten)]
+            payload: T,
+        }
+        self.app.emit(
+            event,
+            Envelope {
+                conversation_id: self.id,
+                payload,
+            },
+        )
+    }
+}
+
 #[tauri::command]
 pub async fn send_chat_message(
     app: AppHandle,
     bot_id: String,
     content: String,
+    room_id: Option<String>,
+    handoff_from: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<SendMessageAck, ErrorPayload> {
     let trimmed = content.trim().to_string();
@@ -895,14 +1001,27 @@ pub async fn send_chat_message(
         }));
     }
 
-    let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
-
+    let conversation_id = room_id
+        .as_ref()
+        .map(|id| format!("room:{id}"))
+        .unwrap_or_else(|| bot_id.clone());
+    if room_id.is_none() {
+        if handoff_from.is_some() {
+            return Err(CoreError::Validation("Handoffs require a room.".into()).into());
+        }
+        let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
+    }
     let bot_id_for_append = bot_id.clone();
     let trimmed_for_append = trimmed.clone();
-    let (user_message, prepared, execution_lock) =
+    let (user_message, prepared, execution_lock, room_turn) =
         with_store(Arc::clone(&state.store), move |store| {
             let execution_lock = store.try_run_lock(&bot_id_for_append)?;
-            let user_msg = ChatMessage::new(ChatRole::User, trimmed_for_append, None, None);
+            let mut user_msg = ChatMessage::new(ChatRole::User, trimmed_for_append, None, None);
+            if let Some(id) = room_id {
+                user_msg.handoff_from = handoff_from;
+                let (turn, context) = store.begin_room_turn(&id, bot, &mut user_msg)?;
+                return Ok((user_msg, context, execution_lock, Some(turn)));
+            }
             store
                 .append_message(&bot_id_for_append, &user_msg)
                 .map_err(ErrorPayload::from)?;
@@ -911,7 +1030,7 @@ pub async fn send_chat_message(
                 .load_messages(&bot_id_for_append)
                 .map_err(ErrorPayload::from)?;
             let prepared = prepare_context_messages(&bot, &history);
-            Ok((user_msg, prepared, execution_lock))
+            Ok((user_msg, prepared, execution_lock, None))
         })
         .await?;
 
@@ -935,7 +1054,7 @@ pub async fn send_chat_message(
             .lock()
             .map_err(|_| lock_error("stream"))?;
         streams.insert(
-            bot_id.clone(),
+            conversation_id.clone(),
             ActiveStream {
                 stream_id: stream_id.clone(),
                 cancel: cancel_token.clone(),
@@ -961,6 +1080,7 @@ pub async fn send_chat_message(
 
     tauri::async_runtime::spawn(async move {
         let _execution_lock = execution_lock;
+        let events = ChatEvents { app: &app, id: &conversation_id };
         let mut collected_tools: Vec<ToolCallRecord> = Vec::new();
         let mut last_turn_text = String::new();
         let mut final_text = String::new();
@@ -973,7 +1093,7 @@ pub async fn send_chat_message(
             }
 
             if turn > 0 {
-                let _ = app.emit(
+                let _ = events.emit(
                     "chat-stream-reset",
                     ChatStreamResetEvent {
                         stream_id: stream_id_bg.clone(),
@@ -983,7 +1103,6 @@ pub async fn send_chat_message(
             }
 
             let mut turn_accumulated = String::new();
-            let app_chunks = app.clone();
             let bot_chunks = bot_id_bg.clone();
             let stream_chunks = stream_id_bg.clone();
 
@@ -993,7 +1112,7 @@ pub async fn send_chat_message(
                 cancel_token.clone(),
                 |delta| {
                     turn_accumulated.push_str(delta);
-                    let _ = app_chunks.emit(
+                    let _ = events.emit(
                         "chat-stream-chunk",
                         ChatStreamChunkEvent {
                             stream_id: stream_chunks.clone(),
@@ -1046,7 +1165,7 @@ pub async fn send_chat_message(
                     )
                     .await;
                     collected_tools.push(record.clone());
-                    let _ = app.emit(
+                    let _ = events.emit(
                         "chat-tool-event",
                         ChatToolEvent {
                             stream_id: stream_id_bg.clone(),
@@ -1103,6 +1222,11 @@ pub async fn send_chat_message(
                         session_reads_allowed,
                     );
 
+                    let verdict = if room_turn.is_some() {
+                        room_policy(&parsed.call, verdict)
+                    } else {
+                        verdict
+                    };
                     let outcome = match verdict {
                         PolicyVerdict::AutoAllow => ApprovalOutcome::AutoAllowed,
                         PolicyVerdict::Deny { reason } => {
@@ -1126,7 +1250,7 @@ pub async fn send_chat_message(
                             )
                             .await;
                             collected_tools.push(record.clone());
-                            let _ = app.emit(
+                            let _ = events.emit(
                                 "chat-tool-event",
                                 ChatToolEvent {
                                     stream_id: stream_id_bg.clone(),
@@ -1165,7 +1289,7 @@ pub async fn send_chat_message(
                                 );
                             }
 
-                            let _ = app.emit(
+                            let _ = events.emit(
                                 "tool-approval-required",
                                 ToolApprovalRequiredEvent {
                                     request_id: req_id.clone(),
@@ -1185,7 +1309,7 @@ pub async fn send_chat_message(
                                     if let Ok(mut guard) = approvals_bg.lock() {
                                         guard.remove(&req_id);
                                     }
-                                    let _ = app.emit(
+                                    let _ = events.emit(
                                         "tool-approval-cleared",
                                         ToolApprovalClearedEvent {
                                             request_id: req_id,
@@ -1205,7 +1329,7 @@ pub async fn send_chat_message(
                                 res = rx => res,
                             };
 
-                            let _ = app.emit(
+                            let _ = events.emit(
                                 "tool-approval-cleared",
                                 ToolApprovalClearedEvent {
                                     request_id: req_id,
@@ -1221,6 +1345,9 @@ pub async fn send_chat_message(
 
                             match decision_res {
                                 Ok(ApprovalDecision::ApproveOnce) => ApprovalOutcome::ApprovedOnce,
+                                Ok(ApprovalDecision::AllowSession) if room_turn.is_some() => {
+                                    ApprovalOutcome::Denied
+                                }
                                 Ok(ApprovalDecision::AllowSession) if parsed.call.is_read_only() => {
                                     if let Ok(mut s) = session_reads_bg.lock() {
                                         s.insert(bot_id_bg.clone());
@@ -1254,7 +1381,7 @@ pub async fn send_chat_message(
                         )
                         .await;
                         collected_tools.push(record.clone());
-                        let _ = app.emit(
+                        let _ = events.emit(
                             "chat-tool-event",
                             ChatToolEvent {
                                 stream_id: stream_id_bg.clone(),
@@ -1327,7 +1454,7 @@ pub async fn send_chat_message(
                         )
                         .await;
                         collected_tools.push(record.clone());
-                        let _ = app.emit(
+                        let _ = events.emit(
                             "chat-tool-event",
                             ChatToolEvent {
                                 stream_id: stream_id_bg.clone(),
@@ -1443,7 +1570,7 @@ pub async fn send_chat_message(
                     )
                     .await
                     {
-                        let _ = app.emit(
+                        let _ = events.emit(
                             "chat-stream-error",
                             ChatStreamErrorEvent {
                                 stream_id: stream_id_bg.clone(),
@@ -1456,7 +1583,7 @@ pub async fn send_chat_message(
                     }
 
                     collected_tools.push(record.clone());
-                    let _ = app.emit(
+                    let _ = events.emit(
                         "chat-tool-event",
                         ChatToolEvent {
                             stream_id: stream_id_bg.clone(),
@@ -1488,11 +1615,11 @@ pub async fn send_chat_message(
 
         if let Ok(mut guard) = streams_bg.lock() {
             if guard
-                .get(&bot_id_bg)
+                .get(&conversation_id)
                 .map(|s| s.stream_id == stream_id_bg)
                 .unwrap_or(false)
             {
-                guard.remove(&bot_id_bg);
+                guard.remove(&conversation_id);
             }
         }
 
@@ -1503,6 +1630,7 @@ pub async fn send_chat_message(
 
         async fn persist_output(
             store: Arc<Mutex<BotStore>>,
+            room_turn: Option<RoomTurn>,
             bot_id: String,
             provider: String,
             model_id: String,
@@ -1510,7 +1638,7 @@ pub async fn send_chat_message(
             tools: Vec<ToolCallRecord>,
         ) -> Result<(Option<ChatMessage>, ContextBudget), ErrorPayload> {
             with_store(store, move |store| {
-                let saved = if !text.trim().is_empty() || !tools.is_empty() {
+                let mut saved = if !text.trim().is_empty() || !tools.is_empty() {
                     let msg = ChatMessage::with_tools(
                         ChatRole::Assistant,
                         text,
@@ -1518,12 +1646,18 @@ pub async fn send_chat_message(
                         Some(model_id),
                         tools,
                     );
-                    store.append_message(&bot_id, &msg).map_err(ErrorPayload::from)?;
                     Some(msg)
                 } else {
                     None
                 };
 
+                if let Some(turn) = room_turn {
+                    let budget = turn.finish(store, saved.as_mut())?;
+                    return Ok((saved, budget));
+                }
+                if let Some(msg) = &saved {
+                    store.append_message(&bot_id, msg)?;
+                }
                 let fresh_bot = store.get_bot(&bot_id).map_err(ErrorPayload::from)?;
                 let fresh_history = store.load_messages(&bot_id).map_err(ErrorPayload::from)?;
                 let budget = compute_context_budget(&fresh_bot, &fresh_history);
@@ -1536,6 +1670,7 @@ pub async fn send_chat_message(
             None => {
                 match persist_output(
                     store_bg,
+                    room_turn,
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
@@ -1546,7 +1681,7 @@ pub async fn send_chat_message(
                 {
                     Ok((saved, budget)) => {
                         crate::tray::notify_hidden_chat(&app, wiskbot_core::run_state::Status::Completed);
-                        let _ = app.emit(
+                        let _ = events.emit(
                             "chat-stream-done",
                             ChatStreamDoneEvent {
                                 stream_id: stream_id_bg,
@@ -1559,7 +1694,7 @@ pub async fn send_chat_message(
                     }
                     Err(persist_err) => {
                         crate::tray::notify_hidden_chat(&app, wiskbot_core::run_state::Status::Failed);
-                        let _ = app.emit(
+                        let _ = events.emit(
                             "chat-stream-error",
                             ChatStreamErrorEvent {
                                 stream_id: stream_id_bg,
@@ -1578,6 +1713,7 @@ pub async fn send_chat_message(
                 }
                 match persist_output(
                     store_bg,
+                    room_turn,
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
@@ -1587,7 +1723,7 @@ pub async fn send_chat_message(
                 .await
                 {
                     Ok((saved, budget)) => {
-                        let _ = app.emit(
+                        let _ = events.emit(
                             "chat-stream-done",
                             ChatStreamDoneEvent {
                                 stream_id: stream_id_bg,
@@ -1599,7 +1735,7 @@ pub async fn send_chat_message(
                         );
                     }
                     Err(persist_err) => {
-                        let _ = app.emit(
+                        let _ = events.emit(
                             "chat-stream-error",
                             ChatStreamErrorEvent {
                                 stream_id: stream_id_bg,
@@ -1615,6 +1751,7 @@ pub async fn send_chat_message(
             Some(err) => {
                 let (saved, budget) = match persist_output(
                     store_bg,
+                    room_turn,
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
@@ -1628,7 +1765,7 @@ pub async fn send_chat_message(
                 };
 
                 crate::tray::notify_hidden_chat(&app, wiskbot_core::run_state::Status::Failed);
-                let _ = app.emit(
+                let _ = events.emit(
                     "chat-stream-error",
                     ChatStreamErrorEvent {
                         stream_id: stream_id_bg,

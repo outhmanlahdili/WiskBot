@@ -27,6 +27,11 @@ pub enum ChatRole {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
+    /// Recipient for a room prompt, author for a room reply. Absent in private chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_from: Option<String>,
     pub id: String,
     pub role: ChatRole,
     pub content: String,
@@ -65,6 +70,8 @@ impl ChatMessage {
         let token_estimate = crate::context::estimate_tokens(&content);
 
         Self {
+            room_bot_id: None,
+            handoff_from: None,
             id: format!("msg_{millis}_{pid}_{seq}"),
             role,
             content,
@@ -84,6 +91,10 @@ impl BotStore {
         let bot_dir = safe_bot_dir(self.bots_dir(), bot_id)?;
         ensure_contained_bot_dir(self.bots_dir(), &bot_dir, bot_id)?;
 
+        Self::load_history_at(&bot_dir)
+    }
+
+    pub(crate) fn load_history_at(bot_dir: &std::path::Path) -> Result<Vec<ChatMessage>, CoreError> {
         let history_path = bot_dir.join(HISTORY_FILE);
         reject_symlink_or_reparse(&history_path)?;
 
@@ -158,7 +169,10 @@ impl BotStore {
     pub fn append_message(&self, bot_id: &str, message: &ChatMessage) -> Result<(), CoreError> {
         let bot_dir = safe_bot_dir(self.bots_dir(), bot_id)?;
         ensure_contained_bot_dir(self.bots_dir(), &bot_dir, bot_id)?;
+        Self::append_history_at(&bot_dir, message)
+    }
 
+    pub(crate) fn append_history_at(bot_dir: &std::path::Path, message: &ChatMessage) -> Result<(), CoreError> {
         if message.role == ChatRole::System {
             return Err(CoreError::Validation(
                 "System messages cannot be persisted into history.jsonl".to_string(),

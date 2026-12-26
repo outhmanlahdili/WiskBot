@@ -35,7 +35,7 @@ pub struct AppState {
     pub store: Arc<Mutex<BotStore>>,
     /// Persisted local runner endpoints and custom provider definitions (`providers.json`).
     pub provider_store: Arc<ProviderStore>,
-    /// Active streaming requests keyed by `bot_id`.
+    /// Active streaming requests keyed by private bot ID or room:<id>.
     pub active_streams: Arc<Mutex<HashMap<String, ActiveStream>>>,
     /// Pending user approval requests keyed by `request_id`.
     pub pending_approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
@@ -89,6 +89,9 @@ pub fn run() {
             tray::set_desktop_setting,
             commands::get_workspace_info,
             commands::list_bots,
+            commands::list_rooms,
+            commands::create_room,
+            commands::load_room_history,
             commands::get_bot,
             commands::create_bot,
             commands::update_bot_config,
