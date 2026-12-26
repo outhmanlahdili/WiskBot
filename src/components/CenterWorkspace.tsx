@@ -15,13 +15,21 @@ import {
   ArrowUp,
   Brain,
   ChevronDown,
+  Clock,
   FileText,
+  FolderOpen,
+  Laptop,
+  MessageSquare,
   MoreHorizontal,
   PanelRight,
   Plus,
   RefreshCw,
+  Search,
+  Server,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
+  Terminal,
   Trash2,
   X,
 } from "@/components/icons";
@@ -97,33 +105,109 @@ const COMPOSER_GLASS_OPTICS: GlassOptics = {
   },
 };
 
-function starterPromptsForBot(bot: BotDetails): string[] {
+interface StarterCard {
+  kicker: string;
+  prompt: string;
+  icon: typeof Terminal;
+}
+
+function starterCardsForBot(bot: BotDetails): StarterCard[] {
   switch (bot.id) {
     case "code":
       return [
-        "Review my current Rust + Tauri architecture for edge cases.",
-        "Outline a clean error-handling strategy without panics.",
-        "Suggest high-value unit tests for local file I/O.",
+        {
+          kicker: "Architecture",
+          prompt: "Review my Rust + Tauri layout for edge cases.",
+          icon: Terminal,
+        },
+        {
+          kicker: "Reliability",
+          prompt: "Design panic-free error handling in Rust.",
+          icon: ShieldCheck,
+        },
+        {
+          kicker: "Testing",
+          prompt: "Suggest unit tests for local file I/O.",
+          icon: FileText,
+        },
       ];
     case "research":
       return [
-        "Compare Ollama vs LM Studio for local-first desktop workflows.",
-        "Build a concise comparison table I can save into MEMORY.md.",
-        "Draft a structured research brief on a topic I choose.",
+        {
+          kicker: "Compare",
+          prompt: "Compare Ollama vs LM Studio on desktop.",
+          icon: Search,
+        },
+        {
+          kicker: "Synthesize",
+          prompt: "Draft a table I can save to MEMORY.md.",
+          icon: Brain,
+        },
+        {
+          kicker: "Brief",
+          prompt: "Outline a research brief on my topic.",
+          icon: FileText,
+        },
       ];
     case "wisk":
       return [
-        "Summarize my active context and suggest next steps.",
-        "Help me organize today's tasks into three clear priorities.",
-        "Draft a short preference note to save in MEMORY.md.",
+        {
+          kicker: "Next steps",
+          prompt: "Summarize my active context and suggest next steps.",
+          icon: MessageSquare,
+        },
+        {
+          kicker: "Priorities",
+          prompt: "Help me organize today's tasks into three clear priorities.",
+          icon: Clock,
+        },
+        {
+          kicker: "Memory",
+          prompt: "Draft a short preference note to save in MEMORY.md.",
+          icon: Brain,
+        },
       ];
     default:
       return [
-        `Introduce your role as ${bot.config?.name || bot.id} and how we should work together.`,
-        "Summarize the instructions in your SKILL.md.",
-        "Suggest what preferences to record in MEMORY.md.",
+        {
+          kicker: "Overview",
+          prompt: `Introduce your role as ${bot.config?.name || bot.id} and how we should work together.`,
+          icon: MessageSquare,
+        },
+        {
+          kicker: "Instructions",
+          prompt: "Summarize the instructions in your SKILL.md.",
+          icon: FileText,
+        },
+        {
+          kicker: "Memory",
+          prompt: "Suggest what preferences to record in MEMORY.md.",
+          icon: Brain,
+        },
       ];
   }
+}
+
+function emptyHeadlineForBot(bot: BotDetails, displayName: string): string {
+  switch (bot.id) {
+    case "code":
+      return "Ready to build, review, or debug.";
+    case "research":
+      return "What are we digging into?";
+    case "wisk":
+      return "What should we tackle first?";
+    default:
+      return bot.config?.description?.trim()
+        ? displayName
+        : `Start a thread with ${displayName}`;
+  }
+}
+
+function folderLabel(path?: string | null): string {
+  const cleaned = path?.trim().replace(/[\\/]+$/, "") ?? "";
+  if (!cleaned) return "Set workspace";
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || cleaned;
 }
 
 function formatMessageTime(iso: string): string {
@@ -410,6 +494,7 @@ export function CenterWorkspace({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [sendPulse, setSendPulse] = useState(0);
   const [justFinished, setJustFinished] = useState(false);
+  const [greetPulse, setGreetPulse] = useState(false);
 
   const threadRef = useRef<HTMLDivElement>(null);
   const composerHostRef = useRef<HTMLDivElement>(null);
@@ -422,7 +507,33 @@ export function CenterWorkspace({
   );
   const cancelCustomModelRef = useRef(false);
   const doneTimerRef = useRef<number | null>(null);
+  const greetTimerRef = useRef<number | null>(null);
   const prevStreamingRef = useRef(false);
+
+  useEffect(() => {
+    setGreetPulse(false);
+    if (greetTimerRef.current !== null) {
+      window.clearTimeout(greetTimerRef.current);
+      greetTimerRef.current = null;
+    }
+    return () => {
+      if (greetTimerRef.current !== null) {
+        window.clearTimeout(greetTimerRef.current);
+        greetTimerRef.current = null;
+      }
+    };
+  }, [bot?.id, room?.id]);
+
+  function triggerAvatarGreet() {
+    setGreetPulse(true);
+    if (greetTimerRef.current !== null) {
+      window.clearTimeout(greetTimerRef.current);
+    }
+    greetTimerRef.current = window.setTimeout(() => {
+      setGreetPulse(false);
+      greetTimerRef.current = null;
+    }, 1400);
+  }
 
   const isStreaming = streamingText !== null;
   const currentBotId = room ? "room:" + room.id : bot?.id ?? "";
@@ -1162,12 +1273,34 @@ export function CenterWorkspace({
           )}
 
           {isEmptyThread && room ? (
-            <section className="stage-center room-welcome">
-              <h2>{room.name}</h2>
-              <p className="banner__text">
-                {speaker ? "Choose a member below or start with @ to direct your message. Only the bot you address replies."
-                  : "No members are available. Check their bot folders and configuration."}
-              </p>
+            <section className="empty-stage room-welcome" aria-label="Fresh room">
+              <div className="empty-stage__hero">
+                {members.length > 0 && (
+                  <div className="room-welcome__avatars" aria-hidden="true">
+                    {members.slice(0, 4).map((m) => (
+                      <span key={m.id} className="room-welcome__avatar-slot">
+                        <BotAvatar
+                          avatarId={m.avatar_id}
+                          name={m.name}
+                          size="md"
+                          decorative
+                        />
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <p className="empty-stage__identity">
+                  <span>{members.length} {members.length === 1 ? "member" : "members"}</span>
+                  <span className="empty-stage__dot" aria-hidden="true">·</span>
+                  <span>Group room</span>
+                </p>
+                <h2 className="empty-stage__greeting">{room.name}</h2>
+                <p className="empty-stage__sub">
+                  {speaker
+                    ? "Pick a member below or type @ to mention one. Only the bot you address replies."
+                    : "No members are available. Check their bot folders and configuration."}
+                </p>
+              </div>
             </section>
           ) : isEmptyThread && bot ? (
             <section className="empty-stage" aria-label="Fresh conversation">
@@ -1207,56 +1340,120 @@ export function CenterWorkspace({
               )}
 
               <div className="empty-stage__hero">
-                <BotAvatar
-                  avatarId={avatarId}
-                  name={displayName}
-                  size="lg"
-                  mood={
-                    hasConfigError || streamError
-                      ? "error"
-                      : queuedApprovals.length > 0
-                        ? "approval"
-                        : "idle"
-                  }
-                  decorative
-                />
-                <h2 className="empty-stage__greeting">{displayName}</h2>
-                <p className="empty-stage__sub">{displayRole}</p>
+                <button
+                  type="button"
+                  className="empty-stage__avatar-btn"
+                  onClick={triggerAvatarGreet}
+                  aria-label={`Say hello to ${displayName}`}
+                  title={`Say hi to ${displayName}`}
+                >
+                  <span className="empty-stage__avatar-ring" aria-hidden="true" />
+                  <BotAvatar
+                    avatarId={avatarId}
+                    name={displayName}
+                    size="xl"
+                    mood={
+                      hasConfigError || streamError
+                        ? "error"
+                        : queuedApprovals.length > 0
+                          ? "approval"
+                          : greetPulse
+                            ? "done"
+                            : "idle"
+                    }
+                    decorative
+                  />
+                </button>
 
-                <div className="empty-stage__links">
+                <p className="empty-stage__identity">
+                  <span className="empty-stage__bot-name">{displayName}</span>
+                  <span className="empty-stage__dot" aria-hidden="true">·</span>
+                  <span>{displayRole}</span>
+                  <span className="empty-stage__dot" aria-hidden="true">·</span>
+                  <span className="empty-stage__mode">
+                    {config?.execution_target === "remote" ? (
+                      <>
+                        <Server size={12} strokeWidth={1.5} aria-hidden="true" />
+                        <span>24/7</span>
+                      </>
+                    ) : (
+                      <>
+                        <Laptop size={12} strokeWidth={1.5} aria-hidden="true" />
+                        <span>Local</span>
+                      </>
+                    )}
+                  </span>
+                </p>
+
+                <h2 className="empty-stage__greeting">
+                  {emptyHeadlineForBot(bot, displayName)}
+                </h2>
+
+                <div className="empty-stage__brain-bar" aria-label="Local bot files">
                   <button
                     type="button"
-                    className="quiet-link"
+                    className="brain-chip"
                     onClick={() => onOpenInspectorTab("skill")}
                   >
-                    <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
-                    <span>{bot.has_skill_md ? "SKILL.md" : "Create SKILL.md"}</span>
+                    <FileText size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{bot.has_skill_md ? "SKILL.md" : "Add SKILL.md"}</span>
+                    {bot.has_skill_md && <span className="brain-chip__dot" aria-hidden="true" />}
                   </button>
-                  <span className="empty-stage__dot" aria-hidden="true">·</span>
                   <button
                     type="button"
-                    className="quiet-link"
+                    className="brain-chip"
                     onClick={() => onOpenInspectorTab("memory")}
                   >
-                    <Brain size={14} strokeWidth={1.5} aria-hidden="true" />
-                    <span>{bot.has_memory_md ? "MEMORY.md" : "Create MEMORY.md"}</span>
+                    <Brain size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{bot.has_memory_md ? "MEMORY.md" : "Add MEMORY.md"}</span>
+                    {bot.has_memory_md && <span className="brain-chip__dot" aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
+                    className="brain-chip"
+                    onClick={onOpenWorkspaceSettings}
+                    title={config?.permissions.allowed_root || "Configure allowed workspace folder"}
+                  >
+                    <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <span className="brain-chip__truncate">
+                      {folderLabel(config?.permissions.allowed_root)}
+                    </span>
+                    {Boolean(config?.permissions.allowed_root?.trim()) && (
+                      <span className="brain-chip__dot" aria-hidden="true" />
+                    )}
                   </button>
                 </div>
               </div>
 
               {!hasConfigError && (
-                <div className="starter-prompts" aria-label="Starter prompts">
-                  {starterPromptsForBot(bot).map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      className="starter-prompt-btn"
-                      disabled={sending || isStreaming}
-                      onClick={() => void submitMessage(prompt, false)}
-                    >
-                      {prompt}
-                    </button>
-                  ))}
+                <div className="starter-deck" aria-label="Starter prompts">
+                  {starterCardsForBot(bot).map((card, index) => {
+                    const CardIcon = card.icon;
+                    return (
+                      <button
+                        key={card.prompt}
+                        type="button"
+                        className="starter-card"
+                        style={{ animationDelay: `${60 + index * 55}ms` }}
+                        disabled={sending || isStreaming}
+                        onClick={() => void submitMessage(card.prompt, false)}
+                      >
+                        <span className="starter-card__top">
+                          <span className="starter-card__meta">
+                            <CardIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+                            <span className="starter-card__kicker">{card.kicker}</span>
+                          </span>
+                          <ArrowUp
+                            size={13}
+                            strokeWidth={1.5}
+                            className="starter-card__go"
+                            aria-hidden="true"
+                          />
+                        </span>
+                        <span className="starter-card__prompt">{card.prompt}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </section>
