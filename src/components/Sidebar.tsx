@@ -12,7 +12,8 @@ import {
   X,
 } from "@/components/icons";
 import type { BotSummary, DaemonStatusResponse, Room } from "../types/bot";
-import { BotAvatar, type BotMood } from "./BotAvatar";
+import type { MoodFor } from "./bot-avatar/moods";
+import { BotAvatar } from "./BotAvatar";
 import {
   GlassMenu,
   GlassMenuContent,
@@ -41,6 +42,7 @@ interface SidebarProps {
   roomId?: string;
   onRoom: (room: Room) => void;
   onNewRoom: () => void;
+  moodFor: MoodFor;
   bots: BotSummary[];
   selectedBotId: string | null;
   streamingBotIds: string[];
@@ -60,6 +62,7 @@ interface SidebarProps {
 
 export function Sidebar({
   rooms, roomId, onRoom, onNewRoom,
+  moodFor,
   bots,
   selectedBotId,
   streamingBotIds,
@@ -240,9 +243,10 @@ export function Sidebar({
                   <span className="room-avatars" aria-hidden="true">
                     {room.members.slice(0, 4).map((id) => {
                       const bot = bots.find((b) => b.id === id);
+                      const mood = moodFor(key, id);
                       return bot ? (
                         <BotAvatar key={id} avatarId={bot.avatar_id} name={bot.name}
-                          size="xs" animated={false} decorative />
+                          size="xs" mood={mood} animated={mood !== "idle"} decorative />
                       ) : <span key={id} className="room-avatars__badge">?</span>;
                     })}
                     {room.members.length > 4 && (
@@ -276,14 +280,6 @@ export function Sidebar({
                 const errorMessage =
                   bot.status.kind === "invalid_config" ? bot.status.message : null;
                 const previewText = renderBotPreview(bot, isBotStreaming, needsApproval);
-                const botMood: BotMood = errorMessage
-                  ? "error"
-                  : needsApproval
-                    ? "approval"
-                    : isBotStreaming
-                      ? "thinking"
-                      : "idle";
-
                 return (
                   <button
                     key={bot.id}
@@ -298,7 +294,7 @@ export function Sidebar({
                         avatarId={bot.avatar_id}
                         name={bot.name}
                         size="md"
-                        mood={botMood}
+                        mood={errorMessage ? "error" : moodFor(bot.id)}
                         decorative
                       />
                     </span>

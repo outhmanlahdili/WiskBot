@@ -26,13 +26,14 @@ import {
 } from "./shape";
 import type { BotShapeDef } from "./shapes";
 
-export type BotMood = "idle" | "thinking" | "approval" | "error" | "done";
+export type BotMood = "idle" | "thinking" | "approval" | "error" | "done" | "laughing" | "celebrating" | "surprised";
 
 export interface EyeCfg {
   w: number;
   h: number;
   open: number;
   tilt: number;
+  arch: number;
 }
 
 export interface RenderedEye {
@@ -67,10 +68,11 @@ interface MoodPose {
   pipScale: number;
 }
 
-const eye = (w: number, h: number, tilt = 0, open = 1): EyeCfg => ({
+const eye = (w: number, h: number, tilt = 0, open = 1, arch = 0): EyeCfg => ({
   w,
   h,
   tilt,
+  arch,
   open,
 });
 
@@ -154,6 +156,37 @@ function sampleMood(mood: BotMood, localT: number): MoodPose {
       };
     }
 
+    case "surprised": {
+      const pop = Math.sin(Math.PI * clamp(localT / 0.5));
+      return {
+        ...sampleMood("idle", localT),
+        cy: -0.055 * pop,
+        sy: 1 + 0.045 * pop,
+        eyes: pair(0.34, 0.49),
+        gaze: { yaw: 0, pitch: 7, roll: -4 },
+        blink: false,
+        wander: 0,
+      };
+    }
+
+    case "laughing":
+    case "celebrating": {
+      const laughing = mood === "laughing";
+      const beat = Math.sin(Math.PI * (laughing ? 4 : 2.4) * localT);
+      const bounce = Math.abs(beat) * clamp(1 - localT / 1.3);
+      return {
+        ...sampleMood("done", localT),
+        rot: beat * bounce * 0.11,
+        cy: -(laughing ? 0.07 : 0.14) * bounce,
+        sx: 1.03 - bounce * 0.06,
+        sy: 0.96 + bounce * 0.08,
+        gaze: { yaw: 0, pitch: 6, roll: 0 },
+        eyes: laughing
+          ? [eye(0.4, 0.13, 0, 1, 0.42), eye(0.4, 0.13, 0, 1, 0.42)]
+          : [eye(0.24, 0.44), eye(0.4, 0.12, 6, 1, 0.25)],
+      };
+    }
+
     case "done": {
       // Playful happy wink beat (one bright open eye, one wide curved wink dash).
       const beat = clamp(localT / 0.25);
@@ -203,6 +236,7 @@ function blendEye(a: EyeCfg, b: EyeCfg, t: number): EyeCfg {
     h: lerp(a.h, b.h, t),
     open: lerp(a.open, b.open, t),
     tilt: lerp(a.tilt, b.tilt, t),
+    arch: lerp(a.arch, b.arch, t),
   };
 }
 
@@ -250,7 +284,7 @@ export class WiskBotEngine {
 
   private mood: BotMood;
   private moodPrev: BotMood | null = null;
-  private moodAt = -10;
+  private moodAt: number;
   private moodPrevAt = -10;
   private blinkAt = -10;
 
@@ -265,10 +299,12 @@ export class WiskBotEngine {
     mood: BotMood = "idle",
     scale = 40,
     phaseOffset = 0,
+    startedAt = 0,
   ) {
     this.scale = scale;
     this.shape = shape;
     this.mood = mood;
+    this.moodAt = startedAt;
     this.phaseOffset = phaseOffset;
     this.blendedSil = fromRadii([...shape.radii]);
   }
@@ -297,7 +333,7 @@ export class WiskBotEngine {
 
     // 1. Blend body shape profile & optical eye adjustments
     let shapeT = 1;
-    if (this.shapePrev) {
+    if (animated && this.shapePrev) {
       const k = (now - this.shapeAt) / WiskBotEngine.SHAPE_MORPH;
       shapeT = k >= 1 ? 1 : easings.easeOutQuint(clamp(k));
     }
@@ -314,12 +350,12 @@ export class WiskBotEngine {
     // 2. Sample & blend mood pose
     const localT = animated ? Math.max(0, now - this.moodAt) : 0.6;
     let pose = sampleMood(this.mood, localT);
-    if (this.moodPrev) {
+    if (animated && this.moodPrev) {
       const since = now - this.moodAt;
       if (since < WiskBotEngine.MOOD_MORPH) {
         const prevPose = sampleMood(
           this.moodPrev,
-          animated ? Math.max(0, now - this.moodPrevAt) : 0.6,
+          Math.max(0, now - this.moodPrevAt),
         );
         const mt = easings.easeOutQuint(clamp(since / WiskBotEngine.MOOD_MORPH));
         pose = blendMoodPose(prevPose, pose, mt);
@@ -392,7 +428,7 @@ export class WiskBotEngine {
       const ex = e.x * fit + sil.cx * R;
       const ey = e.y * fit + (sil.cy + eyeOffsetY) * R;
       eyes.push({
-        d: capsulePath(cfg.w * eyeScale * R, cfg.h * eyeScale * R),
+        d: capsulePath(cfg.w * eyeScale * R, cfg.h * eyeScale * R, cfg.arch),
         matrix: `matrix(${r2(ax)},${r2(ay * k)},${r2(cx2)},${r2(cy2 * k)},${r2(ex)},${r2(ey)})`,
         alpha: clamp(e.depth / 0.14),
       });

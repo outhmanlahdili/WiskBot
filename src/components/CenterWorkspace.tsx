@@ -77,7 +77,8 @@ import type { Room } from "../types/bot";
 import { roomAddress } from "@/lib/rooms";
 import { RoomHandoff } from "./RoomHandoff";
 import { ApprovalCard } from "./ApprovalCard";
-import { BotAvatar } from "./BotAvatar";
+import type { MoodFor } from "./bot-avatar/moods";
+import { BotAvatar, type BotMood } from "./BotAvatar";
 import { InlineErrorCard } from "./InlineErrorCard";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { MessageActionMenu } from "./MessageActionMenu";
@@ -293,7 +294,7 @@ function AssistantBubbles({ text, streaming = false, children }: {
   ));
 }
 
-type ReactToMessage = (id: string, emoji: Reaction | null) => Promise<void>;
+type ReactToMessage = (id: string, emoji: Reaction | null, author?: string) => Promise<void>;
 
 interface ChatMessageItemProps {
   onReact: ReactToMessage;
@@ -302,8 +303,7 @@ interface ChatMessageItemProps {
   avatarId: string;
   displayName: string;
   isLast: boolean;
-  hasStreamError: boolean;
-  justFinished: boolean;
+  mood: BotMood;
   retryPrompt: string | null;
   retryDisabled: boolean;
   onRetry: (prompt: string) => void;
@@ -318,8 +318,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   avatarId,
   displayName,
   isLast,
-  hasStreamError,
-  justFinished,
+  mood,
   retryPrompt,
   retryDisabled,
   onRetry,
@@ -348,15 +347,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
               avatarId={avatarId}
               name={displayName}
               size="sm"
-              mood={
-                isLast
-                  ? hasStreamError
-                    ? "error"
-                    : justFinished
-                      ? "done"
-                      : "idle"
-                  : "idle"
-              }
+              mood={mood}
               animated={isLast}
               decorative
             />
@@ -399,7 +390,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                     <AssistantBubbles text={parsed.answer}>
                       <MessageActionMenu
                         reaction={msg.reaction}
-                        onReact={emoji => void onReact(msg.id, emoji)}
+                        onReact={emoji => void onReact(msg.id, emoji, msg.room_bot_id)}
                         content={parsed.answer}
                         placement="right"
                         canRetry={Boolean(retryPrompt)}
@@ -414,7 +405,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
           )}
           {msg.reaction && (msg.role === "assistant" ? (
             <button type="button" className="reaction-pill" aria-label={`Remove your ${msg.reaction} reaction`}
-              onClick={() => void onReact(msg.id, null)}>
+              onClick={() => void onReact(msg.id, null, msg.room_bot_id)}>
               {msg.reaction}
             </button>
           ) : (
@@ -434,6 +425,7 @@ interface CenterWorkspaceProps {
   bot: BotDetails | null;
   catchUpBanner: ReactNode;
   reviewRequest: { botId: string } | null;
+  moodFor: MoodFor;
   openTabs: BotSummary[];
   theme: "light" | "dark";
   bubbleAccent: BubbleAccentMode;
@@ -488,6 +480,7 @@ export function CenterWorkspace({
   members,
   catchUpBanner,
   reviewRequest,
+  moodFor,
   openTabs,
   theme,
   bubbleAccent,
@@ -535,7 +528,6 @@ export function CenterWorkspace({
   const [customModelInput, setCustomModelInput] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [sendPulse, setSendPulse] = useState(0);
-  const [justFinished, setJustFinished] = useState(false);
   const [greetPulse, setGreetPulse] = useState(false);
 
   const threadRef = useRef<HTMLDivElement>(null);
@@ -548,7 +540,6 @@ export function CenterWorkspace({
     async () => {},
   );
   const cancelCustomModelRef = useRef(false);
-  const doneTimerRef = useRef<number | null>(null);
   const greetTimerRef = useRef<number | null>(null);
   const prevStreamingRef = useRef(false);
 
@@ -605,10 +596,6 @@ export function CenterWorkspace({
 
   useEffect(() => {
     return () => {
-      if (doneTimerRef.current !== null) {
-        window.clearTimeout(doneTimerRef.current);
-        doneTimerRef.current = null;
-      }
       if (scrollRafRef.current !== null) {
         window.cancelAnimationFrame(scrollRafRef.current);
         scrollRafRef.current = null;
@@ -620,7 +607,6 @@ export function CenterWorkspace({
     setConfirmClear(false);
     setEditingCustomModel(false);
     setModelPopoverOpen(false);
-    setJustFinished(false);
     stickToBottomRef.current = true;
     lastScrollTopRef.current = 0;
     setShowScrollBottom(false);
@@ -666,14 +652,9 @@ export function CenterWorkspace({
   useEffect(() => {
     if (prevStreamingRef.current && !isStreaming) {
       setSendPulse((n) => n + 1);
-      if (!streamError) {
-        setJustFinished(true);
-        if (doneTimerRef.current !== null) window.clearTimeout(doneTimerRef.current);
-        doneTimerRef.current = window.setTimeout(() => setJustFinished(false), 1600);
-      }
     }
     prevStreamingRef.current = isStreaming;
-  }, [isStreaming, streamError]);
+  }, [isStreaming]);
 
   function handleThreadWheel(e: WheelEvent<HTMLDivElement>) {
     if (e.deltaY < 0) {
@@ -966,7 +947,8 @@ export function CenterWorkspace({
                     avatarId={tab.avatar_id}
                     name={tab.name}
                     size="xs"
-                    animated={false}
+                    mood={moodFor(tab.id)}
+                    animated={tab.id === currentBotId}
                     decorative
                   />
                   <span className="workspace-tab__name">{tab.name}</span>
@@ -1511,8 +1493,7 @@ export function CenterWorkspace({
                   avatarId={author?.avatar_id ?? avatarId}
                   displayName={author?.name ?? msg.room_bot_id ?? displayName}
                   isLast={idx === messages.length - 1}
-                  hasStreamError={Boolean(streamError)}
-                  justFinished={justFinished}
+                  mood={idx === messages.length - 1 ? moodFor(currentBotId, msg.room_bot_id) : "idle"}
                   retryPrompt={
                     !room && msg.role === "assistant"
                       ? findPrecedingUserPrompt(messages, idx)

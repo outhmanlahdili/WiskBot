@@ -35,7 +35,7 @@ import type {
   UpdateBotConfigRequest,
 } from "../types/bot";
 import { defaultModelFor, providerLabel, providerOptions } from "../utils/providers";
-import { BotAvatar } from "./BotAvatar";
+import { BotAvatar, type BotMood } from "./BotAvatar";
 import { ProviderLogo } from "./ProviderLogo";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
 import { Badge } from "@/components/ui/badge-clean";
@@ -113,6 +113,7 @@ function routinesEqual(a: RoutineConfig[], b: RoutineConfig[]): boolean {
 }
 
 interface RightInspectorProps {
+  mood: BotMood;
   bot: BotDetails | null;
   reloadVersion: number;
   configSyncVersion: number;
@@ -138,6 +139,7 @@ interface RightInspectorProps {
 }
 
 export function RightInspector({
+  mood,
   bot,
   reloadVersion,
   configSyncVersion,
@@ -588,7 +590,7 @@ export function RightInspector({
           avatarId={avatarId}
           name={displayName}
           size="lg"
-          mood={bot.status.kind === "invalid_config" ? "error" : "idle"}
+          mood={bot.status.kind === "invalid_config" ? "error" : mood}
           decorative
         />
         <h2 className="inspector__profile-name">{displayName}</h2>

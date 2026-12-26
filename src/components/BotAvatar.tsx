@@ -69,7 +69,7 @@ export function BotAvatar({
 
   const engineRef = useRef<WiskBotEngine | null>(null);
   if (!engineRef.current) {
-    engineRef.current = new WiskBotEngine(resolved.shape, mood, SCALE, phaseOffset);
+    engineRef.current = new WiskBotEngine(resolved.shape, mood, SCALE, phaseOffset, currentAvatarTime());
   }
 
   const initialFrame = useMemo<BotFrame>(

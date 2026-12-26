@@ -67,6 +67,7 @@ import {
   type SettingsSection,
   type ThemePreference,
 } from "./components/SettingsModal";
+import { completionMood, reactionMood, useMoodPulses, type MoodFor } from "./components/bot-avatar/moods";
 import { Sidebar } from "./components/Sidebar";
 import {
   ToastViewport,
@@ -173,6 +174,7 @@ export function App() {
   );
   // Private threads use the bot ID. Room keys cannot collide with validated bot IDs.
   const [messagesByBot, setMessagesByBot] = useState<Record<string, ChatMessage[]>>({});
+  const { pulses, pulse } = useMoodPulses();
   const [streamingByBot, setStreamingByBot] = useState<Record<string, StreamBuffer>>({});
   const [approvalByBot, setApprovalByBot] = useState<Record<string, ToolApprovalRequest>>({});
   const [submittingApprovalId, setSubmittingApprovalId] = useState<string | null>(null);
@@ -619,6 +621,7 @@ export function App() {
           });
         }
         setBudgetByBot((prev) => ({ ...prev, [conversation_id]: context_budget }));
+        pulse(conversation_id, event.payload.bot_id, completionMood(event.payload));
         setStreamAnnouncement(cancelled ? "Generation stopped." : "Response complete.");
         if (cancelled) {
           showToast("info", "Generation stopped");
@@ -687,7 +690,7 @@ export function App() {
         unlisten();
       }
     };
-  }, [showToast]);
+  }, [pulse, showToast]);
 
   const openRoom = useCallback(async (room: Room) => {
     const key = "room:" + room.id;
@@ -1048,15 +1051,16 @@ export function App() {
     [refreshDaemonState, refreshWorkspace, showToast],
   );
 
-  const handleReaction = useCallback(async (id: string, emoji: Reaction | null) => {
+  const handleReaction = useCallback(async (id: string, emoji: Reaction | null, author?: string) => {
     try {
       await setMessageReaction(thread, id, emoji);
+      pulse(thread, author ?? thread, emoji ? reactionMood(emoji) : "idle");
       historyEpochByBotRef.current[thread] = (historyEpochByBotRef.current[thread] ?? 0) + 1;
       setMessagesByBot(prev => ({ ...prev, [thread]: withReaction(prev[thread], id, emoji) }));
     } catch (err) {
       showToast("error", formatBackendError(err));
     }
-  }, [thread, showToast]);
+  }, [thread, showToast, pulse]);
 
   const handleSendMessage = useCallback(
     async (content: string, handoffFrom?: string): Promise<boolean> => {
@@ -1071,6 +1075,7 @@ export function App() {
         showToast("warning", "Choose a room member and add a message after the @mention.");
         return false;
       }
+      pulse(thread, recipient.id, "idle");
       lastPromptByBotRef.current[thread] = content;
       setStreamErrorByBot((prev) => {
         if (!prev[thread]) return prev;
@@ -1131,7 +1136,7 @@ export function App() {
         return false;
       }
     },
-    [activeBot, activeRoom, thread, members, messagesByBot, showToast],
+    [activeBot, activeRoom, thread, members, messagesByBot, showToast, pulse],
   );
 
   const handleStopGeneration = useCallback(async () => {
@@ -1617,6 +1622,17 @@ export function App() {
       ...queuedApprovals.map((q) => q.bot_id),
     ]),
   );
+  const moodFor: MoodFor = (key, botId = key) => {
+    const liveMood = pendingApprovalBotIds.includes(key) ? "approval"
+      : streamingByBot[key] ? "thinking"
+      : streamErrorByBot[key] ? "error" : null;
+    if (liveMood) {
+      const recipient = approvalByBot[key]?.bot_id ?? messagesByBot[key]?.at(-1)?.room_bot_id ?? key;
+      return botId === recipient ? liveMood : "idle";
+    }
+    const pulse = pulses[key];
+    return pulse?.botId === botId ? pulse.mood : "idle";
+  };
   const lastPreviewByBot: Record<string, string | undefined> = {};
   for (const [botId, msgs] of Object.entries(messagesByBot)) {
     const last = msgs[msgs.length - 1];
@@ -1651,6 +1667,7 @@ export function App() {
 
       {sidebarOpen && (
         <Sidebar
+          moodFor={moodFor}
           bots={bots}
           selectedBotId={activeRoom ? null : selectedBotId}
           rooms={rooms}
@@ -1686,6 +1703,7 @@ export function App() {
       )}
 
       <CenterWorkspace
+        moodFor={moodFor}
         room={activeRoom}
         members={members}
         bot={activeBot}
@@ -1752,6 +1770,7 @@ export function App() {
 
       {inspectorOpen && !activeRoom && (
         <RightInspector
+          mood={moodFor(thread)}
           bot={activeBot}
           reloadVersion={reloadVersion}
           configSyncVersion={configSyncVersion}

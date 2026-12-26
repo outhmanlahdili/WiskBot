@@ -253,10 +253,21 @@ export function regularPolygonProfile(
 }
 
 /** Centered capsule (stadium) path used for WiskBot's expressive eyes. */
-export function capsulePath(w: number, h: number): string {
+export function capsulePath(w: number, h: number, arch = 0): string {
   const hw = Math.max(w, 0.01) / 2;
   const hh = Math.max(h, 0.01) / 2;
   const r = Math.min(hw, hh);
+  // Bend both edges together so smiling eyes keep rounded ends as they morph.
+  if (arch > 0 && hw > hh) {
+    const x = r2(hw - r);
+    const y = arch * (hw - r);
+    return (
+      `M${-x} ${r2(y - r)} Q0 ${r2(-3 * y - r)} ${x} ${r2(y - r)}` +
+      `a${r2(r)} ${r2(r)} 0 0 1 0 ${r2(2 * r)}` +
+      `Q0 ${r2(-3 * y + r)} ${-x} ${r2(y + r)}` +
+      `a${r2(r)} ${r2(r)} 0 0 1 0 ${r2(-2 * r)}Z`
+    );
+  }
   return (
     `M${r2(-hw)} ${r2(-hh + r)}` +
     `A${r2(r)} ${r2(r)} 0 0 1 ${r2(-hw + r)} ${r2(-hh)}` +
