@@ -9,10 +9,9 @@ import {
   X,
 } from "@/components/icons";
 import { Button as ActionButton } from "@/components/ui/button-clean";
-import { GlassSelect } from "@/components/liquid-glass/glass-select";
+import { ModelPickerField } from "./ModelPickerField";
 import type { ProviderSettingsSummary } from "../types/bot";
-import { defaultModelFor, providerOptions } from "../utils/providers";
-import { ProviderLogo } from "./ProviderLogo";
+import { defaultModelFor } from "../utils/providers";
 
 type ErrorTone = "danger" | "warning";
 
@@ -109,7 +108,6 @@ export function InlineErrorCard({
   const [showDetails, setShowDetails] = useState(false);
   const classified = classifyError(message, botName);
   const Icon = classified.icon;
-  const allProviders = providerOptions(providers);
   const trimmedMsg = message.trim();
   const hasSeparateDetails = trimmedMsg.length > 0 && trimmedMsg !== classified.guidance;
 
@@ -145,59 +143,21 @@ export function InlineErrorCard({
 
       {onSwitchModel && <div className="inline-error-card__picker">
         <div className="min-w-[150px] flex-[0.85]">
-          <GlassSelect
+          <ModelPickerField
             label="Provider"
-            placeholder="Switch provider"
-            className="w-full min-w-0"
-            tempo="quick"
+            providers={providers}
             disabled={busy}
             value={activeProvider}
-            onValueChange={(nextProvider) => {
-              if (nextProvider) {
-                onSwitchModel(nextProvider, defaultModelFor(providers, nextProvider));
-              }
-            }}
-            options={[
-              ...allProviders.map((opt) => ({
-                value: opt.value,
-                label: (
-                  <span className="provider-option-row">
-                    <ProviderLogo provider={opt.value} size={14} />
-                    <span className="truncate">{opt.label}</span>
-                  </span>
-                ),
-              })),
-              ...(!allProviders.some((p) => p.value === activeProvider)
-                ? [
-                    {
-                      value: activeProvider,
-                      label: (
-                        <span className="provider-option-row">
-                          <ProviderLogo provider={activeProvider} size={14} />
-                          <span className="truncate">{activeProvider}</span>
-                        </span>
-                      ),
-                    },
-                  ]
-                : []),
-            ]}
+            onValueChange={(next) => onSwitchModel(next, defaultModelFor(providers, next))}
           />
         </div>
         <div className="min-w-[200px] flex-[1.5]">
-          <GlassSelect
+          <ModelPickerField
             label="Model"
-            placeholder="Switch model"
-            className="w-full min-w-0"
-            tempo="quick"
+            models={modelChoices}
             disabled={busy}
             value={activeModel}
-            onValueChange={(v) => {
-              if (v) onSwitchModel(activeProvider, v);
-            }}
-            options={modelChoices.map((m) => ({
-              value: m,
-              label: <span className="block max-w-full truncate">{m}</span>,
-            }))}
+            onValueChange={(next) => onSwitchModel(activeProvider, next)}
           />
         </div>
       </div>}

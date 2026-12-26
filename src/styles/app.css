@@ -6115,12 +6115,12 @@ button.creator-btn--primary:disabled {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -6829,9 +6829,9 @@ textarea.composer-pill__input:focus-visible {
 }
 
 .model-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
+  color: var(--text-primary);
   width: min(360px, calc(100vw - 48px));
   padding: 16px;
   border-radius: var(--radius-lg);

@@ -63,12 +63,8 @@ import {
   GlassMenuSeparator,
   GlassMenuTrigger,
 } from "@/components/liquid-glass/glass-menu";
-import {
-  GlassPopover,
-  GlassPopoverContent,
-  GlassPopoverTrigger,
-} from "@/components/liquid-glass/glass-popover";
-import { GlassSelect } from "@/components/liquid-glass/glass-select";
+import { Popover } from "radix-ui";
+import { ModelPickerField } from "./ModelPickerField";
 import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
@@ -983,26 +979,16 @@ export function CenterWorkspace({
 
         <div className="center-pane__actions">
           <div className="topbar-model-wrap">
-            <GlassPopover
+            <Popover.Root
               open={modelPopoverOpen}
-              onOpenChange={(next, details) => {
-                if (
-                  !next &&
-                  (details.reason === "outside-press" || details.reason === "focus-out") &&
-                  document.querySelector('[data-glass-popup][data-open] [role="listbox"]')
-                ) {
-                  details.cancel();
-                  return;
-                }
+              onOpenChange={(next) => {
                 setModelPopoverOpen(next);
                 if (!next) setEditingCustomModel(false);
               }}
-              from="top"
-              tempo="quick"
             >
-              <GlassPopoverTrigger
+              <Popover.Trigger
                 disabled={hasConfigError}
-                className="!h-9 !px-3.5 !text-[13px]"
+                className="topbar-model-btn"
                 title={`${activeProvider} · ${activeModel} (${healthLabel})`}
               >
                 <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
@@ -1012,140 +998,101 @@ export function CenterWorkspace({
                   {providerLabel(providers, activeProvider)}
                 </span>
                 <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-              </GlassPopoverTrigger>
+              </Popover.Trigger>
 
-              <GlassPopoverContent
-                over="edge"
-                side="bottom"
-                align="end"
-                sideOffset={10}
-                className="w-[360px]"
-                aria-label="Model & provider selector"
-              >
-                <div className="model-popover__header">
-                  <button
-                    type="button"
-                    className="health-pill"
-                    onClick={() => void onRefreshProviderHealth()}
-                    title={providerHealth?.status_message || "Check provider status"}
-                  >
-                    <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
-                    <span>{healthLabel}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="quiet-link"
-                    onClick={() => {
-                      setModelPopoverOpen(false);
-                      onOpenProviderSettings();
-                    }}
-                  >
-                    <SlidersHorizontal size={14} strokeWidth={1.5} aria-hidden="true" />
-                    <span>Providers &amp; Keys</span>
-                  </button>
-                </div>
+              <Popover.Portal>
+                <Popover.Content
+                  side="bottom"
+                  align="end"
+                  sideOffset={10}
+                  className="model-popover"
+                  aria-label="Model & provider selector"
+                >
+                  <div className="model-popover__header">
+                    <button
+                      type="button"
+                      className="health-pill"
+                      onClick={() => void onRefreshProviderHealth()}
+                      title={providerHealth?.status_message || "Check provider status"}
+                    >
+                      <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
+                      <span>{healthLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="quiet-link"
+                      onClick={() => {
+                        setModelPopoverOpen(false);
+                        onOpenProviderSettings();
+                      }}
+                    >
+                      <SlidersHorizontal size={14} strokeWidth={1.5} aria-hidden="true" />
+                      <span>Providers &amp; Keys</span>
+                    </button>
+                  </div>
 
-                <div className="model-popover__fields">
-                  <div className="field">
-                    <GlassSelect
+                  <div className="model-popover__fields">
+                    <ModelPickerField
                       label="Provider"
-                      placeholder="Choose a provider"
-                      className="w-full"
-                      tempo="quick"
+                      providers={providers}
                       disabled={hasConfigError || isStreaming || busy}
                       value={activeProvider}
-                      onValueChange={(nextProvider) => {
-                        if (!nextProvider) return;
-                        void onSwitchModel(nextProvider, defaultModelFor(providers, nextProvider));
-                      }}
-                      options={[
-                        ...allProviders.map((opt) => ({
-                          value: opt.value,
-                          label: (
-                            <span className="provider-option-row">
-                              <ProviderLogo provider={opt.value} size={14} />
-                              <span className="truncate">{opt.label}</span>
-                            </span>
-                          ),
-                        })),
-                        ...(!allProviders.some((p) => p.value === activeProvider)
-                          ? [
-                              {
-                                value: activeProvider,
-                                label: (
-                                  <span className="provider-option-row">
-                                    <ProviderLogo provider={activeProvider} size={14} />
-                                    <span className="truncate">{activeProvider}</span>
-                                  </span>
-                                ),
-                              },
-                            ]
-                          : []),
-                      ]}
+                      onValueChange={(next) => void onSwitchModel(next, defaultModelFor(providers, next))}
                     />
-                  </div>
-
-                  <div className="field">
-                    {!editingCustomModel ? (
-                      <GlassSelect
-                        label="Model"
-                        placeholder="Choose a model"
-                        className="w-full"
-                        tempo="quick"
-                        disabled={hasConfigError || isStreaming || busy}
-                        value={activeModel}
-                        onValueChange={(value) => {
-                          if (!value) return;
-                          if (value === "__custom__") {
-                            cancelCustomModelRef.current = false;
-                            setCustomModelInput(activeModel);
-                            setEditingCustomModel(true);
-                          } else {
-                            void onSwitchModel(activeProvider, value);
-                            setModelPopoverOpen(false);
-                          }
-                        }}
-                        options={[
-                          ...modelChoices.map((m) => ({
-                            value: m,
-                            label: <span className="truncate">{m}</span>,
-                          })),
-                          { value: "__custom__", label: "Custom model ID…" },
-                        ]}
-                      />
-                    ) : (
-                      <>
-                        <label className="field__label" htmlFor="popover-model">
-                          Model
-                        </label>
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            commitCustomModel(activeProvider, activeModel);
+                    <div className="field min-w-0">
+                      {!editingCustomModel ? (
+                        <ModelPickerField
+                          label="Model"
+                          models={modelChoices}
+                          allowCustom
+                          disabled={hasConfigError || isStreaming || busy}
+                          value={activeModel}
+                          onValueChange={(value) => {
+                            if (!value) return;
+                            if (value === "__custom__") {
+                              cancelCustomModelRef.current = false;
+                              setCustomModelInput(activeModel);
+                              setEditingCustomModel(true);
+                            } else {
+                              void onSwitchModel(activeProvider, value);
+                              setModelPopoverOpen(false);
+                            }
                           }}
-                        >
-                          <Input
-                            id="popover-model"
-                            aria-label="Custom model ID"
-                            value={customModelInput}
-                            onChange={(e) => setCustomModelInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Escape") {
-                                cancelCustomModelRef.current = true;
-                                setEditingCustomModel(false);
-                              }
+                        />
+                      ) : (
+                        <>
+                          <label className="field__label" htmlFor="popover-model">
+                            Model
+                          </label>
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              commitCustomModel(activeProvider, activeModel);
                             }}
-                            onBlur={() => commitCustomModel(activeProvider, activeModel)}
-                            placeholder="model-id (Enter)"
-                            autoFocus
-                          />
-                        </form>
-                      </>
-                    )}
+                          >
+                            <Input
+                              id="popover-model"
+                              aria-label="Custom model ID"
+                              value={customModelInput}
+                              onChange={(e) => setCustomModelInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  cancelCustomModelRef.current = true;
+                                  setEditingCustomModel(false);
+                                }
+                              }}
+                              onBlur={() => commitCustomModel(activeProvider, activeModel)}
+                              placeholder="model-id (Enter)"
+                              autoFocus
+                            />
+                          </form>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </GlassPopoverContent>
-            </GlassPopover>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
           </div>
 
           {contextBudget && (messages.length > 0 || budgetHigh) && (
