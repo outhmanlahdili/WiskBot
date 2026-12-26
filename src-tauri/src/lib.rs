@@ -51,10 +51,22 @@ pub struct AppState {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let data_dir = app
-                .path()
-                .app_local_data_dir()
-                .map_err(|e| format!("Failed to resolve local app data directory: {e}"))?;
+            let data_dir = {
+                #[cfg(debug_assertions)]
+                let env_dir = std::env::var_os("WISKBOT_DATA_DIR")
+                    .map(PathBuf::from)
+                    .filter(|p| !p.as_os_str().is_empty() && p.is_absolute());
+                #[cfg(not(debug_assertions))]
+                let env_dir: Option<PathBuf> = None;
+
+                match env_dir {
+                    Some(dir) => dir,
+                    None => app
+                        .path()
+                        .app_local_data_dir()
+                        .map_err(|e| format!("Failed to resolve local app data directory: {e}"))?,
+                }
+            };
 
             let store = BotStore::new(data_dir.clone());
             store

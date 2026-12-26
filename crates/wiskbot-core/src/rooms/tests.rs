@@ -139,3 +139,22 @@ fn reactions_stay_in_the_room() {
     assert_eq!(history[1].reaction, Some(Reaction::Like));
     assert!(store.load_messages("code").unwrap().is_empty());
 }
+
+#[test]
+fn room_context_disables_memory_updates_even_when_bot_allows_them() {
+    let (_dir, store, room) = setup();
+    let mut bot = store.get_bot("wisk").unwrap();
+    bot.memory_md = "- Preference (secret): SYNTH-ROOM-991\n".into();
+    if let Some(cfg) = bot.config.as_mut() {
+        cfg.permissions.update_memory = PermissionMode::Allow;
+    }
+    let prepared = room.context(bot, vec![prompt()]);
+    let sys = prepared
+        .messages
+        .first()
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    assert!(!sys.contains("SYNTH-ROOM-991"));
+    assert!(!sys.contains("update_memory"));
+    assert!(sys.contains("Private memory is unavailable"));
+}

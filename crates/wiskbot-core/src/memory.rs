@@ -108,4 +108,36 @@ mod tests {
             "My project\n"
         );
     }
+
+    #[test]
+    fn duplicate_edge_cases_and_documented_limitations() {
+        // Leading/trailing whitespace trimmed; trailing spaces and CRLF ignored for exact match.
+        let base = "- Preference (reply-style): Short Darija بالدارجة   \r\n";
+        assert!(append_note(base.into(), "  - Preference (reply-style): Short Darija بالدارجة  ").is_none());
+
+        // Internal whitespace differences are treated as distinct (exact-match dedup only).
+        let dbl = "- Preference (reply-style): Short  Darija بالدارجة";
+        let with_dbl = append_note(base.into(), dbl).unwrap();
+        assert!(current_notes(&with_dbl).contains(dbl));
+        assert!(!current_notes(&with_dbl).contains("Short Darija"));
+
+        // Paraphrased wording is NOT semantically deduplicated; newest wins in context only.
+        let paraphrased = "- Preference (reply-style): Brief Moroccan Darija answers";
+        let with_para = append_note(with_dbl.clone(), paraphrased).unwrap();
+        assert!(with_para.contains(dbl));
+        assert!(current_notes(&with_para).contains(paraphrased));
+        assert!(!current_notes(&with_para).contains(dbl));
+
+        // Backtick fenced examples do not participate in superseding or deduplication.
+        let fenced = "```markdown\n- Preference (reply-style): Fake example\n```\n";
+        assert!(append_note(fenced.into(), "- Preference (reply-style): Fake example").is_some());
+
+        // Earlier unstructured duplicate (not the final line) is NOT deduplicated.
+        let unstructured = "First note\nSecond note\n";
+        assert!(append_note(unstructured.into(), "First note").is_some());
+
+        // Multi-line notes bypass single-line dedup.
+        let multi = "Line A\nLine B\n";
+        assert!(append_note(multi.into(), "Line A\nLine B").is_some());
+    }
 }
