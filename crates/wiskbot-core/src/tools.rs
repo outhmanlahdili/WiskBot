@@ -1046,6 +1046,36 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[tokio::test]
+    async fn cancel_running_shell_in_temporary_workspace() {
+        let dir = tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let command = if cfg!(windows) {
+            "echo ready > started.txt & ping -n 8 127.0.0.1 > nul"
+        } else {
+            "echo ready > started.txt; sleep 8"
+        };
+        let stop = async {
+            while !dir.path().join("started.txt").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(6), async {
+            tokio::join!(run_scoped_command(dir.path(), command, cancel.clone()), stop)
+        }).await.expect("running shell should cancel promptly");
+        assert!(matches!(result, Err(CoreError::Cancelled)));
+    }
+
+    #[tokio::test]
+    #[ignore = "exercises the real 30-second shell timeout"]
+    async fn running_shell_times_out() {
+        let dir = tempdir().unwrap();
+        let command = if cfg!(windows) { "ping -n 37 127.0.0.1 > nul" } else { "sleep 36" };
+        let result = run_scoped_command(dir.path(), command, CancellationToken::new()).await;
+        assert!(matches!(result, Err(CoreError::Validation(msg)) if msg.contains("timed out")));
+    }
+
     #[test]
     fn scoped_path_blocks_traversal_absolute_reserved_names_and_git_writes() {
         let dir = tempdir().expect("tempdir");

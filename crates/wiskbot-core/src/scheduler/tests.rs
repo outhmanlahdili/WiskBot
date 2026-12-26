@@ -443,6 +443,11 @@ async fn caught_up_write_and_followup_command_each_need_separate_approval() {
         .schedule
         .last_run_at
         .is_none());
+    let audit = s.load_audit_log("wisk").unwrap();
+    for (tool, status) in [("write_file", "success"), ("run_command", "denied")] {
+        assert_eq!(audit.iter().filter(|e| e.tool == tool && e.status == status).count(), 1);
+    }
+    assert!(!audit.iter().any(|e| e.tool == "run_command" && e.status == "success"));
 }
 
 #[test]
