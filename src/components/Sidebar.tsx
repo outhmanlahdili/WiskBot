@@ -230,14 +230,28 @@ export function Sidebar({
             </div>
             {rooms.filter((room) => room.name.toLowerCase().includes(query)).map((room) => {
               const key = "room:" + room.id;
+              const status = pendingApprovalBotIds.includes(key) ? "Approval" :
+                streamingBotIds.includes(key) ? "Working…" : null;
               return (
                 <button type="button" className="room-nav__row" key={room.id}
+                  title={room.name + " · " + room.members.length + " members"}
                   aria-current={room.id === roomId ? "page" : undefined}
                   onClick={() => onRoom(room)}>
-                  <span aria-hidden="true">#</span>
+                  <span className="room-avatars" aria-hidden="true">
+                    {room.members.slice(0, 4).map((id) => {
+                      const bot = bots.find((b) => b.id === id);
+                      return bot ? (
+                        <BotAvatar key={id} avatarId={bot.avatar_id} name={bot.name}
+                          size="xs" animated={false} decorative />
+                      ) : <span key={id} className="room-avatars__badge">?</span>;
+                    })}
+                    {room.members.length > 4 && (
+                      <span className="room-avatars__badge">+{room.members.length - 4}</span>
+                    )}
+                  </span>
                   <span className="truncate">{room.name}</span>
-                  <small>{pendingApprovalBotIds.includes(key) ? "Approval" :
-                    streamingBotIds.includes(key) ? "Working…" : room.members.length}</small>
+                  <span className="sr-only">{room.members.length} members</span>
+                  {status && <small>{status}</small>}
                 </button>
               );
             })}
