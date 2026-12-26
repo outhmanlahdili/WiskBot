@@ -1298,6 +1298,9 @@ export function CenterWorkspace({
                         />
                       </span>
                     ))}
+                    {members.length > 4 && (
+                      <span className="room-welcome__overflow">+{members.length - 4}</span>
+                    )}
                   </div>
                 )}
                 <p className="empty-stage__identity">

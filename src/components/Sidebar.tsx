@@ -241,7 +241,7 @@ export function Sidebar({
                   aria-current={room.id === roomId ? "page" : undefined}
                   onClick={() => onRoom(room)}>
                   <span className="room-avatars" aria-hidden="true">
-                    {room.members.slice(0, 4).map((id) => {
+                    {room.members.slice(0, 3).map((id) => {
                       const bot = bots.find((b) => b.id === id);
                       const mood = moodFor(key, id);
                       return bot ? (
@@ -249,8 +249,8 @@ export function Sidebar({
                           size="xs" mood={mood} animated={mood !== "idle"} decorative />
                       ) : <span key={id} className="room-avatars__badge">?</span>;
                     })}
-                    {room.members.length > 4 && (
-                      <span className="room-avatars__badge">+{room.members.length - 4}</span>
+                    {room.members.length > 3 && (
+                      <span className="room-avatars__badge">+{room.members.length - 3}</span>
                     )}
                   </span>
                   <span className="truncate">{room.name}</span>

@@ -4474,19 +4474,33 @@ button.starter-card:focus-visible .starter-card__go {
 
 .room-welcome__avatars {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  margin-bottom: 6px;
+  gap: 10px;
+  margin-bottom: 8px;
 }
 
 .room-welcome__avatar-slot {
   display: inline-flex;
-  border-radius: 999px;
-  box-shadow: 0 0 0 3px var(--bg-canvas);
+  align-items: center;
+  justify-content: center;
 }
 
-.room-welcome__avatar-slot + .room-welcome__avatar-slot {
-  margin-left: -10px;
+.room-welcome__overflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 @media (max-width: 1120px) {
