@@ -465,3 +465,121 @@ fn completion_preserves_custom_config_fields() {
     assert_eq!(after["custom"], json["custom"]);
     assert_eq!(after["schedule"]["routines"][0]["note"], "keep");
 }
+
+#[tokio::test]
+async fn disabled_routines_are_skipped_while_enabled_sibling_runs() {
+    let (_dir, s, mut cfg) = setup();
+    cfg.schedule.routines[0].cron = "@every 5m".into();
+    cfg.schedule.routines[0].enabled = false;
+    let mut active_sibling = cfg.schedule.routines[0].clone();
+    active_sibling.id = "active".into();
+    active_sibling.enabled = true;
+    cfg.schedule.routines.push(active_sibling);
+    mock(&mut cfg, vec!["only enabled ran"]);
+    save(&s, &cfg);
+    s.edit_state("wisk", |_, state| {
+        for p in state.routines.values_mut() {
+            p.activated_at = Utc::now() - Duration::minutes(10);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick().await.unwrap();
+    h.drain(Wait::from_secs(10)).await;
+    let state = s.routine_state(&cfg).unwrap();
+    assert_eq!(state.routines["brief"].status, Status::Idle);
+    assert_eq!(state.routines["active"].status, Status::Completed);
+    assert_eq!(s.load_messages("wisk").unwrap().len(), 2);
+
+    // Master schedule toggle off skips even enabled routines.
+    cfg.schedule.enabled = false;
+    save(&s, &cfg);
+    s.edit_state("wisk", |_, state| {
+        state.routines.get_mut("active").unwrap().activated_at = Utc::now() - Duration::minutes(10);
+        Ok(())
+    })
+    .unwrap();
+    h.tick().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+    assert_eq!(s.load_messages("wisk").unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn deleted_routine_prunes_state_and_blocks_stale_approval() {
+    let (_dir, s, mut cfg) = setup();
+    mock(&mut cfg, vec![MEMORY]);
+    save(&s, &cfg);
+    let h = host(&s, ExecutionTarget::Local);
+    let run = h.manual("wisk", Some("brief".into()), None).await.unwrap();
+    let q = &run.queued_approvals[0];
+
+    // Delete the routine while its approval is pending.
+    cfg.schedule.routines.clear();
+    let blocked_edit = s
+        .save_raw_config("wisk", &serde_json::to_string(&cfg).unwrap())
+        .unwrap_err();
+    assert!(
+        blocked_edit.to_string().contains("Review pending actions"),
+        "{blocked_edit}"
+    );
+
+    // Simulate external disk removal bypassing save_raw_config.
+    std::fs::write(
+        s.bots_dir().join("wisk/config.json"),
+        serde_json::to_string(&cfg).unwrap(),
+    )
+    .unwrap();
+    let err = h.manual("wisk", Some("brief".into()), None).await.unwrap_err();
+    assert!(err.to_string().contains("Routine was removed"), "{err}");
+
+    // Pending approval stays visible so ApproveOnce is blocked and Deny clears it.
+    let kept = s.routine_state(&cfg).unwrap();
+    assert_eq!(kept.routines["brief"].status, Status::AwaitingApproval);
+    let approve_err = h
+        .resolve("wisk", &q.request_id, ApprovalDecision::ApproveOnce)
+        .await
+        .unwrap_err();
+    assert!(
+        approve_err.to_string().contains("Run changed. Reject the stale action."),
+        "{approve_err}"
+    );
+    assert!(!s.get_bot("wisk").unwrap().memory_md.contains("Saved exactly once"));
+
+    let denied = h
+        .resolve("wisk", &q.request_id, ApprovalDecision::Deny)
+        .await
+        .unwrap();
+    assert!(!denied.executed);
+    h.tick().await.unwrap();
+    assert!(!s.routine_state(&cfg).unwrap().routines.contains_key("brief"));
+}
+
+#[tokio::test]
+async fn concurrent_manual_run_rejected_while_locked_and_cancel_marks_cancelled() {
+    let (_dir, s, mut cfg) = setup();
+    mock(&mut cfg, vec!["slow"]);
+    save(&s, &cfg);
+    let h = host(&s, ExecutionTarget::Local);
+    let first_host = h.clone();
+    let first = tokio::spawn(async move {
+        first_host.manual("wisk", Some("brief".into()), None).await
+    });
+    for _ in 0..100 {
+        if s.available_lock("wisk").unwrap().is_none() {
+            break;
+        }
+        tokio::time::sleep(Wait::from_millis(10)).await;
+    }
+    let overlap_err = h.manual("wisk", Some("brief".into()), None).await.unwrap_err();
+    assert!(
+        overlap_err.to_string().contains("Bot is busy"),
+        "{overlap_err}"
+    );
+    h.cancel("wisk", "brief").unwrap();
+    assert!(matches!(first.await.unwrap(), Err(CoreError::Cancelled)));
+    assert_eq!(
+        s.routine_state(&cfg).unwrap().routines["brief"].status,
+        Status::Cancelled
+    );
+}

@@ -101,7 +101,8 @@ fn collect_due(
     let Some(cfg) = s.get_bot(id)?.config else {
         return Ok(vec![]);
     };
-    if cfg.schedule.routines.is_empty() {
+    let has_state = s.bots_dir().join(id).join("routine_state.json").exists();
+    if cfg.schedule.routines.is_empty() && !has_state {
         return Ok(vec![]);
     }
     let lock = s.available_lock(id)?;
@@ -150,6 +151,10 @@ fn collect_due(
                 }
             }
         }
+        state.routines.retain(|rid, p| {
+            p.status == Status::AwaitingApproval
+                || cfg.schedule.routines.iter().any(|r| r.id == *rid)
+        });
         due.sort();
         Ok(due)
     })
