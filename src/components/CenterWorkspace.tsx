@@ -285,9 +285,15 @@ function cleanStreamingPreview(text: string): string {
 }
 
 // Two empty lines are an optional pause. Keep one history entry and one copy/retry menu.
-function AssistantBubbles({ text, streaming = false, children }: {
+function AssistantBubbles({
+  text,
+  streaming = false,
+  animateEnter = false,
+  children,
+}: {
   text: string;
   streaming?: boolean;
+  animateEnter?: boolean;
   children?: ReactNode;
 }) {
   const parts = text.length <= 206 ? text.split(/(?:\r?\n){3}/) : [text];
@@ -298,8 +304,25 @@ function AssistantBubbles({ text, streaming = false, children }: {
   );
   const bubbles = bursts ? parts : [text];
   return bubbles.map((content, index) => (
-    <div className="chat-bubble-row chat-bubble-row--assistant" key={index}>
-      <div className={`chat-bubble chat-bubble--assistant${streaming ? " streaming-body" : ""}`}>
+    <div
+      className="chat-bubble-row chat-bubble-row--assistant"
+      key={index}
+      style={
+        animateEnter && index > 0
+          ? { animationDelay: `${index * 70}ms` }
+          : undefined
+      }
+    >
+      <div
+        className={`chat-bubble chat-bubble--assistant${streaming ? " streaming-body" : ""}${
+          animateEnter ? " chat-bubble--enter-assistant" : ""
+        }`}
+        style={
+          animateEnter && index > 0
+            ? { animationDelay: `${index * 70}ms` }
+            : undefined
+        }
+      >
         <MarkdownMessage content={content} streaming={streaming && index === bubbles.length - 1} />
       </div>
       {index === bubbles.length - 1 && children}
@@ -313,6 +336,7 @@ interface ChatMessageItemProps {
   onReact: ReactToMessage;
   msg: ChatMessage;
   showDivider: boolean;
+  animateEnter?: boolean;
   avatarId: string;
   displayName: string;
   isLast: boolean;
@@ -329,6 +353,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   msg,
   onReact,
   showDivider,
+  animateEnter = false,
   avatarId,
   displayName,
   isLast,
@@ -348,8 +373,14 @@ const ChatMessageItem = memo(function ChatMessageItem({
     [msg.role, msg.content],
   );
 
+  const enterClass = animateEnter
+    ? msg.role === "user"
+      ? " chat-turn--enter-user"
+      : " chat-turn--enter-assistant"
+    : "";
+
   return (
-    <div className="chat-turn">
+    <div className={`chat-turn${enterClass}`}>
       {showDivider && (
         <div className="chat-divider">
           <span>{formatThreadDivider(msg.created_at)}</span>
@@ -360,7 +391,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
         className={`chat-msg ${msg.role === "user" ? "chat-msg--user" : "chat-msg--assistant"}`}
       >
         {msg.role === "assistant" && (
-          <div className="chat-msg__avatar">
+          <div className={`chat-msg__avatar${animateEnter ? " chat-msg__avatar--enter" : ""}`}>
             <BotAvatar
               avatarId={avatarId}
               name={displayName}
@@ -381,7 +412,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
           {msg.role === "user" ? (
             <div className="chat-bubble-row chat-bubble-row--user">
               <MessageActionMenu content={msg.content} placement="left" />
-              <div className="chat-bubble chat-bubble--user">
+              <div className={`chat-bubble chat-bubble--user${animateEnter ? " chat-bubble--enter-user" : ""}`}>
                 <p className="chat-msg__plain">{msg.content}</p>
               </div>
             </div>
@@ -406,7 +437,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                     <ThinkingStatus active={false} reasoning={parsed.reasoning} />
                   )}
                   {parsed.answer.length > 0 && (
-                    <AssistantBubbles text={parsed.answer}>
+                    <AssistantBubbles text={parsed.answer} animateEnter={animateEnter}>
                       <MessageActionMenu
                         reaction={msg.reaction}
                         onReact={emoji => void onReact(msg.id, emoji, msg.room_bot_id)}
@@ -632,6 +663,37 @@ export function CenterWorkspace({
       }
     };
   }, []);
+
+  const hydratedThreadRef = useRef<string | null>(null);
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const animatedIdsRef = useRef<Set<string>>(new Set());
+  const skipNextAssistantAnimRef = useRef(false);
+
+  if (hydratedThreadRef.current !== currentBotId) {
+    seenMessageIdsRef.current.clear();
+    animatedIdsRef.current.clear();
+    skipNextAssistantAnimRef.current = false;
+    if (!loading) {
+      for (const m of messages) {
+        seenMessageIdsRef.current.add(m.id);
+      }
+      hydratedThreadRef.current = currentBotId;
+    }
+  } else {
+    for (const m of messages) {
+      if (!seenMessageIdsRef.current.has(m.id)) {
+        seenMessageIdsRef.current.add(m.id);
+        if (m.role === "assistant" && skipNextAssistantAnimRef.current) {
+          skipNextAssistantAnimRef.current = false;
+        } else {
+          animatedIdsRef.current.add(m.id);
+        }
+      }
+    }
+  }
+  if (isStreaming) {
+    skipNextAssistantAnimRef.current = true;
+  }
 
   useEffect(() => {
     setConfirmClear(false);
@@ -1501,6 +1563,7 @@ export function CenterWorkspace({
                   botId={bot?.id}
                   onReact={onReact}
                   showDivider={shouldShowTimeDivider(messages, idx)}
+                  animateEnter={animatedIdsRef.current.has(msg.id)}
                   avatarId={author?.avatar_id ?? avatarId}
                   displayName={author?.name ?? msg.room_bot_id ?? displayName}
                   isLast={idx === messages.length - 1}
@@ -1534,7 +1597,7 @@ export function CenterWorkspace({
 
                 return (
                   <article className="chat-msg chat-msg--assistant chat-msg--streaming">
-                    <div className="chat-msg__avatar">
+                    <div className="chat-msg__avatar chat-msg__avatar--enter">
                       <BotAvatar
                         avatarId={avatarId}
                         name={displayName}
