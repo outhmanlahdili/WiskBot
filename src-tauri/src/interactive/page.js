@@ -6,7 +6,7 @@
     [el.type, el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute("aria-label")].join(" ")
   );
   if ([...document.querySelectorAll('input,textarea,iframe,[data-sitekey]')].some(el =>
-    visible(el) && (sensitive(el) || el.matches('[data-sitekey]') || /captcha|challenges\.cloudflare/i.test(el.src || "")))
+    visible(el) && (sensitive(el) || el.matches('[data-sitekey]') || /captcha|challenges\.cloudflare|auth0|accounts\.google|stripe\.com|paypal\.com|checkout|oauth|signin|log.?in/i.test(el.src || "")))
     || /verify you are human|checking your browser|just a moment|security check|enter verification code/i.test(document.title + " " + document.body.innerText.slice(0, 800))) {
     return { manual: true };
   }

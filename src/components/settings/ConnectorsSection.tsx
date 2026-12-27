@@ -194,7 +194,11 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       if (ghOAuthRes) setGhOAuth(ghOAuthRes);
       if (ntRes) {
         setNotion(ntRes);
-        setNotionPagesDraft(ntRes.page_items ?? ntRes.pages.map((id) => ({ id, title: null })));
+        setNotionPagesDraft((prev) =>
+          prev.length === 0
+            ? (ntRes.page_items ?? ntRes.pages.map((id) => ({ id, title: null })))
+            : prev,
+        );
       }
       if (calRes) setCalendar(calRes);
       if (gmRes) setGmail(gmRes);
@@ -277,9 +281,9 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    const rawJson = await file.text();
     const target: ConnectorId = expanded === "gmail" ? "gmail" : "calendar";
     await runAction("google-app", target, async () => {
+      const rawJson = await file.text();
       const saved = await invoke<GoogleOAuthAppStatus>("google_oauth_app_import_json", {
         rawJson,
       });

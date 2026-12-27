@@ -15,6 +15,7 @@ test("CSV stops at 200 rows without a phantom trailing row", () => {
   assert.equal(result.truncated,true);
 });
 test("relative references, deduplication and unsupported paths", () => {
-  assert.deepEqual(outputPaths("See \x60docs/a file.MD\x60 and [table](out/a.csv), index.html. https://host/x.md ../bad.md C:\\bad.md", ["out\\a.csv","bad.exe"]),
-    ["out/a.csv","docs/a file.MD","index.html"]);
+  assert.deepEqual(outputPaths("See \x60docs/a file.MD\x60 and [table](out/a.csv), index.html. draft..v2.md SKILL.md MEMORY.md AGENTS.md https://host/x.md ../bad.md C:\\bad.md", ["out\\a.csv","bad.exe"]),
+    ["out/a.csv","docs/a file.MD","index.html","draft..v2.md"]);
+  assert.deepEqual(outputPaths("", ["SKILL.md"]), ["SKILL.md"]);
 });

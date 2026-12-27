@@ -14,12 +14,15 @@ export function BrowserControls({ bot }: { bot: string }) {
   const active = !!status;
 
   useEffect(() => {
-    if (!isTauriRuntime() || busy) return;
+    if (!isTauriRuntime()) return;
     let live = true;
     const refresh = async () => {
       try {
         const result = await invoke<BrowserStatus | null>("browser_control", { bot, command: "status" });
-        if (live) setStatus(result);
+        if (live) {
+          setStatus(result);
+          setError("");
+        }
       } catch (err) {
         if (live && active) setError(formatBackendError(err));
       }
@@ -34,7 +37,7 @@ export function BrowserControls({ bot }: { bot: string }) {
       window.clearInterval(timer);
       void stop.then(unlisten => unlisten());
     };
-  }, [bot, busy, active]);
+  }, [bot, active]);
 
   async function control(command: string) {
     setBusy(true);
@@ -61,8 +64,8 @@ export function BrowserControls({ bot }: { bot: string }) {
         onClick={() => void control(status.manual ? "hand_back" : "take_over")}>
         {status.manual ? "Hand back" : "Take over"}
       </Button>
-      <button type="button" aria-label="Close private browser" title="Close private browser"
-        disabled={busy} onClick={() => void control("close")}><X size={15} /></button>
+      <button type="button" className="icon-sm" aria-label="Close private browser" title="Close private browser"
+        disabled={busy} onClick={() => void control("close")}><X size={15} aria-hidden="true" /></button>
       {status.manual && <p className="field__hint w-full">Bot paused. Finish sign-in or verification in the browser, then hand back and ask the bot to continue.</p>}
       {error && <p role="alert" className="field__hint w-full">{error}</p>}
     </section>

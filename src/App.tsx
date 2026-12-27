@@ -1040,7 +1040,7 @@ export function App() {
       setBusy(true);
       try {
         const updated = await saveSkill(botId, content);
-        setActiveBot(updated);
+        if (selectedBotIdRef.current === botId) setActiveBot(updated);
         const budget = await getContextBudget(botId);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
         if (
@@ -1066,7 +1066,7 @@ export function App() {
       setBusy(true);
       try {
         const updated = await saveMemory(botId, content);
-        setActiveBot(updated);
+        if (selectedBotIdRef.current === botId) setActiveBot(updated);
         const budget = await getContextBudget(botId);
         setBudgetByBot((prev) => ({ ...prev, [botId]: budget }));
         if (
@@ -1507,7 +1507,7 @@ export function App() {
     } finally {
       setDaemonBusy(false);
     }
-  }, [daemonStatus?.online, refreshDaemonState, showToast]);
+  }, [daemonConnection?.mode, daemonStatus?.online, refreshDaemonState, showToast]);
 
   const handleTriggerRoutine = useCallback(
     async (botId: string, routineId: string) => {
@@ -1575,7 +1575,7 @@ export function App() {
         });
       }
     },
-    [loadBotChatState, refreshDaemonState, showToast],
+    [daemonConnection?.mode, handleSyncRemoteDaemon, loadBotChatState, refreshDaemonState, showToast],
   );
 
   const handleChangeChatDensity = useCallback((density: ChatDensity) => {

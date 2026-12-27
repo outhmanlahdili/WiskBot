@@ -65,6 +65,7 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
       setNotion(ntRes);
       setCalendar(calRes);
       setGmail(gmRes);
+      setError("");
     } catch (e) {
       setError(formatBackendError(e));
     }

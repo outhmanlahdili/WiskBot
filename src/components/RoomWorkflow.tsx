@@ -45,16 +45,37 @@ export function RoomWorkflow({ roomId, members, streaming, approval, send }: Pro
     void update({ action: "read" });
   }, [roomId, streaming, approval]);
 
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   // Only dispatch the checkpoint returned by Rust. A fast stream may finish before its ACK.
   useEffect(() => {
     if (!run || !key || streaming || busy || dispatching.current || error ||
         run.status !== "running" || run.in_flight) return;
     dispatching.current = true;
-    void send("@" + run.members[run.current] + " " + run.task, undefined, key).then(async ok => {
-      if (!ok) await update({ action: "fail", reason: "Could not start this step. Check the member and local model." }, key);
-      dispatching.current = false;
-      await update({ action: "read" });
-    });
+    void send("@" + run.members[run.current] + " " + run.task, undefined, key)
+      .then(async (ok) => {
+        if (!mounted.current) return;
+        if (!ok) {
+          await update(
+            { action: "fail", reason: "Could not start this step. Check the member and local model." },
+            key,
+          );
+        }
+      })
+      .catch(async (err) => {
+        if (!mounted.current) return;
+        await update({ action: "fail", reason: formatBackendError(err) }, key);
+      })
+      .finally(() => {
+        dispatching.current = false;
+        if (mounted.current) void update({ action: "read" });
+      });
   }, [run, key, streaming, busy, error, send]);
 
   async function change(control: WorkflowControl) {
@@ -81,7 +102,7 @@ export function RoomWorkflow({ roomId, members, streaming, approval, send }: Pro
       {error && !open && <button type="button" onClick={() => void update({ action: "read" })}>{error} · Refresh</button>}
       {active ? <>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => change({ action: paused ? "resume" : "pause" })}>
-          {paused ? "Resume" : "Pause"}
+          {run?.pause_after && active ? "Pausing…" : paused ? "Resume" : "Pause"}
         </Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => change({ action: "cancel" })}>Cancel</Button>
       </> : <Dialog open={open} onOpenChange={setOpen}>

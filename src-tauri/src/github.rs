@@ -340,10 +340,7 @@ pub(crate) fn bot_github_capability(
     if watch.bot != bot_id || watch.access == Access::Off {
         return None;
     }
-    let has_token = entry(&watch.repo)
-        .ok()
-        .and_then(|e| e.get_password().ok())
-        .is_some_and(|t| !t.trim().is_empty());
+    let has_token = oauth::load_repo_or_account_token(&watch.repo).is_some();
     Some((
         watch.repo,
         watch.access == Access::WritesAskFirst,
@@ -357,7 +354,7 @@ pub(crate) async fn tool_list_issues(
     state_filter: Option<&str>,
     max_results: Option<usize>,
 ) -> Result<String> {
-    let (repo, _, has_token) = bot_github_capability(&state.data_dir, bot_id)
+    let (repo, _, _) = bot_github_capability(&state.data_dir, bot_id)
         .ok_or("GitHub is not enabled for this bot.")?;
     let filter = match state_filter.map(str::trim).unwrap_or("open") {
         "closed" => "closed",
@@ -365,15 +362,13 @@ pub(crate) async fn tool_list_issues(
         _ => "open",
     };
     let limit = max_results.unwrap_or(10).clamp(1, 20);
+    // GitHub's /issues endpoint includes PRs, so over-fetch before filtering them out.
+    let per_page = (limit * 3).min(60);
     let mut req = client()?.get(format!(
-        "{API}/{repo}/issues?state={filter}&sort=updated&direction=desc&per_page={limit}"
+        "{API}/{repo}/issues?state={filter}&sort=updated&direction=desc&per_page={per_page}"
     ));
-    if has_token {
-        if let Ok(tok) = entry(&repo).and_then(|e| e.get_password().map_err(|_| String::new())) {
-            if !tok.trim().is_empty() {
-                req = req.bearer_auth(tok);
-            }
-        }
+    if let Some(tok) = oauth::load_repo_or_account_token(&repo) {
+        req = req.bearer_auth(tok);
     }
     let resp = req.send().await.map_err(|_| "Cannot reach GitHub.")?;
     if !resp.status().is_success() {
@@ -383,6 +378,7 @@ pub(crate) async fn tool_list_issues(
     let issues: Vec<String> = rows
         .into_iter()
         .filter(|i| i.pull_request.is_none())
+        .take(limit)
         .map(|i| {
             let title: String = i.title.chars().take(160).collect();
             format!("#{} [{}] {title}", i.number, i.state)
@@ -470,9 +466,8 @@ pub(crate) async fn tool_comment_issue(
     if trimmed.is_empty() || trimmed.len() > 8_000 {
         return Err("Comment body must be 1–8,000 characters.".into());
     }
-    let token = entry(&repo)?
-        .get_password()
-        .map_err(|_| "Save a GitHub token in Settings → Connectors → GitHub first.")?;
+    let token = oauth::load_repo_or_account_token(&repo)
+        .ok_or("Save a GitHub token in Settings → Connectors → GitHub first.")?;
     let http = client()?;
     let url = format!("{API}/{repo}/issues/{number}");
     let issue_resp = http
@@ -527,7 +522,6 @@ pub async fn github_watch(
     }
     validate(&repo)?;
     config(&state, &bot)?;
-    oauth::link_account_token_to_repo(&repo);
     let (cursor, _) = scan(&client()?, API, &repo, None).await?;
     let w = Watch {
         bot,

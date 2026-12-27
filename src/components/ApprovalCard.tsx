@@ -287,8 +287,10 @@ function parseApprovalPreview(
     try {
       const data = JSON.parse(payload);
       const control = data.control;
-      const label = control.label || control.name || control.kind;
-      fields.push({ label: "Target", value: `#${control.target} · ${label}` });
+      if (control && typeof control === "object") {
+        const label = control.label || control.name || control.kind;
+        fields.push({ label: "Target", value: `#${control.target} · ${label}` });
+      }
       if (data.destination !== data.url || data.method) {
         fields.push({ label: "To", value: [data.method?.toUpperCase(), data.destination].filter(Boolean).join(" ") });
       }

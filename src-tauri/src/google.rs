@@ -268,7 +268,7 @@ pub async fn google_connect(
     let http = client()?;
     let (access_token, can_send) = oauth::connect(&http, service, client_id, client_secret).await?;
     let email = fetch_account_email(&http, service, &access_token).await;
-    let _ = update_meta(&state.data_dir, |m| {
+    update_meta(&state.data_dir, |m| {
         let target = match service {
             Service::Calendar => &mut m.google_calendar,
             Service::Gmail => &mut m.gmail,
@@ -279,7 +279,7 @@ pub async fn google_connect(
             target.can_send = can_send;
         }
         Ok(())
-    });
+    })?;
     Ok(email)
 }
 
@@ -293,7 +293,7 @@ pub fn google_cancel_connect(service: Service) -> Result<()> {
 pub fn google_disconnect(state: State<'_, AppState>, service: Service) -> Result<()> {
     let _operation = service.operation()?;
     oauth::disconnect(service)?;
-    let _ = update_meta(&state.data_dir, |m| {
+    update_meta(&state.data_dir, |m| {
         let target = match service {
             Service::Calendar => &mut m.google_calendar,
             Service::Gmail => &mut m.gmail,
@@ -302,7 +302,7 @@ pub fn google_disconnect(state: State<'_, AppState>, service: Service) -> Result
         target.needs_reconnect = false;
         target.can_send = false;
         Ok(())
-    });
+    })?;
     Ok(())
 }
 
@@ -339,7 +339,7 @@ pub async fn google_test(state: State<'_, AppState>, service: Service) -> Result
             .query(&[("fields", "emailAddress")]),
     };
     read(request, &token).await?;
-    let _ = update_meta(&state.data_dir, |m| {
+    update_meta(&state.data_dir, |m| {
         let target = match service {
             Service::Calendar => &mut m.google_calendar,
             Service::Gmail => &mut m.gmail,
@@ -349,7 +349,7 @@ pub async fn google_test(state: State<'_, AppState>, service: Service) -> Result
         }
         target.needs_reconnect = false;
         Ok(())
-    });
+    })?;
     Ok(match email {
         Some(addr) => format!("Connected as {addr}."),
         None => "Read connection verified.".into(),
@@ -595,7 +595,17 @@ fn encode_subject_header(subject: &str) -> String {
     }
 }
 
-fn build_gmail_raw_message(to: &str, subject: &str, body: &str) -> String {
+fn build_gmail_raw_message(to: &str, subject: &str, body: &str) -> Result<String> {
+    if to.is_empty()
+        || to
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, ',' | ';' | '<' | '>'))
+    {
+        return Err("Invalid email recipient header.".into());
+    }
+    if subject.is_empty() || subject.chars().any(char::is_control) {
+        return Err("Invalid email subject header.".into());
+    }
     let normalized_body = body.replace("\r\n", "\n").replace('\n', "\r\n");
     let body_b64 = STANDARD.encode(normalized_body.as_bytes());
     let wrapped_body = body_b64
@@ -608,7 +618,7 @@ fn build_gmail_raw_message(to: &str, subject: &str, body: &str) -> String {
         "To: {to}\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{wrapped_body}\r\n",
         encode_subject_header(subject)
     );
-    URL_SAFE_NO_PAD.encode(mime.as_bytes())
+    Ok(URL_SAFE_NO_PAD.encode(mime.as_bytes()))
 }
 
 pub(crate) async fn tool_gmail_send_message(
@@ -638,7 +648,7 @@ pub(crate) async fn tool_gmail_send_message(
     let http = client()?;
     let token = oauth::access_token(&http, service, &state.data_dir).await?;
     authorized(state, bot, service)?;
-    let raw = build_gmail_raw_message(to, subject, body);
+    let raw = build_gmail_raw_message(to, subject, body)?;
     let response = http
         .post(format!("{GMAIL}/messages/send"))
         .bearer_auth(&token)
@@ -654,10 +664,10 @@ pub(crate) async fn tool_gmail_send_message(
                 || err_body.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
                 || err_body.contains("insufficient authentication scopes"))
         {
-            let _ = update_meta(&state.data_dir, |m| {
+            update_meta(&state.data_dir, |m| {
                 m.gmail.can_send = false;
                 Ok(())
-            });
+            })?;
             return Err(
                 "Gmail needs send permission. Click Reconnect Google in Settings → Connectors → Gmail."
                     .into(),
@@ -787,7 +797,7 @@ mod tests {
         let encoded = encode_subject_header("Salam 👋 café");
         assert!(encoded.starts_with("=?UTF-8?B?") && encoded.ends_with("?="));
 
-        let raw = build_gmail_raw_message("alice@example.com", "Salam 👋", "Line 1\nLine 2");
+        let raw = build_gmail_raw_message("alice@example.com", "Salam 👋", "Line 1\nLine 2").unwrap();
         let decoded = String::from_utf8(URL_SAFE_NO_PAD.decode(raw).unwrap()).unwrap();
         assert!(decoded.contains("To: alice@example.com\r\n"));
         assert!(decoded.contains("Subject: =?UTF-8?B?"));
@@ -796,5 +806,9 @@ mod tests {
         let body_b64 = decoded.split("\r\n\r\n").nth(1).unwrap().replace("\r\n", "");
         let body = String::from_utf8(STANDARD.decode(body_b64).unwrap()).unwrap();
         assert_eq!(body, "Line 1\r\nLine 2");
+
+        // Defense-in-depth header injection rejection.
+        assert!(build_gmail_raw_message("a@b.com\r\nBcc: x@y.com", "Hi", "Body").is_err());
+        assert!(build_gmail_raw_message("a@b.com", "Hi\r\nCc: x@y.com", "Body").is_err());
     }
 }

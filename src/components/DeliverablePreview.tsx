@@ -37,8 +37,17 @@ function renderPreview(file: Preview) {
   return <>
     {truncated && <p>Showing the first 200 rows.</p>}
     <table><tbody>{rows.map((row, i) => {
-      const Cell = i === 0 ? "th" : "td";
-      return <tr key={i}>{row.map((value, j) => <Cell key={j}>{value}</Cell>)}</tr>;
+      return (
+        <tr key={i}>
+          {row.map((value, j) =>
+            i === 0 ? (
+              <th key={j} scope="col">{value}</th>
+            ) : (
+              <td key={j}>{value}</td>
+            ),
+          )}
+        </tr>
+      );
     })}</tbody></table>
   </>;
 }
@@ -51,6 +60,7 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
   const [file, setFile] = useState<Preview>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [retryTick, setRetryTick] = useState(0);
   useEffect(() => {
     let stopped = false;
     let timer: number;
@@ -62,14 +72,14 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
         setError("");
       } catch (e) {
         if (stopped) return;
-        setFile(undefined);
+        // Keep the last rendered preview during transient file-rewrite locks on Windows.
         setError(message(e));
       }
       timer = window.setTimeout(refresh, 2000);
     }
     void refresh();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [botId, relativePath]);
+  }, [botId, relativePath, retryTick]);
 
   const body = useMemo(() => {
     if (!file) return <p role="status">{error || "Loading preview..."}</p>;
@@ -85,16 +95,27 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
 
   return <>
     <DialogTitle className="truncate pr-8" title={relativePath}>{relativePath}</DialogTitle>
+    {file && error && (
+      <p role="alert" className="field__hint">
+        {error}{" "}
+        <button type="button" className="underline" onClick={() => setRetryTick(t => t + 1)}>
+          Retry
+        </button>
+      </p>
+    )}
     <div className="output-body">{body}</div>
     <div className="output-actions">
-      <button disabled={!file} onClick={() => void act(openWorkspacePath(botId, relativePath, true))}>
-        <FolderOpen size={16} />Open folder
+      <button type="button" disabled={!file} onClick={() => void act(openWorkspacePath(botId, relativePath, false))}>
+        <FileText size={16} aria-hidden="true" />Open
       </button>
-      <button disabled={!file} onClick={() => file && void act(navigator.clipboard.writeText(file.path), "Path copied")}>
-        <Copy size={16} />Copy path
+      <button type="button" disabled={!file} onClick={() => void act(openWorkspacePath(botId, relativePath, true))}>
+        <FolderOpen size={16} aria-hidden="true" />Open folder
       </button>
-      <button disabled={!file} onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}>
-        <Save size={16} />Save copy
+      <button type="button" disabled={!file} onClick={() => file && void act(navigator.clipboard.writeText(file.path), "Path copied")}>
+        <Copy size={16} aria-hidden="true" />Copy path
+      </button>
+      <button type="button" disabled={!file} onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}>
+        <Save size={16} aria-hidden="true" />Save copy
       </button>
       <span role="status">{notice}</span>
     </div>
@@ -112,7 +133,7 @@ export function Deliverables({ botId, tools, answer }: {
   return <div className="output-links">{paths.map(relativePath =>
     <Dialog key={botId + "/" + relativePath}>
       <DialogTrigger className="output-chip" title={relativePath}>
-        <FileText size={17} /><span className="truncate">{relativePath}</span><small>Preview</small>
+        <FileText size={17} aria-hidden="true" /><span className="truncate">{relativePath}</span><small>Preview</small>
       </DialogTrigger>
       <DialogContent className="output-dialog" aria-describedby={undefined}>
         <LivePreview botId={botId} relativePath={relativePath} />

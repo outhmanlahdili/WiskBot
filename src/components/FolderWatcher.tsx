@@ -26,6 +26,7 @@ export function FolderWatcher({ bot }: { bot: string }) {
         if (active) {
           setWatch(prev => prev && !prev.enabled && !config.enabled ? prev : config);
           setStatus(current);
+          setError("");
         }
       } catch (err) {
         if (active) setError(formatBackendError(err));
@@ -65,7 +66,7 @@ export function FolderWatcher({ bot }: { bot: string }) {
       />
       {!watch.enabled && (
         <Button type="button" variant="secondary" size="sm" disabled={busy}
-          icon={<FolderOpen size={14} />}
+          icon={<FolderOpen size={14} aria-hidden="true" />}
           onClick={() => void run(async () => {
             const folder = await invoke<string | null>("pick_watch_folder");
             if (folder) setWatch({ ...watch, folder });
@@ -107,7 +108,7 @@ export function FolderWatcher({ bot }: { bot: string }) {
             {!busy && status?.checked && <> · {new Date(status.checked).toLocaleTimeString()}</>}
           </span>
           <Button type="button" size="sm" variant="secondary" disabled={busy}
-            icon={<RotateCcw size={13} />}
+            icon={<RotateCcw size={13} aria-hidden="true" />}
             onClick={() => void run(async () => setStatus(await invoke<Status>("folder_watch_check", { bot })))}>
             Check now
           </Button>

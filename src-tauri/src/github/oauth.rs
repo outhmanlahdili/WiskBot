@@ -104,22 +104,18 @@ pub(super) fn load_account_token() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub(super) fn link_account_token_to_repo(repo: &str) {
-    if validate(repo).is_err() {
-        return;
-    }
-    let has_repo_tok = entry(repo)
-        .ok()
-        .and_then(|e| e.get_password().ok())
-        .is_some_and(|t| !t.trim().is_empty());
-    if has_repo_tok {
-        return;
-    }
-    if let Some(acc_tok) = load_account_token() {
-        if let Ok(e) = entry(repo) {
-            let _ = e.set_password(&acc_tok);
+pub(super) fn load_repo_or_account_token(repo: &str) -> Option<String> {
+    if validate(repo).is_ok() {
+        if let Some(repo_tok) = entry(repo)
+            .ok()
+            .and_then(|e| e.get_password().ok())
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+        {
+            return Some(repo_tok);
         }
     }
+    load_account_token()
 }
 
 #[tauri::command]
@@ -356,24 +352,32 @@ pub async fn github_device_poll(
         Ok(())
     });
 
-    // If a repo is already watched without a repo-specific token, link it automatically.
-    if let Ok(Some(w)) = super::load(&state.data_dir) {
-        link_account_token_to_repo(&w.repo);
-    }
-
     Ok(login.unwrap_or_else(|| "GitHub user".into()))
 }
 
 #[tauri::command]
 pub async fn github_sign_out(state: State<'_, AppState>) -> Result<()> {
+    let acc_tok = load_account_token();
     match account_token_entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {}
         Err(_) => return Err("Could not remove GitHub account token.".into()),
     }
-    let _ = update_meta(&state.data_dir, |m| {
+    // Remove any legacy copied account token stored in the currently watched repo entry.
+    if let (Some(tok), Ok(Some(w))) = (acc_tok, super::load(&state.data_dir)) {
+        if let Ok(repo_entry) = entry(&w.repo) {
+            if repo_entry
+                .get_password()
+                .ok()
+                .is_some_and(|saved| saved.trim() == tok)
+            {
+                let _ = repo_entry.delete_credential();
+            }
+        }
+    }
+    update_meta(&state.data_dir, |m| {
         m.github_account = None;
         Ok(())
-    });
+    })?;
     Ok(())
 }
 

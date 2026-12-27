@@ -63,6 +63,8 @@ export function GitHubWorkflow({
               const ready = await invoke<boolean>("github_posting_ready");
               if (mounted && version === id) setPostingReady(ready);
             }
+          } else {
+            setPostingReady(false);
           }
         })
         .catch((error) => {

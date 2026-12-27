@@ -95,11 +95,17 @@ pub(super) fn parse_google_oauth_json(raw: &str) -> Result<OAuthApp> {
 }
 
 pub(super) fn load_oauth_app() -> Result<Option<OAuthApp>> {
-    if let Ok(value) = app_entry()?.get_password() {
-        if let Ok(parsed) = serde_json::from_str::<OAuthApp>(&value) {
-            return Ok(Some(parsed));
+    match app_entry()?.get_password() {
+        Ok(value) => {
+            if let Ok(parsed) = serde_json::from_str::<OAuthApp>(&value) {
+                return Ok(Some(parsed));
+            }
+            return Err("Saved Google OAuth app credentials are invalid. Save them again.".into());
         }
-        return Err("Saved Google OAuth app credentials are invalid. Save them again.".into());
+        Err(keyring::Error::NoEntry) => {}
+        Err(_) => {
+            return Err("Could not read Google OAuth app credentials from Windows Credential Manager.".into());
+        }
     }
     // Optional runtime or compile-time built-in OAuth app (never commit secrets to git).
     let env_id = std::env::var("WISKBOT_GOOGLE_CLIENT_ID")

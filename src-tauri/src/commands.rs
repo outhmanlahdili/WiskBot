@@ -565,7 +565,7 @@ pub async fn get_context_budget(
     state: State<'_, AppState>,
 ) -> Result<ContextBudget, ErrorPayload> {
     with_store(Arc::clone(&state.store), move |store| {
-        let bot = store.get_bot(&bot_id).map_err(ErrorPayload::from)?;
+        let bot = store.runtime_bot(&bot_id).map_err(ErrorPayload::from)?;
         let history = store.load_messages(&bot_id).map_err(ErrorPayload::from)?;
         Ok(compute_context_budget(&bot, &history))
     })
@@ -733,8 +733,13 @@ pub fn save_output_copy(
     let folder = verify_workspace_root_with_data_dir(&folder, Some(&state.data_dir))
         .map_err(|e| e.to_string())?;
     let target = folder.join(source.file_name().ok_or("Missing filename")?);
-    let mut file = std::fs::File::create_new(target).map_err(|e| format!("Cannot create copy: {e}"))?;
-    file.write_all(preview.content.as_bytes()).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::create_new(&target)
+        .map_err(|e| format!("Cannot create copy: {e}"))?;
+    if let Err(err) = file.write_all(preview.content.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&target);
+        return Err(err.to_string());
+    }
     Ok(true)
 }
 
@@ -1273,11 +1278,21 @@ pub async fn send_chat_message(
         }));
     }
 
-    if workflow_key.is_some() && (room_id.is_none() || handoff_from.is_some()
-        || !matches!(cfg.model.provider.as_str(), "ollama" | "lmstudio")
-        || !tauri::Url::parse(&validated_base_url).is_ok_and(|url|
-            matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))) {
-        return Err(CoreError::Validation("Workflows require room members using local Ollama or LM Studio.".into()).into());
+    if workflow_key.is_some()
+        && (room_id.is_none()
+            || handoff_from.is_some()
+            || !matches!(cfg.model.provider.as_str(), "ollama" | "lmstudio")
+            || cfg.model.model_id.to_ascii_lowercase().contains("cloud")
+            || !tauri::Url::parse(&validated_base_url).is_ok_and(|url| {
+                matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            }))
+    {
+        return Err(
+            CoreError::Validation(
+                "Workflows require room members using local Ollama or LM Studio.".into(),
+            )
+            .into(),
+        );
     }
     let step_key = workflow_key.clone();
     let conversation_id = room_id
@@ -2955,7 +2970,7 @@ pub async fn send_chat_message(
                 if let Some(msg) = &saved {
                     store.append_message(&bot_id, msg)?;
                 }
-                let fresh_bot = store.get_bot(&bot_id).map_err(ErrorPayload::from)?;
+                let fresh_bot = store.runtime_bot(&bot_id).map_err(ErrorPayload::from)?;
                 let fresh_history = store.load_messages(&bot_id).map_err(ErrorPayload::from)?;
                 let budget = compute_context_budget(&fresh_bot, &fresh_history);
                 Ok((saved, budget))

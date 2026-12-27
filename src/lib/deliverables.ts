@@ -31,11 +31,14 @@ export function parseCsv(text: string) {
 
 export function outputPaths(answer: string, targets: string[]) {
   const paths = new Set<string>();
-  function add(path: string) {
+  const brainFiles = new Set(["skill.md", "memory.md", "agents.md"]);
+  function add(path: string, fromTool = false) {
     path = path.trim().replaceAll("\\", "/").replace(/^\.\//, "");
-    if (path && !/[:\r\n]|^\/|\.\./.test(path) && /\.(html|md|csv)$/i.test(path)) paths.add(path);
+    if (!path || /[:\r\n]|^\/|(?:^|\/)\.\.(?:\/|$)/.test(path) || !/\.(html|md|csv)$/i.test(path)) return;
+    if (!fromTool && brainFiles.has(path.toLowerCase())) return;
+    paths.add(path);
   }
-  targets.forEach(add);
+  targets.forEach((t) => add(t, true));
   const plain = answer.replace(/\x60\x60\x60[\s\S]*?\x60\x60\x60/g, "").replace(
     /\x60([^\x60\n]+)\x60|\]\(([^)\n]+)\)/g,
     (_, code, link) => { add(code ?? link); return " "; },
