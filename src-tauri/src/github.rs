@@ -17,11 +17,22 @@ static POLL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Watch {
     pub(crate) bot: String,
+    #[serde(default)]
+    access: Access,
     repo: String,
     since: String,
     cursor: u64,
     draft: Option<Draft>,
     notice: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    Off,
+    ReadOnly,
+    WritesAskFirst,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
@@ -222,7 +233,7 @@ async fn poll(state: &AppState) -> Result<()> {
     let Some(old) = load(&state.data_dir)? else {
         return Ok(());
     };
-    if old.draft.is_some() {
+    if old.access == Access::Off || old.draft.is_some() {
         return Ok(());
     }
     let mut w = old.clone();
@@ -287,17 +298,62 @@ pub async fn github_watch(
         return replace(&state.data_dir, Some(&w), None);
     }
     validate(&repo)?;
-    model(&state, config(&state, &bot)?)?;
+    config(&state, &bot)?;
     let (cursor, _) = scan(&client()?, API, &repo, None).await?;
     let w = Watch {
         bot,
+        access: Access::Off,
         repo,
         cursor,
         since: chrono::Utc::now().to_rfc3339(),
         draft: None,
-        notice: "Watching for new issues".into(),
+        notice: "Ready to watch for new issues".into(),
     };
     replace(&state.data_dir, None, Some(&w))
+}
+
+#[tauri::command]
+pub fn github_set_access(
+    state: State<'_, AppState>,
+    previous: Watch,
+    access: Access,
+) -> Result<()> {
+    if previous.draft.as_ref().is_some_and(|draft| draft.sending) {
+        return Err("Resolve the posting result in chat first.".into());
+    }
+    if access != Access::Off {
+        model(&state, config(&state, &previous.bot)?)?;
+    }
+    let mut next = previous.clone();
+    next.access = access;
+    replace(&state.data_dir, Some(&previous), Some(&next))
+}
+
+#[tauri::command]
+pub async fn github_test(state: State<'_, AppState>) -> Result<String> {
+    let w = load(&state.data_dir)?.ok_or("Connect a repository first.")?;
+    let key = entry(&w.repo)?;
+    let (request, authenticated) = {
+        let request = client()?.get(format!("{API}/{}/issues?per_page=1", w.repo));
+        match key.get_password() {
+            Ok(token) => (request.bearer_auth(token), true),
+            Err(keyring::Error::NoEntry) => (request, false),
+            Err(_) => return Err("Could not read the saved GitHub token.".into()),
+        }
+    };
+    let response = request.send().await.map_err(|_| "Cannot reach GitHub.")?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "GitHub {}. Check repository access and token.",
+            response.status()
+        ));
+    }
+    Ok(if authenticated {
+        "Repository reachable with the saved token. Posting permission was not tested."
+    } else {
+        "Public repository reachable. Add a token to publish replies."
+    }
+    .into())
 }
 
 fn entry(repo: &str) -> Result<keyring::Entry> {
@@ -344,6 +400,9 @@ async fn post(
     token: &str,
     approved: impl FnOnce() -> Result<()>,
 ) -> Result<Watch> {
+    if w.access != Access::WritesAskFirst {
+        return Err("Enable Writes ask first for this bot before approving.".into());
+    }
     let d = w
         .draft
         .as_ref()
@@ -415,7 +474,6 @@ pub async fn github_decide(state: State<'_, AppState>, review: Watch, approve: b
         let notice = dismiss(&state.data_dir, &w)?;
         return audit(&state, &w, ApprovalOutcome::Denied, &notice);
     }
-    config(&state, &w.bot)?;
     let http = client()?;
     if d.sending {
         #[derive(Deserialize)]
@@ -438,9 +496,13 @@ pub async fn github_decide(state: State<'_, AppState>, review: Watch, approve: b
         replace(&state.data_dir, Some(&w), Some(&next))?;
         return audit(&state, &w, ApprovalOutcome::ApprovedOnce, &next.notice);
     }
+    if w.access != Access::WritesAskFirst {
+        return Err("Enable Writes ask first for this bot before approving.".into());
+    }
+    config(&state, &w.bot)?;
     let token = entry(&w.repo)?
         .get_password()
-        .map_err(|_| "Save a GitHub token in Routines first.")?;
+        .map_err(|_| "Save a GitHub token in Settings → Connectors first.")?;
     let done = post(&state.data_dir, &http, API, &w, &token, || {
         audit(&state, &w, ApprovalOutcome::ApprovedOnce, "approved")
     })

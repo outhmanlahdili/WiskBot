@@ -1866,6 +1866,7 @@ export function App() {
           runningRoutines={runningRoutines}
           runtime={activeBot ? routineStatus[activeBot.id] : undefined}
           onRoutineControl={handleRoutineControl}
+          onOpenConnectors={() => openSettings("connectors")}
           onClose={handleToggleInspector}
           onTabChange={setInspectorTab}
           onDirtyChange={setInspectorDirty}

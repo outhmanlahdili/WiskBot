@@ -44,6 +44,7 @@ import type {
 import { ProviderLogo } from "./ProviderLogo";
 import { CustomProviderForm } from "./settings/CustomProviderForm";
 import { McpServersSection } from "./settings/McpServersSection";
+import { GitHubWorkflow } from "./GitHubWorkflow";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
   Dialog,
@@ -62,6 +63,7 @@ export type SettingsSection =
   | "general"
   | "appearance"
   | "providers"
+  | "connectors"
   | "mcp"
   | "daemon"
   | "workspace"
@@ -168,6 +170,13 @@ export const NAV_ITEMS: Array<{
     label: "Providers & Keys",
     keywords:
       "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key credential url models",
+    group: "bots",
+    icon: SolidPlug,
+  },
+  {
+    id: "connectors",
+    label: "Connectors",
+    keywords: "integration github repo issue token account connect",
     group: "bots",
     icon: SolidPlug,
   },
@@ -320,6 +329,7 @@ export function SettingsModal({
     appearance: null,
     providers: null,
     mcp: null,
+    connectors: null,
     daemon: null,
     workspace: null,
     shortcuts: null,
@@ -1380,6 +1390,17 @@ export function SettingsModal({
                         </div>
                       </>
                     )}
+                  </section>
+                )}
+
+                {section === "connectors" && open && (
+                  <section id="settings-panel-connectors" role="tabpanel"
+                    aria-labelledby="settings-tab-connectors" className="settings-pane">
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">Connectors</h3>
+                      <p className="settings-pane__desc">Connect accounts and choose which bots can use them.</p>
+                    </header>
+                    <GitHubWorkflow view="settings" bots={bots.filter(bot => bot.execution_target === "local")} />
                   </section>
                 )}
 

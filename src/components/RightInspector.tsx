@@ -130,6 +130,7 @@ interface RightInspectorProps {
   runtime?: BotRoutineStatus;
   onRoutineControl: (botId: string, routineId?: string) => Promise<void>;
   onClose: () => void;
+  onOpenConnectors: () => void;
   onTabChange: (tab: InspectorTab) => void;
   onDirtyChange: (dirty: boolean) => void;
   onSaveConfig: (botId: string, update: UpdateBotConfigRequest) => Promise<boolean>;
@@ -156,6 +157,7 @@ export function RightInspector({
   runtime,
   onRoutineControl,
   onClose,
+  onOpenConnectors,
   onTabChange,
   onDirtyChange,
   onSaveConfig,
@@ -786,6 +788,17 @@ export function RightInspector({
               </div>
 
               <div className="inspector-block">
+                <span className="inspector-block__title">Connectors</span>
+                <div className="inspector-summary-group">
+                  <GitHubWorkflow key={bot.id} bot={bot.id} view="details" />
+                  <button type="button" className="inspector-summary-row" onClick={onOpenConnectors}>
+                    <span className="inspector-summary-row__label">Manage connectors</span>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="inspector-block">
                 <span className="inspector-block__title">Local brain</span>
                 <div className="inspector-summary-group" aria-label="Bot brain files and schedules">
                   <button
@@ -1268,7 +1281,7 @@ export function RightInspector({
           onSubmit={handleSaveDetails}
           onKeyDown={handleFormKeyDown}
         >
-          <GitHubWorkflow key={bot.id} bot={bot.id} settings />
+          <GitHubWorkflow key={bot.id} bot={bot.id} view="routines" />
           {!bot.config ? (
             <p className="field__hint">
               Repair <code>config.json</code> in the Files tab before managing routines.

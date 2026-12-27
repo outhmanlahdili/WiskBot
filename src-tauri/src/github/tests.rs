@@ -7,6 +7,36 @@ use std::{
 
 const ISSUE: &str = r#"{"number":8,"title":"Crash","body":"Opening a tab","state":"open"}"#;
 
+#[tokio::test]
+async fn legacy_and_read_only_watches_cannot_post() {
+    let mut watch: Watch = serde_json::from_value(serde_json::json!({
+        "bot": "wisk",
+        "repo": "org/project",
+        "since": "start",
+        "cursor": 8,
+        "notice": "",
+        "draft": { "number": 8, "title": "Crash", "body": "Which version?", "sending": false },
+    }))
+    .unwrap();
+    assert_eq!(watch.access, Access::Off);
+    for access in [Access::Off, Access::ReadOnly] {
+        watch.access = access;
+        let result = post(
+            Path::new(""),
+            &client().unwrap(),
+            "invalid URL",
+            &watch,
+            "unused",
+            || panic!("Posting must be blocked before approval is recorded."),
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err(),
+            "Enable Writes ask first for this bot before approving."
+        );
+    }
+}
+
 // One request per connection so the exact order and number of writes are checked.
 fn mock(steps: Vec<(&'static str, u16, String)>) -> (String, std::thread::JoinHandle<()>) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -107,6 +137,7 @@ async fn detect_draft_reload_and_approve_once() {
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     let review = Watch {
+        access: Access::WritesAskFirst,
         bot: "wisk".into(),
         repo: repo.into(),
         since: "start".into(),
@@ -146,6 +177,7 @@ async fn rejection_and_uncertain_post_never_resend() {
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     let mut w = Watch {
+        access: Access::WritesAskFirst,
         bot: "wisk".into(),
         repo: "org/project".into(),
         since: "start".into(),

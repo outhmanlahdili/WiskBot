@@ -109,6 +109,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             github::github_status,
             github::github_watch,
+            github::github_set_access,
+            github::github_test,
             github::github_check,
             github::github_decide,
             github::github_token,
