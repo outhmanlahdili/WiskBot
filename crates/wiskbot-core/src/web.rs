@@ -271,80 +271,6 @@ fn format_search_results(results: Vec<(String, String, String)>) -> String {
     out.trim().to_string()
 }
 
-fn extract_xml_tag(block: &str, tag: &str) -> String {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let Some(start) = block.find(&open) else {
-        return String::new();
-    };
-    let after = &block[start + open.len()..];
-    let Some(end) = after.find(&close) else {
-        return String::new();
-    };
-    let inner = after[..end].trim();
-    let stripped = inner
-        .strip_prefix("<![CDATA[")
-        .and_then(|s| s.strip_suffix("]]>"))
-        .unwrap_or(inner);
-    decode_html_entities(&strip_tags(stripped)).trim().to_string()
-}
-
-pub(crate) fn parse_bing_rss(xml: &str, limit: usize) -> Vec<(String, String, String)> {
-    let mut results = Vec::new();
-    let mut rest = xml;
-    while results.len() < limit {
-        let Some(start) = rest.find("<item>") else {
-            break;
-        };
-        let after = &rest[start + 6..];
-        let Some(end) = after.find("</item>") else {
-            break;
-        };
-        let item = &after[..end];
-        rest = &after[end + 7..];
-
-        let title = extract_xml_tag(item, "title");
-        let link = extract_xml_tag(item, "link");
-        let snippet = extract_xml_tag(item, "description");
-        if title.is_empty() || link.is_empty() {
-            continue;
-        }
-        if validate_public_web_url(&link).is_err() {
-            continue;
-        }
-        results.push((title, link, snippet));
-    }
-    results
-}
-
-async fn search_bing_rss(
-    query: &str,
-    limit: usize,
-    cancel: &CancellationToken,
-) -> Result<Vec<(String, String, String)>, CoreError> {
-    let client = web_http_client()?;
-    let mut url = Url::parse("https://www.bing.com/search").expect("static bing url");
-    url.query_pairs_mut()
-        .append_pair("format", "rss")
-        .append_pair("q", query);
-
-    let resp = tokio::select! {
-        _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-        res = client.get(url).header("Accept", "application/rss+xml, application/xml, text/xml").send() => res.map_err(|e| {
-            CoreError::Validation(format!("Bing RSS fallback failed: {}", e.without_url()))
-        })?,
-    };
-    if !resp.status().is_success() {
-        return Err(CoreError::Validation(format!(
-            "Bing RSS fallback returned HTTP {}",
-            resp.status().as_u16()
-        )));
-    }
-    let (bytes, _) = read_bounded_bytes(resp, 512 * 1024, cancel).await?;
-    let xml = String::from_utf8_lossy(&bytes);
-    Ok(parse_bing_rss(&xml, limit))
-}
-
 async fn search_duckduckgo(
     query: &str,
     limit: usize,
@@ -354,42 +280,37 @@ async fn search_duckduckgo(
     let mut url = Url::parse("https://html.duckduckgo.com/html/").expect("static ddg url");
     url.query_pairs_mut().append_pair("q", query);
 
-    let ddg_res = tokio::select! {
+    let resp = tokio::select! {
         _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-        res = client.get(url).header("Accept", "text/html").send() => res,
+        res = client
+            .get(url)
+            .header("Accept", "text/html")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .send() => res.map_err(|e| {
+            CoreError::Validation(format!("Web search failed: {}", e.without_url()))
+        })?,
     };
-
-    let mut ddg_rate_limited = false;
-    if let Ok(resp) = ddg_res {
-        let status = resp.status().as_u16();
-        if status == 202 || status == 429 {
-            ddg_rate_limited = true;
-        } else if resp.status().is_success() {
-            let (bytes, _) = read_bounded_bytes(resp, 512 * 1024, cancel).await?;
-            let html = String::from_utf8_lossy(&bytes);
-            let results = parse_duckduckgo_html(&html, limit);
-            if !results.is_empty() {
-                return Ok(format_search_results(results));
-            }
-        }
+    let status = resp.status().as_u16();
+    if status == 202 || status == 429 {
+        return Err(CoreError::Validation(
+            "DuckDuckGo temporarily rate-limited web_search (HTTP 202/429). Do not immediately retry web_search; instead use web_browse or web_fetch directly on relevant public websites, or set a free TAVILY_API_KEY.".to_string(),
+        ));
+    }
+    if !resp.status().is_success() {
+        return Err(CoreError::Validation(format!(
+            "Web search returned HTTP {status}"
+        )));
+    }
+    let (bytes, _) = read_bounded_bytes(resp, 512 * 1024, cancel).await?;
+    let html = String::from_utf8_lossy(&bytes);
+    let results = parse_duckduckgo_html(&html, limit);
+    if results.is_empty() {
+        return Ok(format!(
+            "No web results extracted for '{query}'. Try web_browse/web_fetch on a direct public URL or rephrase the query."
+        ));
     }
 
-    // Automatic 0-DH fallback to Bing RSS when DuckDuckGo rate-limits (HTTP 202/429) or returns empty.
-    if let Ok(bing_results) = search_bing_rss(query, limit, cancel).await {
-        if !bing_results.is_empty() {
-            return Ok(format_search_results(bing_results));
-        }
-    }
-
-    if ddg_rate_limited {
-        Err(CoreError::Validation(
-            "Web search was temporarily rate-limited. Wait a few seconds and retry, or add a free TAVILY_API_KEY.".to_string(),
-        ))
-    } else {
-        Ok(format!(
-            "No web results extracted for '{query}'. Try rephrasing the search query."
-        ))
-    }
+    Ok(format_search_results(results))
 }
 
 /// Fetches a public URL over HTTP/HTTPS with SSRF protection and extracts clean readable text.
@@ -727,16 +648,6 @@ mod tests {
         assert_eq!(res[0].0, "Ryanair & Cheap Flights");
         assert_eq!(res[0].1, "https://www.ryanair.com/cheap-flights");
         assert!(res[0].2.contains("€29"));
-
-        let rss = r#"<rss><channel>
-            <item><title>CMN to MAD Deals</title><link>https://example.com/cmn-mad</link><description>From &#8364;39 direct.</description></item>
-            <item><title>Local</title><link>http://127.0.0.1/secret</link><description>Blocked</description></item>
-        </channel></rss>"#;
-        let bing = parse_bing_rss(rss, 5);
-        assert_eq!(bing.len(), 1);
-        assert_eq!(bing[0].0, "CMN to MAD Deals");
-        assert_eq!(bing[0].1, "https://example.com/cmn-mad");
-        assert!(bing[0].2.contains("€39"));
     }
 
     #[test]
