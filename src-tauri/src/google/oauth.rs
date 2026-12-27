@@ -340,6 +340,29 @@ async fn callback(
     }
 }
 
+fn build_authorize_url(
+    client_id: &str,
+    redirect: &str,
+    scope: &str,
+    challenge: &str,
+    state: &str,
+) -> Result<Url> {
+    let mut authorize = Url::parse("https://accounts.google.com/o/oauth2/v2/auth")
+        .map_err(|_| "Invalid Google sign-in endpoint.")?;
+    authorize
+        .query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", redirect)
+        .append_pair("response_type", "code")
+        .append_pair("scope", scope)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("code_challenge", challenge)
+        .append_pair("state", state)
+        .append_pair("access_type", "offline")
+        .append_pair("prompt", "consent");
+    Ok(authorize)
+}
+
 pub(super) async fn connect(
     client: &Client,
     service: Service,
@@ -371,19 +394,7 @@ pub(super) async fn connect(
     let state = nonce()?;
     let verifier = nonce()?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let mut authorize = Url::parse("https://accounts.google.com/o/oauth2/v2/auth")
-        .map_err(|_| "Invalid Google sign-in endpoint.")?;
-    authorize
-        .query_pairs_mut()
-        .append_pair("client_id", &app.client_id)
-        .append_pair("redirect_uri", &redirect)
-        .append_pair("response_type", "code")
-        .append_pair("scope", service.scope())
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("code_challenge", &challenge)
-        .append_pair("state", &state)
-        .append_pair("access_type", "offline")
-        .append_pair("prompt", "consent select_account");
+    let authorize = build_authorize_url(&app.client_id, &redirect, service.scope(), &challenge, &state)?;
 
     let cancel = CancellationToken::new();
     if let Ok(mut guard) = cancel_slot(service).lock() {
@@ -492,6 +503,23 @@ mod tests {
 
         assert!(parse_google_oauth_json(r#"{"installed":{"client_id":"bad.example.com","client_secret":"x"}}"#).is_err());
         assert!(parse_google_oauth_json("not json").is_err());
+    }
+
+    #[test]
+    fn authorize_url_has_no_plus_encoded_spaces_and_uses_pkce() {
+        let url = build_authorize_url(
+            "12345.apps.googleusercontent.com",
+            "http://127.0.0.1:54321/oauth/google/callback",
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "challenge123",
+            "state456",
+        )
+        .unwrap();
+        let s = url.as_str();
+        assert!(!s.contains('+'), "unexpected '+' in authorize URL: {s}");
+        assert!(s.contains("code_challenge_method=S256"));
+        assert!(s.contains("prompt=consent"));
+        assert!(s.contains("access_type=offline"));
     }
 
     #[test]
