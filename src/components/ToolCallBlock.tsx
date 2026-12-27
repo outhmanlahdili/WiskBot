@@ -71,6 +71,8 @@ export function formatActivityTarget(tool: string, preview: string): string | un
   switch (tool) {
     case "web_search":
       return parseFirstLine(trimmed, /^Query:\s*(.+)$/i);
+    case "browser":
+      return trimmed.replace(/^Browser /, "");
     case "web_browse":
     case "web_fetch": {
       const url = parseFirstLine(trimmed, /^URL:\s*(.+)$/i);
@@ -133,6 +135,7 @@ export function describeActiveTool(tool: string, preview: string): ActiveToolDis
   switch (tool) {
     case "web_search":
       return { verb: "Searching web", target, icon: Search };
+    case "browser":
     case "web_browse":
       return { verb: "Browsing page", target, icon: Search };
     case "web_fetch":
@@ -229,6 +232,7 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
       case "web_search":
         webSearches++;
         break;
+      case "browser":
       case "web_browse":
         pagesBrowsed++;
         break;
@@ -532,6 +536,7 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         notice,
       };
     }
+    case "browser":
     case "web_browse": {
       const url = parseFirstLine(record.arguments_preview, /^URL:\s*(.+)$/i);
       return {

@@ -9309,3 +9309,28 @@ textarea[data-slot="textarea"]:disabled {
 }
 
 
+
+.browser-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  max-width: 760px;
+  margin: 0 auto 10px;
+  padding: 8px 12px;
+  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  font: 500 13px var(--font-sans);
+  color: var(--text-primary);
+}
+
+.browser-controls__page {
+  display: flex;
+  align-items: center;
+  flex: 1 1 140px;
+  min-width: 0;
+  gap: 8px;
+}
+
+.browser-controls__page:hover { text-decoration: underline; }
+.browser-controls svg { flex-shrink: 0; }

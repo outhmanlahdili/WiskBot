@@ -169,6 +169,7 @@ pub enum ToolCall {
         #[serde(default)]
         max_chars: Option<usize>,
     },
+    Browser(crate::browser::BrowserAction),
     WebBrowse {
         url: String,
         #[serde(default)]
@@ -350,6 +351,7 @@ impl ToolCall {
             ToolCall::UpdateMemory { .. } => "update_memory",
             ToolCall::WebSearch { .. } => "web_search",
             ToolCall::WebFetch { .. } => "web_fetch",
+            ToolCall::Browser(_) => "browser",
             ToolCall::WebBrowse { .. } => "web_browse",
             ToolCall::McpCall { .. } => "mcp_call",
             ToolCall::UpdatePlan { .. } => "update_plan",
@@ -398,6 +400,7 @@ impl ToolCall {
             | ToolCall::CalendarListEvents { .. }
             | ToolCall::GmailListMessages { .. }
             | ToolCall::GmailReadMessage { .. } => ToolRiskLevel::Low,
+            ToolCall::Browser(_) => ToolRiskLevel::High,
             ToolCall::UpdateMemory { mode, .. } if mode == "replace" => ToolRiskLevel::High,
             ToolCall::UpdateMemory { .. } => ToolRiskLevel::Medium,
             ToolCall::WriteFile { .. }
@@ -592,6 +595,7 @@ impl ToolCall {
                 }
                 Ok(())
             }
+            ToolCall::Browser(action) => action.validate(),
             ToolCall::WebFetch { url, .. } => {
                 crate::web::validate_public_web_url(url)?;
                 Ok(())
@@ -887,6 +891,7 @@ impl ToolCall {
             }
             ToolCall::WebSearch { query, .. } => format!("Query: {query}"),
             ToolCall::WebFetch { url, .. } => format!("URL: {url}"),
+            ToolCall::Browser(action) => format!("Browser {}", action.name()),
             ToolCall::WebBrowse { url, .. } => format!("URL: {url}"),
             ToolCall::McpCall {
                 server_id,
@@ -1237,6 +1242,9 @@ pub fn evaluate_tool_policy_with_task(
             PermissionMode::Allow | PermissionMode::Ask => PolicyVerdict::RequireApproval {
                 allow_session_option: false,
             },
+        },
+        ToolCall::Browser(_) => PolicyVerdict::Deny {
+            reason: "Interactive browsing requires a local desktop chat.".into(),
         },
         ToolCall::WebSearch { .. }
         | ToolCall::WebFetch { .. }
@@ -1888,6 +1896,7 @@ pub fn execute_sync_tool(
         ToolCall::RunCommand { .. }
         | ToolCall::WebSearch { .. }
         | ToolCall::WebFetch { .. }
+        | ToolCall::Browser(_)
         | ToolCall::WebBrowse { .. }
         | ToolCall::McpCall { .. }
         | ToolCall::GithubListIssues { .. }

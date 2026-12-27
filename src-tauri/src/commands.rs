@@ -442,7 +442,7 @@ pub async fn save_memory(
 }
 
 #[tauri::command]
-pub async fn delete_bot(bot_id: String, state: State<'_, AppState>) -> Result<(), ErrorPayload> {
+pub async fn delete_bot(app: tauri::AppHandle, bot_id: String, state: State<'_, AppState>) -> Result<(), ErrorPayload> {
     if crate::github::github_status(state.clone())
         .map_err(CoreError::Validation)?
         .is_some_and(|watch| watch.watch.bot == bot_id)
@@ -451,6 +451,7 @@ pub async fn delete_bot(bot_id: String, state: State<'_, AppState>) -> Result<()
             "Stop watching GitHub in Routines before deleting this bot.".into(),
         ).into());
     }
+    crate::interactive::close(&app, &bot_id).await;
     let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
     if let Ok(mut guard) = state.session_allowed_reads.lock() {
         guard.remove(&bot_id);
@@ -1140,7 +1141,8 @@ impl ChatEvents<'_> {
             #[serde(flatten)]
             payload: T,
         }
-        self.app.emit(
+        self.app.emit_to(
+            "main",
             event,
             Envelope {
                 conversation_id: self.id,
@@ -1340,7 +1342,11 @@ pub async fn send_chat_message(
                             if in_room {
                                 perms.update_memory = wiskbot_core::PermissionMode::Deny;
                             }
-                            builtin_tool_specs_for_profile(&perms, capability_profile)
+                            let mut specs = builtin_tool_specs_for_profile(&perms, capability_profile);
+                            if !in_room && perms.network && c.execution_target == wiskbot_core::ExecutionTarget::Local {
+                                specs.push(wiskbot_core::browser::BrowserAction::spec());
+                            }
+                            specs
                         })
                         .unwrap_or_default(),
                 )
@@ -1600,7 +1606,12 @@ pub async fn send_chat_message(
                             .map(|s| s.contains(&bot_id_bg))
                             .unwrap_or(false);
 
-                        let verdict = if call.is_connector_tool() {
+                        let (ticket, browser_policy) = crate::interactive::review(
+                            &app, &bot_id_bg, room_turn.is_some(), &call,
+                        ).await;
+                        let verdict = if let Some(policy) = browser_policy {
+                            policy
+                        } else if call.is_connector_tool() {
                             crate::connectors::check_connector_tool_policy(
                                 &app.state::<AppState>(),
                                 &bot_id_bg,
@@ -1725,7 +1736,7 @@ pub async fn send_chat_message(
                                         stream_id: stream_id_bg.clone(),
                                         bot_id: bot_id_bg.clone(),
                                         tool: tool_name.clone(),
-                                        arguments_preview: args_preview.clone(),
+                                        arguments_preview: ticket.as_ref().map(|t| t.review()).unwrap_or_else(|| args_preview.clone()),
                                         risk_level,
                                         allow_session_option,
                                         allow_task_edits_option,
@@ -1787,6 +1798,7 @@ pub async fn send_chat_message(
                                     {
                                         ApprovalOutcome::Denied
                                     }
+                                    Ok(ApprovalDecision::AllowSession) if ticket.is_some() => ApprovalOutcome::Denied,
                                     Ok(ApprovalDecision::AllowSession) if call.is_read_only() => {
                                         if let Ok(mut s) = session_reads_bg.lock() {
                                             s.insert(bot_id_bg.clone());
@@ -1876,7 +1888,9 @@ pub async fn send_chat_message(
                             }
                         };
 
-                        let recheck_verdict = if call.is_connector_tool() {
+                        let recheck_verdict = if ticket.is_some() {
+                            crate::interactive::recheck(latest_perms.network)
+                        } else if call.is_connector_tool() {
                             crate::connectors::check_connector_tool_policy(
                                 &app.state::<AppState>(),
                                 &bot_id_bg,
@@ -1943,7 +1957,9 @@ pub async fn send_chat_message(
                             },
                         );
 
-                        let exec_res = if call.is_connector_tool() {
+                        let exec_res = if let Some(ticket) = ticket {
+                            ticket.execute(&app, &bot_id_bg, outcome).await
+                        } else if call.is_connector_tool() {
                             crate::connectors::execute_connector_tool(
                                 &app.state::<AppState>(),
                                 &bot_id_bg,
@@ -2184,7 +2200,12 @@ pub async fn send_chat_message(
                         .map(|s| s.contains(&bot_id_bg))
                         .unwrap_or(false);
 
-                    let verdict = if parsed.call.is_connector_tool() {
+                    let (ticket, browser_policy) = crate::interactive::review(
+                        &app, &bot_id_bg, room_turn.is_some(), &parsed.call,
+                    ).await;
+                    let verdict = if let Some(policy) = browser_policy {
+                        policy
+                    } else if parsed.call.is_connector_tool() {
                         crate::connectors::check_connector_tool_policy(
                             &app.state::<AppState>(),
                             &bot_id_bg,
@@ -2310,7 +2331,7 @@ pub async fn send_chat_message(
                                     stream_id: stream_id_bg.clone(),
                                     bot_id: bot_id_bg.clone(),
                                     tool: tool_name.clone(),
-                                    arguments_preview: args_preview.clone(),
+                                    arguments_preview: ticket.as_ref().map(|t| t.review()).unwrap_or_else(|| args_preview.clone()),
                                     risk_level,
                                     allow_session_option,
                                     allow_task_edits_option,
@@ -2363,7 +2384,7 @@ pub async fn send_chat_message(
 
                             match decision_res {
                                 Ok(ApprovalDecision::ApproveOnce) => ApprovalOutcome::ApprovedOnce,
-                                Ok(ApprovalDecision::AllowSession) if room_turn.is_some() => {
+                                Ok(ApprovalDecision::AllowSession) if room_turn.is_some() || ticket.is_some() => {
                                     ApprovalOutcome::Denied
                                 }
                                 Ok(ApprovalDecision::AllowSession)
@@ -2454,7 +2475,9 @@ pub async fn send_chat_message(
                         }
                     };
 
-                    let recheck_verdict = if parsed.call.is_connector_tool() {
+                    let recheck_verdict = if ticket.is_some() {
+                        crate::interactive::recheck(latest_perms.network)
+                    } else if parsed.call.is_connector_tool() {
                         crate::connectors::check_connector_tool_policy(
                             &app.state::<AppState>(),
                             &bot_id_bg,
@@ -2522,7 +2545,9 @@ pub async fn send_chat_message(
                         },
                     );
 
-                    let exec_res = if parsed.call.is_connector_tool() {
+                    let exec_res = if let Some(ticket) = ticket {
+                        ticket.execute(&app, &bot_id_bg, outcome).await
+                    } else if parsed.call.is_connector_tool() {
                         crate::connectors::execute_connector_tool(
                             &app.state::<AppState>(),
                             &bot_id_bg,
@@ -2978,7 +3003,7 @@ async fn log_audit_async(
         record.risk_level,
         record.decision,
         status_label.to_string(),
-        record.output.clone(),
+        if record.tool == "browser" { String::new() } else { record.output.clone() },
     );
     with_store(store, move |s| {
         s.append_audit_entry(&bot_id, &entry)

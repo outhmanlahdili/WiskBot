@@ -77,6 +77,7 @@ import { roomAddress } from "@/lib/rooms";
 import { RoomHandoff } from "./RoomHandoff";
 import { ApprovalCard } from "./ApprovalCard";
 import { GitHubWorkflow } from "./GitHubWorkflow";
+import { BrowserControls } from "./BrowserControls";
 import type { MoodFor } from "./bot-avatar/moods";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { InlineErrorCard } from "./InlineErrorCard";
@@ -1742,6 +1743,7 @@ export function CenterWorkspace({
       </div>
 
       <div className="composer-wrap">
+        {!room && bot && <BrowserControls key={`browser-${bot.id}`} bot={bot.id} />}
         {!room && bot && <GitHubWorkflow key={bot.id} bot={bot.id} onOpenConnectors={onOpenConnectors} />}
         {room && (
           <div className="room-members" role="group" aria-label="Address a room member">

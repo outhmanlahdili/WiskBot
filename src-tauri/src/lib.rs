@@ -1,6 +1,7 @@
 mod commands;
 mod connectors;
 mod github;
+mod interactive;
 mod google;
 mod daemon_client;
 mod local_scheduler;
@@ -111,7 +112,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(tray::on_window_event)
-        .invoke_handler(tauri::generate_handler![
+        .manage(interactive::Sessions::default())
+        .invoke_handler({
+            let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            interactive::browser_control,
             github::github_status,
             github::github_update_draft,
             github::oauth::github_oauth_app_status,
@@ -206,7 +210,12 @@ pub fn run() {
             commands::list_queued_approvals,
             commands::resolve_queued_approval,
             commands::validate_schedule_expression,
-        ])
+            ];
+            move |invoke| {
+                // External browser windows must never call WiskBot commands.
+                invoke.message.webview().label() == "main" && dispatch(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building WiskBot desktop application")
         .run(|app, event| {
