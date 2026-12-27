@@ -229,14 +229,13 @@ pub(crate) fn extract_top_links(html: &str, base_url: &Url, max_links: usize) ->
     out
 }
 
-/// Renders a public JavaScript webpage using a local headless Chromium browser in a disposable
-/// temporary profile, returning extracted readable text and top links.
-pub async fn execute_web_browse(
+/// Low-level SSRF-guarded helper that renders a public URL in an isolated headless browser
+/// profile and returns its raw rendered DOM HTML + detected browser name.
+pub(crate) async fn dump_public_page_dom(
     raw_url: &str,
-    wait_ms: Option<u64>,
-    max_chars: Option<usize>,
+    wait_ms: u64,
     cancel: CancellationToken,
-) -> Result<String, CoreError> {
+) -> Result<(String, Url, String), CoreError> {
     if cancel.is_cancelled() {
         return Err(CoreError::Cancelled);
     }
@@ -252,11 +251,7 @@ pub async fn execute_web_browse(
     };
     let browser_name = browser.name.unwrap_or_else(|| "Browser".to_string());
 
-    let wait_budget = wait_ms.unwrap_or(DEFAULT_WAIT_MS).clamp(MIN_WAIT_MS, MAX_WAIT_MS);
-    let char_limit = max_chars
-        .unwrap_or(DEFAULT_MAX_CHARS)
-        .clamp(MIN_MAX_CHARS, HARD_MAX_CHARS);
-
+    let wait_budget = wait_ms.clamp(MIN_WAIT_MS, MAX_WAIT_MS);
     let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let profile_dir =
         std::env::temp_dir().join(format!("wiskbot-browse-{}-{seq}", std::process::id()));
@@ -274,6 +269,24 @@ pub async fn execute_web_browse(
         cancel,
     )
     .await?;
+
+    Ok((dom, url, browser_name))
+}
+
+/// Renders a public JavaScript webpage using a local headless Chromium browser in a disposable
+/// temporary profile, returning extracted readable text and top links.
+pub async fn execute_web_browse(
+    raw_url: &str,
+    wait_ms: Option<u64>,
+    max_chars: Option<usize>,
+    cancel: CancellationToken,
+) -> Result<String, CoreError> {
+    let wait_budget = wait_ms.unwrap_or(DEFAULT_WAIT_MS).clamp(MIN_WAIT_MS, MAX_WAIT_MS);
+    let char_limit = max_chars
+        .unwrap_or(DEFAULT_MAX_CHARS)
+        .clamp(MIN_MAX_CHARS, HARD_MAX_CHARS);
+
+    let (dom, url, browser_name) = dump_public_page_dom(raw_url, wait_budget, cancel).await?;
 
     let readable = html_to_readable_text(&dom);
     let links = extract_top_links(&dom, &url, MAX_EXTRACTED_LINKS);

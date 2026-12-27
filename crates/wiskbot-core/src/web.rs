@@ -271,6 +271,88 @@ fn format_search_results(results: Vec<(String, String, String)>) -> String {
     out.trim().to_string()
 }
 
+/// Parses Bing SERP `<li class="b_algo">` blocks rendered by the local headless browser.
+pub(crate) fn parse_bing_serp_html(html: &str, limit: usize) -> Vec<(String, String, String)> {
+    let mut results = Vec::new();
+    let mut seen_urls = std::collections::HashSet::new();
+    let mut rest = html;
+
+    while results.len() < limit {
+        let Some(start) = rest.find("<li class=\"b_algo\"") else {
+            break;
+        };
+        let after = &rest[start + 18..];
+        let end = after.find("</li>").unwrap_or(after.len());
+        let block = &after[..end];
+        rest = if end < after.len() {
+            &after[end + 5..]
+        } else {
+            ""
+        };
+
+        let Some(h2_start) = block.find("<h2") else {
+            continue;
+        };
+        let h2_after = &block[h2_start..];
+        let Some(h2_end) = h2_after.find("</h2>") else {
+            continue;
+        };
+        let h2_block = &h2_after[..h2_end];
+
+        let Some(href_idx) = h2_block.find("href=\"") else {
+            continue;
+        };
+        let url_start = href_idx + 6;
+        let Some(url_end) = h2_block[url_start..].find('"') else {
+            continue;
+        };
+        let link = decode_html_entities(&h2_block[url_start..url_start + url_end]);
+        if validate_public_web_url(&link).is_err() || !seen_urls.insert(link.clone()) {
+            continue;
+        }
+
+        let title = decode_html_entities(&strip_tags(h2_block))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if title.is_empty() {
+            continue;
+        }
+
+        let snippet = block
+            .find("<p")
+            .and_then(|p_idx| {
+                let p_after = &block[p_idx..];
+                let gt = p_after.find('>')?;
+                let p_body = &p_after[gt + 1..];
+                let p_end = p_body.find("</p>")?;
+                Some(
+                    decode_html_entities(&strip_tags(&p_body[..p_end]))
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            })
+            .unwrap_or_default();
+
+        results.push((title, link, snippet));
+    }
+
+    results
+}
+
+async fn search_bing_via_browser(
+    query: &str,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<(String, String, String)>, CoreError> {
+    let mut url = Url::parse("https://www.bing.com/search").expect("static bing url");
+    url.query_pairs_mut().append_pair("q", query);
+    let (dom, _, _) =
+        crate::browser::dump_public_page_dom(url.as_str(), 5_500, cancel.clone()).await?;
+    Ok(parse_bing_serp_html(&dom, limit))
+}
+
 async fn search_duckduckgo(
     query: &str,
     limit: usize,
@@ -280,37 +362,46 @@ async fn search_duckduckgo(
     let mut url = Url::parse("https://html.duckduckgo.com/html/").expect("static ddg url");
     url.query_pairs_mut().append_pair("q", query);
 
-    let resp = tokio::select! {
+    let ddg_res = tokio::select! {
         _ = cancel.cancelled() => return Err(CoreError::Cancelled),
         res = client
             .get(url)
             .header("Accept", "text/html")
             .header("Accept-Language", "en-US,en;q=0.9")
-            .send() => res.map_err(|e| {
-            CoreError::Validation(format!("Web search failed: {}", e.without_url()))
-        })?,
+            .send() => res,
     };
-    let status = resp.status().as_u16();
-    if status == 202 || status == 429 {
-        return Err(CoreError::Validation(
-            "DuckDuckGo temporarily rate-limited web_search (HTTP 202/429). Do not immediately retry web_search; instead use web_browse or web_fetch directly on relevant public websites, or set a free TAVILY_API_KEY.".to_string(),
-        ));
-    }
-    if !resp.status().is_success() {
-        return Err(CoreError::Validation(format!(
-            "Web search returned HTTP {status}"
-        )));
-    }
-    let (bytes, _) = read_bounded_bytes(resp, 512 * 1024, cancel).await?;
-    let html = String::from_utf8_lossy(&bytes);
-    let results = parse_duckduckgo_html(&html, limit);
-    if results.is_empty() {
-        return Ok(format!(
-            "No web results extracted for '{query}'. Try web_browse/web_fetch on a direct public URL or rephrase the query."
-        ));
+
+    let mut ddg_rate_limited = false;
+    if let Ok(resp) = ddg_res {
+        let status = resp.status().as_u16();
+        if status == 202 || status == 429 {
+            ddg_rate_limited = true;
+        } else if resp.status().is_success() {
+            let (bytes, _) = read_bounded_bytes(resp, 512 * 1024, cancel).await?;
+            let html = String::from_utf8_lossy(&bytes);
+            let results = parse_duckduckgo_html(&html, limit);
+            if !results.is_empty() {
+                return Ok(format_search_results(results));
+            }
+        }
     }
 
-    Ok(format_search_results(results))
+    // Automatic 0-DH fallback: render Bing search in the local headless browser (real TLS/JS, no HTTP 202).
+    if let Ok(browser_results) = search_bing_via_browser(query, limit, cancel).await {
+        if !browser_results.is_empty() {
+            return Ok(format_search_results(browser_results));
+        }
+    }
+
+    if ddg_rate_limited {
+        Err(CoreError::Validation(
+            "DuckDuckGo temporarily rate-limited web_search (HTTP 202/429) and local browser fallback returned no results. Try web_browse/web_fetch on a direct URL, or set a free TAVILY_API_KEY.".to_string(),
+        ))
+    } else {
+        Ok(format!(
+            "No web results extracted for '{query}'. Try web_browse/web_fetch on a direct public URL or rephrase the query."
+        ))
+    }
 }
 
 /// Fetches a public URL over HTTP/HTTPS with SSRF protection and extracts clean readable text.
@@ -648,6 +739,16 @@ mod tests {
         assert_eq!(res[0].0, "Ryanair & Cheap Flights");
         assert_eq!(res[0].1, "https://www.ryanair.com/cheap-flights");
         assert!(res[0].2.contains("€29"));
+
+        let bing_html = r#"
+          <li class="b_algo" data-id=""><h2><a target="_blank" href="https://inwi.ma/"><strong>Inwi</strong> Maroc &amp; Offres</a></h2><p>Des offres fibre et 5G.</p></li>
+          <li class="b_algo"><h2><a href="http://127.0.0.1/bad">Local</a></h2><p>Skip</p></li>
+        "#;
+        let bing_res = parse_bing_serp_html(bing_html, 5);
+        assert_eq!(bing_res.len(), 1);
+        assert_eq!(bing_res[0].0, "Inwi Maroc & Offres");
+        assert_eq!(bing_res[0].1, "https://inwi.ma/");
+        assert_eq!(bing_res[0].2, "Des offres fibre et 5G.");
     }
 
     #[test]
