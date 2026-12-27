@@ -2,6 +2,7 @@ mod commands;
 mod github;
 mod daemon_client;
 mod local_scheduler;
+mod notion;
 mod secrets;
 mod tray;
 
@@ -108,6 +109,12 @@ pub fn run() {
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
             github::github_status,
+            notion::notion_status,
+            notion::notion_save,
+            notion::notion_forget_token,
+            notion::notion_set_access,
+            notion::notion_test,
+            notion::notion_summarize,
             github::github_posting_ready,
             github::github_watch,
             github::github_set_access,

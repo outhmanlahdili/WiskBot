@@ -285,6 +285,8 @@ pub struct BotConfig {
     pub execution_target: ExecutionTarget,
     #[serde(default)]
     pub model: ModelSettings,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notion_read_only: bool,
     #[serde(default)]
     pub permissions: ToolPermissions,
     #[serde(default)]

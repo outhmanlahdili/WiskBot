@@ -45,6 +45,7 @@ import { ProviderLogo } from "./ProviderLogo";
 import { CustomProviderForm } from "./settings/CustomProviderForm";
 import { McpServersSection } from "./settings/McpServersSection";
 import { GitHubWorkflow } from "./GitHubWorkflow";
+import { NotionConnector } from "./NotionConnector";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
   Dialog,
@@ -176,7 +177,7 @@ export const NAV_ITEMS: Array<{
   {
     id: "connectors",
     label: "Connectors",
-    keywords: "integration github repo issue token account connect",
+    keywords: "integration github notion repo issue page token account connect",
     group: "bots",
     icon: SolidPlug,
   },
@@ -1401,6 +1402,7 @@ export function SettingsModal({
                       <p className="settings-pane__desc">Connect accounts and choose which bots can use them.</p>
                     </header>
                     <GitHubWorkflow view="settings" bots={bots.filter(bot => bot.execution_target === "local")} />
+                    <NotionConnector />
                   </section>
                 )}
 

@@ -334,6 +334,7 @@ mod tests {
             folder_path: "bots/code".to_string(),
             status: BotLoadStatus::Ok,
             config: Some(BotConfig {
+                notion_read_only: false,
                 schema_version: 1,
                 id: "code".to_string(),
                 name: "Code".to_string(),

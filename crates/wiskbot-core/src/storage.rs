@@ -286,6 +286,7 @@ impl BotStore {
             role: role.clone(),
             execution_target,
             model: ModelSettings::default(),
+            notion_read_only: false,
             permissions: ToolPermissions::default(),
             schedule: ScheduleConfig::default(),
             created_at: now.clone(),
@@ -382,6 +383,7 @@ impl BotStore {
                 role,
                 execution_target: update.execution_target,
                 model: update.model,
+                notion_read_only: existing_cfg.notion_read_only,
                 permissions: update.permissions,
                 schedule: merged_schedule,
                 created_at: existing_cfg.created_at.clone(),
@@ -400,6 +402,32 @@ impl BotStore {
 
             write_string_safely(&bot_dir.join(CONFIG_FILE), &format!("{serialized}\n"))?;
             self.get_bot(bot_id)
+        })
+    }
+
+    /// Update the connector grant without overwriting other bot settings.
+    pub fn set_notion_read_only(&self, bot_id: &str, enabled: bool) -> Result<(), CoreError> {
+        let dir = safe_bot_dir(&self.bots_dir, bot_id)?;
+        ensure_contained_bot_dir(&self.bots_dir, &dir, bot_id)?;
+        with_file_lock(&dir.join(".wiskbot.lock"), || {
+            let bot = self.get_bot(bot_id)?;
+            let config = bot
+                .config
+                .ok_or_else(|| CoreError::Validation("Repair bot configuration first.".into()))?;
+            if config.schema_version > CURRENT_SCHEMA_VERSION {
+                return Err(CoreError::Validation(
+                    "This bot uses a newer config version.".into(),
+                ));
+            }
+            if enabled && config.execution_target != ExecutionTarget::Local {
+                return Err(CoreError::Validation("Notion requires a local bot.".into()));
+            }
+            let mut json: serde_json::Value = serde_json::from_str(&bot.raw_config)
+                .map_err(|e| CoreError::Validation(e.to_string()))?;
+            json["notion_read_only"] = enabled.into();
+            let json = serde_json::to_string_pretty(&json)
+                .map_err(|e| CoreError::Validation(e.to_string()))?;
+            write_string_safely(&dir.join(CONFIG_FILE), &format!("{json}\n"))
         })
     }
 

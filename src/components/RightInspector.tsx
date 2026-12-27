@@ -44,6 +44,7 @@ import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { GitHubWorkflow } from "./GitHubWorkflow";
+import { NotionConnector } from "./NotionConnector";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import {
   Select,
@@ -791,6 +792,7 @@ export function RightInspector({
                 <span className="inspector-block__title">Connectors</span>
                 <div className="inspector-summary-group">
                   <GitHubWorkflow key={bot.id} bot={bot.id} view="details" />
+                  <NotionConnector key={`notion-${bot.id}`} bot={bot.id} />
                   <button type="button" className="inspector-summary-row" onClick={onOpenConnectors}>
                     <span className="inspector-summary-row__label">Manage connectors</span>
                     <ChevronRight size={14} aria-hidden="true" />
