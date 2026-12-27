@@ -156,12 +156,12 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
 
     if profile.compact_prompt {
         format!(
-            "## Local Tools\nCall one tool at a time using native tool calling or a ```wiskbot_tool JSON block (paths relative to workspace):\n{}",
+            "## Local Tools\nCall one tool at a time using native tool calling or a ```wiskbot_tool JSON block (paths relative to workspace). Do not ask for permission in plain text first — call approval-gated tools directly so WiskBot shows the approval card:\n{}",
             available.join("\n")
         )
     } else {
         format!(
-            "## Local Tools\nUse your native tool-calling capability when available (you may call multiple tools in one step). For multi-step tasks (3+ steps), share progress with `update_plan`. If native tool calling is unavailable, emit a fenced `wiskbot_tool` JSON block and stop:\n```wiskbot_tool\n{{\"tool\":\"read_file\",\"arguments\":{{\"path\":\"README.md\"}}}}\n```\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
+            "## Local Tools\nUse your native tool-calling capability when available (you may call multiple tools in one step). Do not ask for permission in plain text before calling approval-gated tools (like `write_file`, `edit_file`, `run_command`, `update_memory`, `gmail_send_message`, or `github_comment_issue`) — call the tool directly and WiskBot will show the inline approval card automatically. For multi-step tasks (3+ steps), share progress with `update_plan`. If native tool calling is unavailable, emit a fenced `wiskbot_tool` JSON block and stop:\n```wiskbot_tool\n{{\"tool\":\"read_file\",\"arguments\":{{\"path\":\"README.md\"}}}}\n```\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
             available.join("\n")
         )
     }

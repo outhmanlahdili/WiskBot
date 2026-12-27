@@ -125,12 +125,56 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
 export function Deliverables({ botId, tools, answer }: {
   botId?: string; tools?: ToolCallRecord[]; answer: string;
 }) {
-  if (!botId || !isTauriRuntime()) return null;
-  const targets = (tools ?? []).filter(t => t.ok && ["write_file", "read_file", "edit_file"].includes(t.tool))
-    .map(t => describeTool(t).target?.replace(/ \((?:lines |from line |up to line )[\d-]+\)$/, "") ?? "");
-  const paths = outputPaths(answer, targets);
-  if (!paths.length) return null;
-  return <div className="output-links">{paths.map(relativePath =>
+  const toolTargets = useMemo(
+    () =>
+      (tools ?? [])
+        .filter((t) => t.ok && ["write_file", "read_file", "edit_file"].includes(t.tool))
+        .map((t) => describeTool(t).target?.replace(/ \((?:lines |from line |up to line )[\d-]+\)$/, "") ?? ""),
+    [tools],
+  );
+  const candidatePaths = useMemo(() => outputPaths(answer, toolTargets), [answer, toolTargets]);
+  const confirmedSet = useMemo(
+    () => new Set(outputPaths("", toolTargets).map((p) => p.toLowerCase())),
+    [toolTargets],
+  );
+  const [verifiedPaths, setVerifiedPaths] = useState<string[]>(() =>
+    candidatePaths.filter((p) => confirmedSet.has(p.toLowerCase())),
+  );
+
+  useEffect(() => {
+    if (!botId || !isTauriRuntime() || candidatePaths.length === 0) {
+      setVerifiedPaths([]);
+      return;
+    }
+    const immediate = candidatePaths.filter((p) => confirmedSet.has(p.toLowerCase()));
+    const unverified = candidatePaths.filter((p) => !confirmedSet.has(p.toLowerCase()));
+    setVerifiedPaths(immediate);
+    if (unverified.length === 0) return;
+
+    let cancelled = false;
+    void Promise.all(
+      unverified.map(async (relativePath) => {
+        try {
+          await invoke("preview_output", { botId, relativePath });
+          return relativePath;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((found) => {
+      if (cancelled) return;
+      const existing = found.filter((p): p is string => p !== null);
+      if (existing.length === 0) return;
+      const keep = new Set([...immediate, ...existing].map((p) => p.toLowerCase()));
+      setVerifiedPaths(candidatePaths.filter((p) => keep.has(p.toLowerCase())));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, candidatePaths, confirmedSet]);
+
+  if (!botId || !isTauriRuntime() || verifiedPaths.length === 0) return null;
+  return <div className="output-links">{verifiedPaths.map(relativePath =>
     <Dialog key={botId + "/" + relativePath}>
       <DialogTrigger className="output-chip" title={relativePath}>
         <FileText size={17} aria-hidden="true" /><span className="truncate">{relativePath}</span><small>Preview</small>
