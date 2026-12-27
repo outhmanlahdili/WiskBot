@@ -121,13 +121,16 @@ export function deriveWorkingPhase({
   }
   if (streamingTools.length > 0) {
     const lastTool = streamingTools[streamingTools.length - 1].tool.toLowerCase();
+    if (lastTool === "web_search" || lastTool === "web_browse" || lastTool === "web_fetch") {
+      return "Reviewing results";
+    }
     if (lastTool === "read_file" || lastTool === "list_dir") {
       return "Reading context";
     }
     if (lastTool === "update_memory") {
       return "Updating memory";
     }
-    return "Reading tool result";
+    return "Reviewing results";
   }
   return "Thinking";
 }

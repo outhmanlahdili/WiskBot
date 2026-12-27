@@ -2162,12 +2162,210 @@ button.creator-preview__avatar-btn:not([data-slot]):focus-visible {
   overflow-y: auto;
 }
 
+/* Native Single-Line Morphing Activity Ticker & Collapsible Step Timeline */
+.activity-ticker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  max-width: min(68ch, 100%);
+}
+
+.chat-msg__assistant-content > .activity-ticker:first-child {
+  padding-top: 8px;
+}
+
+.activity-ticker + * {
+  margin-top: 6px;
+}
+
+.activity-ticker__row,
+.activity-ticker__trigger {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 2px 6px 2px 4px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  outline: none;
+}
+
+.activity-ticker__row {
+  padding-left: 14px;
+}
+
+.activity-ticker__trigger {
+  padding-left: 14px;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+.activity-ticker__trigger:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.activity-ticker__trigger:hover .activity-ticker__chevron {
+  color: var(--text-secondary);
+}
+
+.activity-ticker__trigger:focus {
+  outline: none;
+}
+
+.activity-ticker__trigger:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.activity-ticker__morph {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  animation: activityBlurMorph 260ms var(--ease-out) both;
+  will-change: transform, opacity, filter;
+}
+
+@keyframes activityBlurMorph {
+  0% {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translate3d(0, 5px, 0);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes activityFadeReduced {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.activity-ticker__icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.activity-ticker__verb {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.activity-ticker__target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 34ch;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.activity-ticker__meta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-ticker__issue {
+  color: var(--warning-text);
+}
+
+.activity-ticker__chevron {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  transition:
+    transform 170ms var(--ease-out),
+    color 130ms var(--ease-out);
+}
+
+.activity-ticker[data-open="true"] .activity-ticker__chevron {
+  transform: rotate(90deg);
+}
+
+.activity-timeline {
+  width: 100%;
+  margin: 4px 0 8px 18px;
+  padding: 4px 0 4px 12px;
+  border-left: 1.5px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  animation: activityTimelineIn 180ms var(--ease-out) both;
+}
+
+@keyframes activityTimelineIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -3px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.activity-timeline__live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 2px 4px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .thinking-status__label--shimmer {
     animation: none;
     background: none;
     color: var(--text-secondary);
     -webkit-text-fill-color: currentColor;
+  }
+
+  .activity-ticker__morph {
+    animation: activityFadeReduced 120ms ease-out both;
+    filter: none;
+    transform: none;
+    will-change: auto;
+  }
+
+  .activity-timeline {
+    animation: none;
   }
 }
 
@@ -6698,6 +6896,10 @@ button.reaction-pill:hover,
 
 .workspace-shell[data-density="compact"] .thinking-status {
   padding: 7px 0 0 13px;
+}
+
+.workspace-shell[data-density="compact"] .chat-msg__assistant-content > .activity-ticker:first-child {
+  padding-top: 5px;
 }
 
 .workspace-shell[data-density="compact"] .md-content {

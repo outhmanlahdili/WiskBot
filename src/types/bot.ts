@@ -259,6 +259,20 @@ export interface ChatToolEvent {
   record: ToolCallRecord;
 }
 
+export interface ActiveToolActivity {
+  tool: string;
+  arguments_preview: string;
+  startedAt: number;
+}
+
+export interface ChatToolStartedEvent {
+  conversation_id: string;
+  stream_id: string;
+  bot_id: string;
+  tool: string;
+  arguments_preview: string;
+}
+
 export interface ToolApprovalRequest {
   conversation_id?: string;
   request_id: string;

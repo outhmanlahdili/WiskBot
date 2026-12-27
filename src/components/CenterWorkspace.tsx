@@ -34,6 +34,7 @@ import {
   X,
 } from "@/components/icons";
 import type {
+  ActiveToolActivity,
   ApprovalDecision,
   BotDetails,
   BotSummary,
@@ -84,6 +85,7 @@ import { MessageActionMenu } from "./MessageActionMenu";
 import { ProviderLogo } from "./ProviderLogo";
 import type { BubbleAccentMode, SendKeyMode } from "./SettingsModal";
 import { deriveWorkingPhase, extractReasoning, ThinkingStatus } from "./ThinkingStatus";
+import { ToolActivityTicker } from "./ToolActivityTicker";
 import { ToolCallBlock } from "./ToolCallBlock";
 import { useSmoothedStreamText } from "../hooks/useSmoothedStreamText";
 
@@ -418,38 +420,51 @@ const ChatMessageItem = memo(function ChatMessageItem({
             </div>
           ) : (
             <div className="chat-msg__assistant-content" data-ui-message>
-              {msg.tool_calls && msg.tool_calls.length > 0 && (
-                <div className="tool-block-list">
-                  {msg.tool_calls.map((tc) => (
-                    <ToolCallBlock
-                      key={tc.id}
-                      record={tc}
+              {(() => {
+                const toolCalls = msg.tool_calls ?? [];
+                const hasReasoning = Boolean(parsed && parsed.reasoning.length > 0);
+                if (toolCalls.length >= 2 || (toolCalls.length === 1 && hasReasoning)) {
+                  return (
+                    <ToolActivityTicker
+                      mode="summary"
+                      tools={toolCalls}
+                      reasoning={parsed?.reasoning ?? ""}
                       botId={msg.room_bot_id ?? botId}
                       onOpenMemory={onOpenMemory}
                       onOpenWorkspace={onOpenWorkspace}
                     />
-                  ))}
-                </div>
-              )}
-              {parsed && (
-                <>
-                  {parsed.reasoning.length > 0 && (
-                    <ThinkingStatus active={false} reasoning={parsed.reasoning} />
-                  )}
-                  {parsed.answer.length > 0 && (
-                    <AssistantBubbles text={parsed.answer} animateEnter={animateEnter}>
-                      <MessageActionMenu
-                        reaction={msg.reaction}
-                        onReact={emoji => void onReact(msg.id, emoji, msg.room_bot_id)}
-                        content={parsed.answer}
-                        placement="right"
-                        canRetry={Boolean(retryPrompt)}
-                        retryDisabled={retryDisabled}
-                        onRetry={retryPrompt ? () => onRetry(retryPrompt) : undefined}
-                      />
-                    </AssistantBubbles>
-                  )}
-                </>
+                  );
+                }
+                return (
+                  <>
+                    {toolCalls.length === 1 && (
+                      <div className="tool-block-list">
+                        <ToolCallBlock
+                          record={toolCalls[0]}
+                          botId={msg.room_bot_id ?? botId}
+                          onOpenMemory={onOpenMemory}
+                          onOpenWorkspace={onOpenWorkspace}
+                        />
+                      </div>
+                    )}
+                    {hasReasoning && (
+                      <ThinkingStatus active={false} reasoning={parsed!.reasoning} />
+                    )}
+                  </>
+                );
+              })()}
+              {parsed && parsed.answer.length > 0 && (
+                <AssistantBubbles text={parsed.answer} animateEnter={animateEnter}>
+                  <MessageActionMenu
+                    reaction={msg.reaction}
+                    onReact={emoji => void onReact(msg.id, emoji, msg.room_bot_id)}
+                    content={parsed.answer}
+                    placement="right"
+                    canRetry={Boolean(retryPrompt)}
+                    retryDisabled={retryDisabled}
+                    onRetry={retryPrompt ? () => onRetry(retryPrompt) : undefined}
+                  />
+                </AssistantBubbles>
               )}
             </div>
           )}
@@ -484,6 +499,7 @@ interface CenterWorkspaceProps {
   streamingText: string | null;
   streamingReasoning?: string;
   streamingTools: ToolCallRecord[];
+  streamingActiveTool?: ActiveToolActivity | null;
   activePlan?: ChatPlanState | null;
   pendingApproval: ToolApprovalRequest | null;
   submittingApprovalId: string | null;
@@ -541,6 +557,7 @@ export function CenterWorkspace({
   streamingText,
   streamingReasoning = "",
   streamingTools,
+  streamingActiveTool = null,
   activePlan = null,
   pendingApproval,
   submittingApprovalId,
@@ -1589,11 +1606,10 @@ export function CenterWorkspace({
                   streamingTools,
                   reasoningActive: streamReasoningActive,
                 });
-                const showThinking =
-                  !pendingApproval &&
-                  (smoothedStreamAnswer.length === 0 || smoothedStreamReasoning.length > 0);
-                const thinkingActive =
-                  smoothedStreamAnswer.length === 0 || streamReasoningActive;
+                const showTicker =
+                  !pendingApproval ||
+                  streamingTools.length > 0 ||
+                  smoothedStreamReasoning.length > 0;
 
                 return (
                   <article className="chat-msg chat-msg--assistant chat-msg--streaming">
@@ -1609,21 +1625,22 @@ export function CenterWorkspace({
                     <div className="chat-msg__stack">
                       {room && <span className="room-author">{displayName}</span>}
                       <div className="chat-msg__assistant-content">
+                        {showTicker && (
+                          <ToolActivityTicker
+                            mode="live"
+                            tools={streamingTools}
+                            activeTool={pendingApproval ? null : streamingActiveTool}
+                            phase={workingPhase}
+                            reasoning={smoothedStreamReasoning}
+                            reasoningActive={streamReasoningActive}
+                            answerStarted={smoothedStreamAnswer.length > 0}
+                            botId={bot?.id}
+                            onOpenMemory={room ? undefined : handleOpenMemory}
+                            onOpenWorkspace={room ? undefined : handleOpenWorkspace}
+                          />
+                        )}
                         {activePlan && activePlan.steps.length > 0 && (
                           <PlanChecklistCard plan={activePlan} />
-                        )}
-                        {streamingTools.length > 0 && (
-                          <div className="tool-block-list">
-                            {streamingTools.map((tc) => (
-                              <ToolCallBlock
-                                key={tc.id}
-                                record={tc}
-                                botId={bot?.id}
-                                onOpenMemory={room ? undefined : handleOpenMemory}
-                                onOpenWorkspace={room ? undefined : handleOpenWorkspace}
-                              />
-                            ))}
-                          </div>
                         )}
                         {pendingApproval && (
                           <ApprovalCard
@@ -1631,14 +1648,6 @@ export function CenterWorkspace({
                             sourceLabel={room ? room.name + " · @" + pendingApproval.bot_id : undefined}
                             submitting={submittingApprovalId === pendingApproval.request_id}
                             onDecide={onResolveApproval}
-                          />
-                        )}
-                        {showThinking && (
-                          <ThinkingStatus
-                            active={thinkingActive}
-                            phase={workingPhase}
-                            reasoning={smoothedStreamReasoning}
-                            reasoningActive={streamReasoningActive}
                           />
                         )}
                         {smoothedStreamAnswer.length > 0 && (

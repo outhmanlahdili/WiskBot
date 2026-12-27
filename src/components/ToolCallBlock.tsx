@@ -37,7 +37,7 @@ interface ToolNotice {
   action?: ToolAction;
 }
 
-interface ToolDisplayMeta {
+export interface ToolDisplayMeta {
   verb: string;
   target?: string;
   body?: string;
@@ -47,6 +47,201 @@ interface ToolDisplayMeta {
   tone: ToolTone;
   errorText?: string;
   notice?: ToolNotice;
+}
+
+export interface ActiveToolDisplayMeta {
+  verb: string;
+  target?: string;
+  icon: typeof Terminal;
+}
+
+export interface ToolActivitySummary {
+  label: string;
+  issueCount: number;
+}
+
+function compactUrlTarget(raw: string): string {
+  const cleaned = raw.trim().replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/+$/, "");
+  return cleaned || raw.trim();
+}
+
+export function formatActivityTarget(tool: string, preview: string): string | undefined {
+  const trimmed = preview.trim();
+  if (!trimmed) return undefined;
+  switch (tool) {
+    case "web_search":
+      return parseFirstLine(trimmed, /^Query:\s*(.+)$/i);
+    case "web_browse":
+    case "web_fetch": {
+      const url = parseFirstLine(trimmed, /^URL:\s*(.+)$/i);
+      return url ? compactUrlTarget(url) : undefined;
+    }
+    case "read_file":
+      return parseFirstLine(trimmed, /^Path(?:\s*\([^)]*\))?:\s*(.+)$/i);
+    case "write_file": {
+      const first = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+      const match = first.match(/^Path:\s*(.+?)(?:\s*\(\d+\s*bytes,\s*\d+\s*lines?\))?$/i);
+      return match?.[1]?.trim() || first || undefined;
+    }
+    case "edit_file": {
+      const first = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+      const match = first.match(/^Path:\s*(.+?)(?:\s*\(replace all\))?$/i);
+      return match?.[1]?.trim() || first || undefined;
+    }
+    case "find_files":
+      return parseFirstLine(trimmed, /^Pattern:\s*(.+)$/i);
+    case "search_files":
+      return parseFirstLine(trimmed, /^Search:\s*(.+)$/i);
+    case "list_dir":
+      return parseFirstLine(trimmed, /^Directory:\s*(.+)$/i);
+    case "run_command":
+      return parseFirstLine(trimmed, /^Command:\s*(.+)$/i);
+    case "update_plan":
+      return parseFirstLine(trimmed, /^Title:\s*(.+)$/i);
+    case "update_memory": {
+      const { body } = parseMemoryPreview(trimmed);
+      return body ? cleanSingleLine(body).slice(0, 64) : undefined;
+    }
+    default: {
+      if (tool.startsWith("mcp:")) {
+        const rest = tool.slice(4);
+        const slash = rest.indexOf("/");
+        return slash >= 0 ? rest.slice(0, slash) : "mcp";
+      }
+      return trimmed.split(/\r?\n/)[0]?.trim() || undefined;
+    }
+  }
+}
+
+export function describeActiveTool(tool: string, preview: string): ActiveToolDisplayMeta {
+  const target = formatActivityTarget(tool, preview);
+  switch (tool) {
+    case "web_search":
+      return { verb: "Searching web", target, icon: Search };
+    case "web_browse":
+      return { verb: "Browsing page", target, icon: Search };
+    case "web_fetch":
+      return { verb: "Fetching page", target, icon: FileText };
+    case "read_file":
+      return { verb: "Reading", target, icon: FileText };
+    case "write_file":
+      return { verb: "Writing", target, icon: FileEdit };
+    case "edit_file":
+      return { verb: "Editing", target, icon: FileEdit };
+    case "find_files":
+      return { verb: "Finding files", target, icon: Search };
+    case "search_files":
+      return { verb: "Searching files", target, icon: Search };
+    case "list_dir":
+      return { verb: "Listing folder", target, icon: FolderOpen };
+    case "run_command":
+      return { verb: "Running command", target, icon: Terminal };
+    case "update_memory":
+      return { verb: "Updating memory", target, icon: Brain };
+    case "update_plan":
+      return { verb: "Updating plan", target, icon: Check };
+    default: {
+      if (tool.startsWith("mcp:")) {
+        const rest = tool.slice(4);
+        const slash = rest.indexOf("/");
+        const serverId = slash >= 0 ? rest.slice(0, slash) : "mcp";
+        const mcpName = slash >= 0 ? rest.slice(slash + 1) : rest;
+        return { verb: `Running ${mcpName}`, target: serverId, icon: Terminal };
+      }
+      return { verb: `Running ${tool.replace(/[_-]+/g, " ")}`, target, icon: Terminal };
+    }
+  }
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return count === 1 ? `1 ${one}` : `${count} ${many}`;
+}
+
+function joinParts(parts: string[]): string {
+  if (parts.length <= 1) return parts[0] ?? "";
+  if (parts.length === 2) return `${parts[0]} & ${parts[1]}`;
+  return `${parts[0]}, ${parts[1]} & ${parts.length - 2} more`;
+}
+
+export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySummary {
+  const issueCount = records.filter(
+    (r) => !r.ok || r.decision === "blocked" || r.decision === "denied",
+  ).length;
+
+  if (records.length === 0) {
+    return { label: "Activity", issueCount: 0 };
+  }
+  if (records.length === 1) {
+    const meta = describeTool(records[0]);
+    return { label: meta.verb, issueCount };
+  }
+
+  let webSearches = 0;
+  let pagesBrowsed = 0;
+  let pagesFetched = 0;
+  let filesRead = 0;
+  let filesChanged = 0;
+  let searches = 0;
+  let commands = 0;
+  let memoryUpdates = 0;
+  let planUpdates = 0;
+  let other = 0;
+
+  for (const r of records) {
+    switch (r.tool) {
+      case "web_search":
+        webSearches++;
+        break;
+      case "web_browse":
+        pagesBrowsed++;
+        break;
+      case "web_fetch":
+        pagesFetched++;
+        break;
+      case "read_file":
+      case "list_dir":
+        filesRead++;
+        break;
+      case "write_file":
+      case "edit_file":
+        filesChanged++;
+        break;
+      case "find_files":
+      case "search_files":
+        searches++;
+        break;
+      case "run_command":
+        commands++;
+        break;
+      case "update_memory":
+        memoryUpdates++;
+        break;
+      case "update_plan":
+        planUpdates++;
+        break;
+      default:
+        other++;
+        break;
+    }
+  }
+
+  const parts: string[] = [];
+  if (webSearches > 0) parts.push("searched web");
+  if (pagesBrowsed > 0) parts.push(`browsed ${plural(pagesBrowsed, "page")}`);
+  if (pagesFetched > 0) parts.push(`fetched ${plural(pagesFetched, "page")}`);
+  if (filesRead > 0) parts.push(`read ${plural(filesRead, "file")}`);
+  if (filesChanged > 0) parts.push(`edited ${plural(filesChanged, "file")}`);
+  if (searches > 0) parts.push(`searched ${plural(searches, "folder")}`);
+  if (commands > 0) parts.push(`ran ${plural(commands, "command")}`);
+  if (memoryUpdates > 0) parts.push("updated memory");
+  if (planUpdates > 0) parts.push("updated plan");
+  if (other > 0) {
+    parts.push(parts.length === 0 ? `used ${plural(other, "tool")}` : `${plural(other, "other step")}`);
+  }
+
+  const joined = joinParts(parts);
+  const label = joined ? joined[0].toUpperCase() + joined.slice(1) : `Used ${records.length} tools`;
+  return { label, issueCount };
 }
 
 function parseFirstLine(preview: string, prefix: RegExp): string | undefined {
@@ -116,7 +311,7 @@ function classifyToolNotice(record: ToolCallRecord, rawError: string): ToolNotic
   };
 }
 
-function describeTool(record: ToolCallRecord): ToolDisplayMeta {
+export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
   let tone: ToolTone = "ok";
   let statusTail: string | undefined;
   let errorText: string | undefined;

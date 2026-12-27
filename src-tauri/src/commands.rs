@@ -102,6 +102,14 @@ struct ChatToolEvent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct ChatToolStartedEvent {
+    stream_id: String,
+    bot_id: String,
+    tool: String,
+    arguments_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct ChatPlanUpdatedEvent {
     stream_id: String,
     bot_id: String,
@@ -1844,6 +1852,16 @@ pub async fn send_chat_message(
                             .filter(|s| !s.is_empty())
                             .map(PathBuf::from);
 
+                        let _ = events.emit(
+                            "chat-tool-started",
+                            ChatToolStartedEvent {
+                                stream_id: stream_id_bg.clone(),
+                                bot_id: bot_id_bg.clone(),
+                                tool: tool_name.clone(),
+                                arguments_preview: args_preview.clone(),
+                            },
+                        );
+
                         let exec_res = match &call {
                             ToolCall::RunCommand { command } => {
                                 execute_command_tool(
@@ -2379,6 +2397,16 @@ pub async fn send_chat_message(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(PathBuf::from);
+
+                    let _ = events.emit(
+                        "chat-tool-started",
+                        ChatToolStartedEvent {
+                            stream_id: stream_id_bg.clone(),
+                            bot_id: bot_id_bg.clone(),
+                            tool: tool_name.clone(),
+                            arguments_preview: args_preview.clone(),
+                        },
+                    );
 
                     let exec_res = match &parsed.call {
                         ToolCall::RunCommand { command } => {

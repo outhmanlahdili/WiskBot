@@ -76,6 +76,7 @@ import {
   type ToastKind,
 } from "./components/ToastViewport";
 import type {
+  ActiveToolActivity,
   ApprovalDecision,
   BotDetails,
   BotSummary,
@@ -88,6 +89,7 @@ import type {
   ChatStreamErrorEvent,
   ChatStreamResetEvent,
   ChatToolEvent,
+  ChatToolStartedEvent,
   ContextBudget,
   CreateBotRequest,
   DaemonConnectionMode,
@@ -113,6 +115,7 @@ interface StreamBuffer {
   text: string;
   reasoning: string;
   tools: ToolCallRecord[];
+  activeTool?: ActiveToolActivity | null;
 }
 
 function withReaction(messages: ChatMessage[] = [], id: string, emoji: Reaction | null) {
@@ -521,7 +524,7 @@ export function App() {
           if (!current || current.streamId !== stream_id) return prev;
           return {
             ...prev,
-            [conversation_id]: { ...current, text: "", reasoning: "" },
+            [conversation_id]: { ...current, text: "", reasoning: "", activeTool: null },
           };
         });
       });
@@ -530,6 +533,32 @@ export function App() {
         return;
       }
       unlisteners.push(uReset);
+
+      const uToolStart = await listen<ChatToolStartedEvent>("chat-tool-started", (event) => {
+        if (!active) return;
+        flushPendingDeltas();
+        const { conversation_id, stream_id, tool, arguments_preview } = event.payload;
+        if (finishedStreamsRef.current.has(stream_id)) return;
+        setStreamingByBot((prev) => {
+          const current = prev[conversation_id];
+          if (current && current.streamId !== stream_id) return prev;
+          return {
+            ...prev,
+            [conversation_id]: {
+              streamId: stream_id,
+              text: current?.text ?? "",
+              reasoning: current?.reasoning ?? "",
+              tools: current?.tools ?? [],
+              activeTool: { tool, arguments_preview, startedAt: Date.now() },
+            },
+          };
+        });
+      });
+      if (!active) {
+        uToolStart();
+        return;
+      }
+      unlisteners.push(uToolStart);
 
       const uTool = await listen<ChatToolEvent>("chat-tool-event", (event) => {
         if (!active) return;
@@ -546,6 +575,7 @@ export function App() {
               text: current?.text ?? "",
               reasoning: current?.reasoning ?? "",
               tools: [...(current?.tools ?? []), record],
+              activeTool: null,
             },
           };
         });
@@ -1646,6 +1676,7 @@ export function App() {
   const activeStreamingText = activeStream ? activeStream.text : null;
   const activeStreamingReasoning = activeStream ? activeStream.reasoning : "";
   const activeStreamingTools = activeStream ? activeStream.tools : [];
+  const activeStreamingTool = activeStream?.activeTool ?? null;
   const rawActivePlan = planByBot[thread] ?? null;
   const activePlan =
     rawActivePlan && activeStream && rawActivePlan.stream_id === activeStream.streamId
@@ -1765,6 +1796,7 @@ export function App() {
         streamingText={activeStreamingText}
         streamingReasoning={activeStreamingReasoning}
         streamingTools={activeStreamingTools}
+        streamingActiveTool={activeStreamingTool}
         activePlan={activePlan}
         pendingApproval={activePendingApproval}
         submittingApprovalId={submittingApprovalId}
