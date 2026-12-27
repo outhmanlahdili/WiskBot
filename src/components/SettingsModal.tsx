@@ -1403,7 +1403,7 @@ export function SettingsModal({
                     <header className="settings-pane__header">
                       <h3 className="settings-pane__title">Connectors</h3>
                       <p className="settings-pane__desc">
-                        Connect your accounts once and control which bots can access them.
+                        Connect accounts once and choose which bots can use them
                       </p>
                     </header>
                     <ConnectorsSection

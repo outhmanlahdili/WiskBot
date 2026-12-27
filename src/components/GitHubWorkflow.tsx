@@ -131,9 +131,9 @@ export function GitHubWorkflow({
       (draft.sending
         ? watch.notice
         : watch.access !== "writes_ask_first"
-          ? "Enable Writes ask first in this bot’s Details to approve posting."
+          ? "Enable Writes ask first in this bot's Details to approve posting"
           : needsToken
-            ? "Save a GitHub token under Settings → Connectors → GitHub to publish this reply."
+            ? "Add a GitHub token in Settings → Connectors to publish"
             : watch.notice.startsWith("GitHub ")
               ? watch.notice
               : "");
@@ -165,40 +165,40 @@ export function GitHubWorkflow({
     return (
       <section
         className="approval-card github-review"
+        data-risk="medium"
         aria-label="GitHub comment review"
         aria-busy={busy}
       >
-        <header className="approval-card__head">
-          <div className="approval-card__identity">
-            <ConnectorLogo service="github" size={16} className="approval-card__icon" />
-            <strong className="approval-card__title">GitHub reply draft</strong>
-          </div>
-          <div className="flex items-center gap-2">
-            {!draft.sending && !editing && (
-              <button
-                type="button"
-                className="github-review__edit-btn"
-                disabled={busy}
-                onClick={() => {
-                  setDraftText(draft.body);
-                  setEditing(true);
-                }}
-              >
-                <PencilEdit size={12} strokeWidth={1.6} aria-hidden="true" />
-                <span>Edit</span>
-              </button>
-            )}
-            <span className="approval-card__risk">Public comment</span>
-          </div>
-        </header>
+        <div className="approval-card__head">
+          <span className="approval-card__identity">
+            <ConnectorLogo service="github" size={15} className="approval-card__icon" />
+            <span className="approval-card__title">GitHub reply</span>
+            <span className="approval-card__risk approval-card__risk--medium">
+              <span className="approval-card__risk-dot" aria-hidden="true" />
+              <span>Public comment</span>
+            </span>
+          </span>
+          {!draft.sending && !editing && (
+            <button
+              type="button"
+              className="github-review__edit-btn"
+              disabled={busy}
+              onClick={() => {
+                setDraftText(draft.body);
+                setEditing(true);
+              }}
+            >
+              <PencilEdit size={13} strokeWidth={1.5} aria-hidden="true" />
+              <span>Edit</span>
+            </button>
+          )}
+        </div>
+
+        <p className="approval-card__context" dir="auto">
+          {watch.repo}#{draft.number} · {draft.title}
+        </p>
 
         <div className="approval-card__preview-wrap">
-          <p className="github-review__issue">
-            <strong dir="auto">{draft.title}</strong>
-            <span>
-              {watch.repo}#{draft.number}
-            </span>
-          </p>
           {editing ? (
             <div className="github-review__editor">
               <textarea
@@ -232,7 +232,7 @@ export function GitHubWorkflow({
                     void run(
                       "github_update_draft",
                       { review: watch, body: draftText },
-                      "Draft updated. Review before approving.",
+                      "Draft updated",
                       "Saving draft…",
                       "info",
                     )
@@ -247,27 +247,32 @@ export function GitHubWorkflow({
               {draft.body}
             </pre>
           )}
-          {status && (
-            <div className="connector-feedback" data-tone={statusTone} role="status">
-              {(statusTone === "warn" || statusTone === "error") && (
-                <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
-              )}
-              <span>{status}</span>
-            </div>
-          )}
         </div>
 
+        {status && (
+          <p className="github-review__notice" data-tone={statusTone} role="status">
+            {(statusTone === "warn" || statusTone === "error") && (
+              <AlertTriangle size={13} strokeWidth={1.5} aria-hidden="true" />
+            )}
+            {statusTone === "ok" && (
+              <Check size={13} strokeWidth={1.5} aria-hidden="true" />
+            )}
+            <span>{status}</span>
+          </p>
+        )}
+
         <div className="approval-card__footer">
-          <Button type="button" variant="secondary" disabled={busy} onClick={() => decide(false)}>
+          <Button type="button" size="md" variant="secondary" disabled={busy} onClick={() => decide(false)}>
             {draft.sending ? "Dismiss" : "Reject"}
           </Button>
           {needsToken && onOpenConnectors ? (
-            <Button type="button" variant="primary" disabled={busy} onClick={onOpenConnectors}>
+            <Button type="button" size="md" variant="primary" disabled={busy} onClick={onOpenConnectors}>
               Open Connectors
             </Button>
           ) : (
             <Button
               type="button"
+              size="md"
               variant="primary"
               loading={busy}
               disabled={

@@ -49,6 +49,8 @@ function toolMeta(tool: string): { label: string; icon: typeof Terminal } {
       return { label: "Browse webpage", icon: Search };
     case "update_memory":
       return { label: "Update MEMORY.md", icon: Brain };
+    case "github_comment_issue":
+      return { label: "Post GitHub comment", icon: FileEdit };
     default:
       if (tool.startsWith("mcp:")) {
         const rest = tool.slice(4);
@@ -113,6 +115,15 @@ function parseApprovalPreview(
   if (tool === "web_browse" || tool === "web_fetch") {
     const match = trimmed.match(/^URL:\s*(.+)$/i);
     if (match) return { subtitle: null, body: match[1].trim() };
+  }
+
+  if (tool === "github_comment_issue" && sep >= 0) {
+    const header = trimmed.slice(0, sep).trim();
+    const match = header.match(/^Issue:\s*(.+)$/i);
+    return {
+      subtitle: match?.[1]?.trim() ? `Issue ${match[1].trim()}` : header,
+      body: trimmed.slice(sep + 2).trim(),
+    };
   }
 
   if (tool.startsWith("mcp:") && sep >= 0) {

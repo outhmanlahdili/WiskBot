@@ -16,6 +16,7 @@ import { ConnectorLogo, type ConnectorId } from "../ConnectorLogo";
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   ChevronRight,
   Trash2,
   X,
@@ -264,8 +265,9 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     name: string;
     connected: boolean;
     subtitle: string;
-    statusLabel?: string;
-    statusClass?: string;
+    statusText: string;
+    statusKind: "ok" | "warn" | "muted";
+    showDot: boolean;
   }> = [
     {
       id: "github",
@@ -274,12 +276,13 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       subtitle: github
         ? `${github.repo}${ghBotName ? ` · ${ghBotName}` : ""}`
         : "Watch public issues and draft replies",
-      statusLabel: github
+      statusText: github
         ? !github.has_token
-          ? "Token optional"
+          ? "No token"
           : accessLabel(github.access)
-        : undefined,
-      statusClass: github?.has_token ? "is-ok" : "is-muted",
+        : "Set up",
+      statusKind: github?.has_token && github.access !== "off" ? "ok" : "muted",
+      showDot: Boolean(github?.has_token && github.access !== "off"),
     },
     {
       id: "notion",
@@ -290,8 +293,9 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
             (notion?.pages.length ?? 0) === 1 ? "page" : "pages"
           }`
         : "Read and summarize selected pages",
-      statusLabel: ntConnected ? "Connected" : undefined,
-      statusClass: "is-ok",
+      statusText: ntConnected ? "Connected" : "Set up",
+      statusKind: ntConnected ? "ok" : "muted",
+      showDot: ntConnected,
     },
     {
       id: "calendar",
@@ -300,12 +304,13 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       subtitle: calConnected
         ? calendar?.email || "Primary calendar"
         : "Read upcoming events from your calendar",
-      statusLabel: calConnected
+      statusText: calConnected
         ? calendar?.needs_reconnect
           ? "Reconnect"
           : "Connected"
-        : undefined,
-      statusClass: calendar?.needs_reconnect ? "is-warn" : "is-ok",
+        : "Set up",
+      statusKind: calConnected ? (calendar?.needs_reconnect ? "warn" : "ok") : "muted",
+      showDot: calConnected,
     },
     {
       id: "gmail",
@@ -314,12 +319,13 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       subtitle: gmConnected
         ? gmail?.email || "Inbox read-only"
         : "Read recent messages and draft replies",
-      statusLabel: gmConnected
+      statusText: gmConnected
         ? gmail?.needs_reconnect
           ? "Reconnect"
           : "Connected"
-        : undefined,
-      statusClass: gmail?.needs_reconnect ? "is-warn" : "is-ok",
+        : "Set up",
+      statusKind: gmConnected ? (gmail?.needs_reconnect ? "warn" : "ok") : "muted",
+      showDot: gmConnected,
     },
   ];
 
@@ -459,7 +465,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
 
     if (id === "github") {
       return (
-        <div className="connector-drawer">
+        <div className="provider-acc-body connector-drawer">
           {github ? (
             <>
               <p className="field__hint">
@@ -649,7 +655,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
         );
 
       return (
-        <div className="connector-drawer">
+        <div className="provider-acc-body connector-drawer">
           <p className="field__hint">
             Create an internal integration with <strong>Read content</strong>, share specific pages
             with it, and paste the token + page URLs below. Stored in Windows Credential Manager.
@@ -792,7 +798,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     const canSignIn = Boolean(oauthApp?.configured || (googleClientId.trim() && googleClientSecret.trim()));
 
     return (
-      <div className="connector-drawer">
+      <div className="provider-acc-body connector-drawer">
         {isConnected && status?.email && (
           <p className="field__hint">
             Signed in as <strong>{status.email}</strong>. Enable Read only per bot in Right
@@ -911,49 +917,62 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     return (
       <div className="settings-group">
         <h4 className="settings-group__heading">{title}</h4>
-        <div className="settings-card">
+        <div className="settings-card provider-acc-list">
           {list.map((item) => {
             const isOpen = expanded === item.id;
             return (
-              <div key={item.id} className="connector-row-wrap">
-                <div className="settings-row">
-                  <div className="settings-row__lead">
-                    <span className="settings-row__leading connector-logo-slot" aria-hidden="true">
-                      <ConnectorLogo service={item.id} size={18} />
+              <div
+                key={item.id}
+                className={`provider-acc-item ${isOpen ? "provider-acc-item--open" : ""}`}
+              >
+                <button
+                  type="button"
+                  className="provider-acc-trigger"
+                  aria-expanded={isOpen}
+                  disabled={!loaded}
+                  onClick={() => {
+                    setExpanded(isOpen ? null : item.id);
+                    setGhToken("");
+                    setNotionToken("");
+                    setNotionNewPage("");
+                    if (!isOpen && item.id === "notion" && notion) {
+                      setNotionPagesDraft(
+                        notion.page_items ?? notion.pages.map((id) => ({ id, title: null })),
+                      );
+                    }
+                  }}
+                >
+                  <span className="provider-acc-trigger__left">
+                    <span className="provider-logo-tile connector-logo-tile" aria-hidden="true">
+                      <ConnectorLogo service={item.id} size={16} />
                     </span>
-                    <div className="settings-row__info">
-                      <span className="settings-row__label">{item.name}</span>
-                      <span className="settings-row__hint">{item.subtitle}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {item.statusLabel && (
-                      <span className={`settings-status-pill ${item.statusClass ?? "is-muted"}`}>
-                        {item.statusLabel}
-                      </span>
+                    <span className="provider-acc-trigger__text">
+                      <span className="provider-acc-trigger__name">{item.name}</span>
+                      <span className="provider-acc-trigger__sub">{item.subtitle}</span>
+                    </span>
+                  </span>
+                  <span className="provider-acc-trigger__right">
+                    <span className={`provider-state provider-state--${item.statusKind}`}>
+                      {item.showDot && <span className="provider-state__dot" aria-hidden="true" />}
+                      <span>{item.statusText}</span>
+                    </span>
+                    {isOpen ? (
+                      <ChevronDown
+                        size={16}
+                        strokeWidth={1.5}
+                        className="provider-acc-trigger__chev"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ChevronRight
+                        size={16}
+                        strokeWidth={1.5}
+                        className="provider-acc-trigger__chev"
+                        aria-hidden="true"
+                      />
                     )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={item.connected ? "secondary" : "secondary"}
-                      aria-expanded={isOpen}
-                      disabled={!loaded}
-                      onClick={() => {
-                        setExpanded(isOpen ? null : item.id);
-                        setGhToken("");
-                        setNotionToken("");
-                        setNotionNewPage("");
-                        if (!isOpen && item.id === "notion" && notion) {
-                          setNotionPagesDraft(
-                            notion.page_items ?? notion.pages.map((id) => ({ id, title: null })),
-                          );
-                        }
-                      }}
-                    >
-                      {isOpen ? "Done" : item.connected ? "Manage" : "Connect"}
-                    </Button>
-                  </div>
-                </div>
+                  </span>
+                </button>
                 {isOpen && renderDrawer(item.id)}
               </div>
             );
@@ -975,10 +994,10 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
           <div className="settings-row">
             <div className="settings-row__info">
               <span className="settings-row__label" id="connectors-cloud-toggle-label">
-                Allow cloud models for private connectors
+                Allow cloud models
               </span>
               <span className="settings-row__hint">
-                Off keeps Notion, Calendar, and Gmail data on local Ollama or LM Studio models only.
+                Keep Notion, Calendar, and Gmail on local models unless turned on
               </span>
             </div>
             <Switch
@@ -989,13 +1008,13 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
             />
           </div>
           <button type="button" className="settings-row settings-row--button" onClick={onOpenMcp}>
-            <div className="settings-row__info text-left">
+            <div className="settings-row__info">
               <span className="settings-row__label">Custom MCP servers</span>
               <span className="settings-row__hint">
-                Add any external tool via local stdio MCP (Slack, Drive, Figma, Postgres…)
+                Connect local stdio tools like Slack, Figma, or Postgres
               </span>
             </div>
-            <ChevronRight size={15} strokeWidth={1.6} aria-hidden="true" className="opacity-60" />
+            <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" className="provider-acc-trigger__chev" />
           </button>
         </div>
       </div>
