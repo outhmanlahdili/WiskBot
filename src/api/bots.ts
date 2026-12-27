@@ -187,13 +187,35 @@ export function loadRoomHistory(roomId: string) {
   return invoke<ChatMessage[]>("load_room_history", { roomId });
 }
 
+export interface RoomRun {
+  id: string;
+  members: string[];
+  task: string;
+  current: number;
+  outputs: string[];
+  status: "running" | "waiting_approval" | "paused" | "completed" | "failed" | "cancelled";
+  in_flight: boolean;
+  pause_after: boolean;
+  error: string | null;
+}
+
+export type WorkflowControl =
+  | { action: "read" | "pause" | "resume" | "cancel" }
+  | { action: "start"; task: string; members: string[] }
+  | { action: "fail"; reason: string };
+
+export function roomWorkflow(roomId: string, control: WorkflowControl, key?: string) {
+  return invoke<RoomRun | null>("room_workflow", { roomId, control, key });
+}
+
 export async function sendChatMessage(
   botId: string,
   content: string,
   roomId?: string,
   handoffFrom?: string,
+  workflowKey?: string,
 ): Promise<SendMessageAck> {
-  return invoke<SendMessageAck>("send_chat_message", { botId, content, roomId, handoffFrom });
+  return invoke<SendMessageAck>("send_chat_message", { botId, content, roomId, handoffFrom, workflowKey });
 }
 
 export async function stopGeneration(botId: string): Promise<boolean> {

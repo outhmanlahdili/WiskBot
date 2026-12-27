@@ -24,6 +24,7 @@ use wiskbot_core::{ApprovalDecision, BotStore, McpManager, McpStore, ProviderSto
 
 pub struct ActiveStream {
     pub stream_id: String,
+    pub workflow_key: Option<String>,
     pub cancel: CancellationToken,
     /// True when cancelled by explicit user Stop (keep partial output); false on Clear/Delete/Superseded.
     pub persist_on_cancel: Arc<AtomicBool>,
@@ -161,6 +162,7 @@ pub fn run() {
             commands::list_bots,
             commands::list_rooms,
             commands::create_room,
+            commands::room_workflow,
             commands::load_room_history,
             commands::get_bot,
             commands::create_bot,

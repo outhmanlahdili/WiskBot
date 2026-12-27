@@ -479,6 +479,42 @@ pub async fn create_room(
     .await
 }
 
+use wiskbot_core::workflows::{Control, Status as WorkflowStatus, Workflow};
+
+#[tauri::command]
+pub async fn room_workflow(
+    room_id: String,
+    key: Option<String>,
+    control: Control,
+    state: State<'_, AppState>,
+) -> Result<Option<Workflow>, ErrorPayload> {
+    let cancel = matches!(control, Control::Cancel);
+    let thread = format!("room:{room_id}");
+    let expected = key.clone();
+    let run = with_store(state.store.clone(), move |s| {
+        Ok(s.workflow(&room_id, expected.as_deref(), control)?)
+    }).await?;
+    if cancel && key.is_some() {
+        let streams = state.active_streams.lock().map_err(|_| lock_error("stream"))?;
+        if let Some(stream) = streams.get(&thread).filter(|s| s.workflow_key == key) {
+            stream.cancel.cancel();
+        }
+    }
+    Ok(run)
+}
+
+fn checkpoint_approval(
+    turn: &Option<RoomTurn>,
+    store: &Mutex<BotStore>,
+    approved: Option<bool>,
+) -> Result<(), CoreError> {
+    if let Some(turn) = turn.as_ref().filter(|t| t.workflow.is_some()) {
+        let store = store.lock().map_err(|_| CoreError::Validation("Workspace unavailable.".into()))?;
+        turn.workflow_approval(&store, approved)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn load_room_history(
     room_id: String,
@@ -1159,6 +1195,7 @@ pub async fn send_chat_message(
     content: String,
     room_id: Option<String>,
     handoff_from: Option<String>,
+    workflow_key: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<SendMessageAck, ErrorPayload> {
     let trimmed = content.trim().to_string();
@@ -1220,6 +1257,13 @@ pub async fn send_chat_message(
         }));
     }
 
+    if workflow_key.is_some() && (room_id.is_none() || handoff_from.is_some()
+        || !matches!(cfg.model.provider.as_str(), "ollama" | "lmstudio")
+        || !tauri::Url::parse(&validated_base_url).is_ok_and(|url|
+            matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))) {
+        return Err(CoreError::Validation("Workflows require room members using local Ollama or LM Studio.".into()).into());
+    }
+    let step_key = workflow_key.clone();
     let conversation_id = room_id
         .as_ref()
         .map(|id| format!("room:{id}"))
@@ -1238,7 +1282,11 @@ pub async fn send_chat_message(
             let mut user_msg = ChatMessage::new(ChatRole::User, trimmed_for_append, None, None);
             if let Some(id) = room_id {
                 user_msg.handoff_from = handoff_from;
-                let (turn, context) = store.begin_room_turn(&id, bot, &mut user_msg)?;
+                let (turn, context) = if let Some(key) = step_key {
+                    store.begin_workflow_turn(&id, &key, bot, &mut user_msg)?
+                } else {
+                    store.begin_room_turn(&id, bot, &mut user_msg)?
+                };
                 return Ok((user_msg, context, execution_lock, Some(turn)));
             }
             store
@@ -1280,6 +1328,7 @@ pub async fn send_chat_message(
         streams.insert(
             conversation_id.clone(),
             ActiveStream {
+                workflow_key,
                 stream_id: stream_id.clone(),
                 cancel: cancel_token.clone(),
                 persist_on_cancel: Arc::clone(&persist_on_cancel),
@@ -1714,6 +1763,11 @@ pub async fn send_chat_message(
                                     .map(|d| d.as_nanos())
                                     .unwrap_or(0);
                                 let req_id = format!("appr_{nanos:x}_{seq}");
+                                if let Err(err) = checkpoint_approval(&room_turn, &store_bg, None) {
+                                    loop_error = Some(err);
+                                    aborted = true;
+                                    break;
+                                }
                                 let (tx, rx) = oneshot::channel::<ApprovalDecision>();
                                 if let Ok(mut guard) = approvals_bg.lock() {
                                     guard.insert(
@@ -1789,6 +1843,11 @@ pub async fn send_chat_message(
                                     break;
                                 }
 
+                                if let Err(err) = checkpoint_approval(&room_turn, &store_bg, Some(matches!(&decision_res, Ok(ApprovalDecision::ApproveOnce)))) {
+                                    loop_error = Some(err);
+                                    aborted = true;
+                                    break;
+                                }
                                 match decision_res {
                                     Ok(ApprovalDecision::ApproveOnce) => {
                                         ApprovalOutcome::ApprovedOnce
@@ -2309,6 +2368,10 @@ pub async fn send_chat_message(
                                 .map(|d| d.as_nanos())
                                 .unwrap_or(0);
                             let req_id = format!("appr_{nanos:x}_{seq}");
+                            if let Err(err) = checkpoint_approval(&room_turn, &store_bg, None) {
+                                loop_error = Some(err);
+                                break;
+                            }
                             let (tx, rx) = oneshot::channel::<ApprovalDecision>();
                             if let Ok(mut guard) = approvals_bg.lock() {
                                 guard.insert(
@@ -2382,6 +2445,10 @@ pub async fn send_chat_message(
                                 break;
                             }
 
+                            if let Err(err) = checkpoint_approval(&room_turn, &store_bg, Some(matches!(&decision_res, Ok(ApprovalDecision::ApproveOnce)))) {
+                                loop_error = Some(err);
+                                break;
+                            }
                             match decision_res {
                                 Ok(ApprovalDecision::ApproveOnce) => ApprovalOutcome::ApprovedOnce,
                                 Ok(ApprovalDecision::AllowSession) if room_turn.is_some() || ticket.is_some() => {
@@ -2828,6 +2895,7 @@ pub async fn send_chat_message(
         async fn persist_output(
             store: Arc<Mutex<BotStore>>,
             room_turn: Option<RoomTurn>,
+            status: WorkflowStatus,
             bot_id: String,
             provider: String,
             model_id: String,
@@ -2850,7 +2918,19 @@ pub async fn send_chat_message(
                 };
 
                 if let Some(turn) = room_turn {
-                    let budget = turn.finish_with_reaction(store, saved.as_mut(), reaction)?;
+                    let budget = if turn.workflow.is_some() && status == WorkflowStatus::Cancelled {
+                        match turn.finish_workflow(store, saved.as_mut(), status) {
+                            Err(CoreError::Cancelled) => {
+                                saved = None;
+                                turn.finish(store, None)?
+                            }
+                            result => result?,
+                        }
+                    } else if turn.workflow.is_some() {
+                        turn.finish_workflow(store, saved.as_mut(), status)?
+                    } else {
+                        turn.finish_with_reaction(store, saved.as_mut(), reaction)?
+                    };
                     return Ok((saved, budget));
                 }
                 if let Some((id, emoji)) = reaction {
@@ -2874,6 +2954,7 @@ pub async fn send_chat_message(
                 match persist_output(
                     store_bg,
                     room_turn,
+                    WorkflowStatus::Completed,
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
@@ -2919,6 +3000,7 @@ pub async fn send_chat_message(
                 match persist_output(
                     store_bg,
                     room_turn,
+                    WorkflowStatus::Cancelled,
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),
@@ -2959,6 +3041,7 @@ pub async fn send_chat_message(
                 let (saved, budget) = match persist_output(
                     store_bg,
                     room_turn,
+                    WorkflowStatus::Failed,
                     bot_id_bg.clone(),
                     req_cfg.provider.clone(),
                     req_cfg.model_id.clone(),

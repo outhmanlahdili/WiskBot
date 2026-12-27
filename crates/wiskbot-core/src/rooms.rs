@@ -50,7 +50,11 @@ impl Room {
         Ok(())
     }
 
-    fn context(&self, mut bot: BotDetails, mut history: Vec<ChatMessage>) -> PreparedContext {
+    pub(crate) fn context(
+        &self,
+        mut bot: BotDetails,
+        mut history: Vec<ChatMessage>,
+    ) -> PreparedContext {
         bot.memory_md.clear();
         if let Some(cfg) = &mut bot.config {
             cfg.permissions.update_memory = PermissionMode::Deny;
@@ -215,6 +219,7 @@ impl BotStore {
                 room,
                 bot_id,
                 _lock: lock,
+                workflow: None,
             },
             prepared,
         ))
@@ -223,9 +228,10 @@ impl BotStore {
 
 /// Held through streaming and approval waits. Never hold the workspace mutex across a model call.
 pub struct RoomTurn {
-    room: Room,
-    bot_id: String,
-    _lock: File,
+    pub(crate) room: Room,
+    pub(crate) bot_id: String,
+    pub(crate) _lock: File,
+    pub workflow: Option<String>,
 }
 
 impl RoomTurn {

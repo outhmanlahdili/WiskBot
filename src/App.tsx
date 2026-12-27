@@ -1140,7 +1140,7 @@ export function App() {
   }, [thread, showToast, pulse]);
 
   const handleSendMessage = useCallback(
-    async (content: string, handoffFrom?: string): Promise<boolean> => {
+    async (content: string, handoffFrom?: string, workflowKey?: string): Promise<boolean> => {
       if (!thread || !isTauriRuntime()) return false;
       const address = activeRoom ? roomAddress(content, members) : null;
       const last = messagesByBot[thread]?.at(-1)?.room_bot_id;
@@ -1161,7 +1161,7 @@ export function App() {
         return next;
       });
       try {
-        const ack = await sendChatMessage(recipient.id, task, activeRoom?.id, handoffFrom);
+        const ack = await sendChatMessage(recipient.id, task, activeRoom?.id, handoffFrom, workflowKey);
         // A fast local reply can finish before the IPC acknowledgement. In that
         // case use the persisted order, so a handoff points at the latest reply.
         if (finishedStreamsRef.current.has(ack.stream_id)) {

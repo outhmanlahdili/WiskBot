@@ -193,3 +193,168 @@ fn deleted_or_corrupt_member_is_rejected_without_breaking_room_or_other_members(
     turn.finish(&store, Some(&mut reply)).unwrap();
     assert_eq!(store.room_history(&room.id).unwrap().len(), 2);
 }
+
+use crate::workflows::{Control, Status, Workflow};
+
+fn start(store: &BotStore, room: &Room) -> Workflow {
+    store
+        .workflow(
+            &room.id,
+            None,
+            Control::Start {
+                members: room.members.clone(),
+                task: "Plan a page".into(),
+            },
+        )
+        .unwrap()
+        .unwrap()
+}
+
+fn read(store: &BotStore, room: &Room) -> Workflow {
+    store
+        .workflow(&room.id, None, Control::Read)
+        .unwrap()
+        .unwrap()
+}
+
+fn step(
+    store: &BotStore,
+    room: &Room,
+    run: &Workflow,
+) -> Result<(RoomTurn, PreparedContext), CoreError> {
+    store.begin_workflow_turn(
+        &room.id,
+        &run.key(),
+        store.get_bot(&run.members[run.current])?,
+        &mut prompt(),
+    )
+}
+
+#[test]
+fn workflow_checkpoints_resume_without_private_context_or_duplicate_steps() {
+    let (dir, store, room) = setup();
+    store.save_memory("wisk", "private-secret").unwrap();
+    store
+        .append_message(
+            "wisk",
+            &ChatMessage::new(ChatRole::User, "private-chat".into(), None, None),
+        )
+        .unwrap();
+    let first = start(&store, &room);
+    let (turn, ctx) = step(&store, &room, &first).unwrap();
+    assert!(ctx.messages.iter().all(|m| !m.content.contains("private-")));
+    assert!(step(&store, &room, &first).is_err());
+    store
+        .workflow(&room.id, Some(&first.key()), Control::Pause)
+        .unwrap();
+    let mut reply = ChatMessage::new(ChatRole::Assistant, "shared plan".into(), None, None);
+    turn.finish_workflow(&store, Some(&mut reply), Status::Completed)
+        .unwrap();
+    drop(turn);
+    let reopened = BotStore::new(dir.path().into());
+    let second = read(&reopened, &room);
+    assert_eq!(second.status, Status::Paused);
+    assert_eq!(second.outputs, ["shared plan"]);
+    assert!(step(&reopened, &room, &second).is_err());
+    reopened
+        .workflow(&room.id, Some(&second.key()), Control::Resume)
+        .unwrap();
+    assert!(step(&reopened, &room, &first).is_err());
+    let (last, ctx) = step(&reopened, &room, &second).unwrap();
+    assert!(ctx
+        .messages
+        .iter()
+        .any(|m| m.content.contains("shared plan")));
+    reply.content = "done".into();
+    last.finish_workflow(&reopened, Some(&mut reply), Status::Completed)
+        .unwrap();
+    drop(last);
+    let done = read(&reopened, &room);
+    assert_eq!(done.status, Status::Completed);
+    assert_eq!(done.outputs, ["shared plan", "done"]);
+    assert!(step(&reopened, &room, &second).is_err());
+    assert_eq!(reopened.room_history(&room.id).unwrap().len(), 4);
+}
+
+#[test]
+fn interrupted_approval_is_not_reused_or_replayed() {
+    let (dir, store, room) = setup();
+    let first = start(&store, &room);
+    let (turn, _) = step(&store, &room, &first).unwrap();
+    turn.workflow_approval(&store, None).unwrap();
+    assert_eq!(read(&store, &room).status, Status::WaitingApproval);
+    drop(turn);
+    let reopened = BotStore::new(dir.path().into());
+    assert_eq!(read(&reopened, &room).status, Status::Paused);
+    reopened
+        .workflow(&room.id, Some(&first.key()), Control::Resume)
+        .unwrap();
+    let (retry, _) = step(&reopened, &room, &first).unwrap();
+    assert_eq!(reopened.room_history(&room.id).unwrap().len(), 1);
+    retry.workflow_approval(&reopened, None).unwrap();
+    retry.workflow_approval(&reopened, Some(true)).unwrap();
+    drop(retry);
+    assert_eq!(read(&reopened, &room).status, Status::Failed);
+    assert!(step(&reopened, &room, &first).is_err());
+}
+
+#[test]
+fn recover_reply_appended_before_checkpoint() {
+    let (dir, store, room) = setup();
+    let first = start(&store, &room);
+    let (turn, _) = step(&store, &room, &first).unwrap();
+    let mut msg = ChatMessage::new(ChatRole::Assistant, "saved".into(), None, None);
+    msg.id = format!("{}_reply", first.key());
+    turn.finish(&store, Some(&mut msg)).unwrap();
+    drop(turn);
+    let reopened = BotStore::new(dir.path().into());
+    assert_eq!(read(&reopened, &room).outputs, ["saved"]);
+    assert_eq!(read(&reopened, &room).current, 1);
+    assert!(step(&reopened, &room, &first).is_err());
+}
+
+#[test]
+fn cancelled_workflow_blocks_late_results_but_not_manual_turns() {
+    let (_dir, store, room) = setup();
+    let first = start(&store, &room);
+    let (turn, _) = step(&store, &room, &first).unwrap();
+    store
+        .workflow(&room.id, Some(&first.key()), Control::Cancel)
+        .unwrap();
+    assert!(turn.workflow_approval(&store, Some(true)).is_err());
+    assert!(turn
+        .finish_workflow(&store, None, Status::Completed)
+        .is_err());
+    drop(turn);
+    assert_eq!(read(&store, &room).status, Status::Cancelled);
+    assert!(step(&store, &room, &first).is_err());
+    assert!(store
+        .begin_room_turn(&room.id, store.get_bot("code").unwrap(), &mut prompt())
+        .is_ok());
+}
+
+#[test]
+fn workflow_rejects_cycles_oversize_and_missing_members() {
+    let (_dir, store, room) = setup();
+    for members in [
+        vec!["code".into()],
+        vec!["code".into(), "wisk".into(), "code".into()],
+        (0..9).map(|i| format!("bot{i}")).collect(),
+        vec!["wisk".into(), "research".into()],
+    ] {
+        assert!(store
+            .workflow(
+                &room.id,
+                None,
+                Control::Start {
+                    members,
+                    task: "test".into()
+                }
+            )
+            .is_err());
+    }
+    let run = start(&store, &room);
+    store.delete_bot("code").unwrap();
+    assert!(step(&store, &room, &run).is_err());
+    assert_eq!(read(&store, &room).status, Status::Failed);
+}
