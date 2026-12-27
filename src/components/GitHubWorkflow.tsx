@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
 import { Button } from "@/components/ui/button-clean";
 import { ConnectorLogo } from "./ConnectorLogo";
-import { AlertTriangle, Check, PencilEdit } from "./icons";
+import { AlertTriangle, Check, PencilEdit, X } from "./icons";
 
 type Access = "off" | "read_only" | "writes_ask_first";
 
@@ -116,10 +116,20 @@ export function GitHubWorkflow({
     if (!watch || watch.bot !== bot) return null;
     if (!draft) {
       return message ? (
-        <div className="connector-feedback github-review-result" data-tone={tone} role="status">
-          {tone === "ok" && <Check size={13} strokeWidth={1.75} aria-hidden="true" />}
-          {tone === "error" && <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />}
-          <span>{message}</span>
+        <div className="github-review-result" data-tone={tone} role="status">
+          <span className="github-review-result__icon" aria-hidden="true">
+            {tone === "ok" && <Check size={13} strokeWidth={1.6} />}
+            {(tone === "error" || tone === "warn") && <AlertTriangle size={13} strokeWidth={1.6} />}
+          </span>
+          <span className="github-review-result__text">{message}</span>
+          <button
+            type="button"
+            className="github-review-result__close"
+            aria-label="Dismiss message"
+            onClick={() => setMessage("")}
+          >
+            <X size={12} strokeWidth={1.6} aria-hidden="true" />
+          </button>
         </div>
       ) : null;
     }
@@ -149,11 +159,11 @@ export function GitHubWorkflow({
         { review: watch, approve },
         approve
           ? draft.sending
-            ? "Matching reply found on GitHub."
-            : `Reply posted to ${watch.repo}#${draft.number}.`
+            ? "Matching reply found on GitHub"
+            : `Reply posted to ${watch.repo}#${draft.number}`
           : draft.sending
-            ? "Unconfirmed result dismissed."
-            : "GitHub draft rejected.",
+            ? "Unconfirmed result dismissed"
+            : "GitHub draft rejected",
         approve
           ? draft.sending
             ? "Checking GitHub…"

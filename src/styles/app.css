@@ -7525,12 +7525,12 @@ textarea.composer-pill__input:focus-visible {
   width: 100%;
   padding: 10px 10px 10px 12px;
   border-radius: 10px;
-  border: 0;
-  background: var(--danger-bg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
 .tool-event__notice[data-tone="warn"] {
-  background: var(--warning-bg);
+  background: var(--bg-surface);
 }
 
 .tool-event__notice-row {
@@ -7543,16 +7543,16 @@ textarea.composer-pill__input:focus-visible {
 .tool-event__notice-text {
   margin: 0;
   padding-top: 2px;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.48;
-  color: var(--danger-text);
+  color: var(--text-secondary);
   overflow-wrap: anywhere;
   min-width: 0;
   flex: 1;
 }
 
 .tool-event__notice[data-tone="warn"] .tool-event__notice-text {
-  color: var(--warning-text);
+  color: var(--text-secondary);
 }
 
 .tool-event__notice-pre {
@@ -7564,7 +7564,7 @@ textarea.composer-pill__input:focus-visible {
   padding: 2px 0;
   border: 0;
   background: transparent;
-  color: var(--danger-text);
+  color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: 12px;
   line-height: 1.5;
@@ -7715,12 +7715,11 @@ textarea.composer-pill__input:focus-visible {
 .provider-acc-notice {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
+  gap: 7px;
+  padding: 2px 0;
   border: 0;
-  background: var(--warning-bg);
-  color: var(--warning-text);
+  background: transparent;
+  color: var(--text-secondary);
   font-size: 12.5px;
   line-height: 1.45;
 }
@@ -7728,16 +7727,15 @@ textarea.composer-pill__input:focus-visible {
 .provider-acc-notice svg {
   flex-shrink: 0;
   margin-top: 2px;
+  color: var(--warning-text);
 }
 
-.provider-acc-notice[data-tone="error"] {
-  background: var(--danger-bg);
+.provider-acc-notice[data-tone="error"] svg {
   color: var(--danger-text);
 }
 
-.provider-acc-notice[data-tone="ok"] {
-  background: var(--success-bg);
-  color: var(--success-text);
+.provider-acc-notice[data-tone="ok"] svg {
+  color: var(--brand-emerald, #4d9f46);
 }
 
 .approval-card {
@@ -7890,9 +7888,64 @@ textarea.composer-pill__input:focus-visible {
 
 .github-review,
 .github-review-result {
-  width: 100%;
-  max-width: 760px;
-  margin: 0 auto 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: min(100%, 520px);
+  margin: 0 auto 10px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.github-review-result__icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.github-review-result[data-tone="ok"] .github-review-result__icon {
+  color: var(--brand-emerald, #4d9f46);
+}
+
+.github-review-result[data-tone="warn"] .github-review-result__icon {
+  color: var(--warning-text);
+}
+
+.github-review-result[data-tone="error"] .github-review-result__icon {
+  color: var(--danger-text);
+}
+
+.github-review-result__text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.github-review-result__close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+}
+
+.github-review-result__close:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
 }
 
 .github-review__notice {
@@ -7903,22 +7956,23 @@ textarea.composer-pill__input:focus-visible {
   padding: 0 16px 8px;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .github-review__notice svg {
   flex-shrink: 0;
+  color: var(--text-muted);
 }
 
-.github-review__notice[data-tone="warn"] {
+.github-review__notice[data-tone="warn"] svg {
   color: var(--warning-text);
 }
 
-.github-review__notice[data-tone="error"] {
+.github-review__notice[data-tone="error"] svg {
   color: var(--danger-text);
 }
 
-.github-review__notice[data-tone="ok"] {
+.github-review__notice[data-tone="ok"] svg {
   color: var(--brand-emerald, #4d9f46);
 }
 
@@ -8580,6 +8634,11 @@ div.ui-segc[data-variant="buttons"] .ui-segc__pill {
   min-width: 0;
 }
 
+.connector-field-row > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .connector-select-trigger {
   width: 100%;
   height: 36px;
@@ -8683,36 +8742,29 @@ div.ui-segc[data-variant="buttons"] .ui-segc__pill {
 .connector-feedback {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12px;
+  gap: 7px;
+  padding: 2px 0;
+  font-size: 12.5px;
   line-height: 1.45;
-  background: var(--bg-surface-hover);
+  background: transparent;
   color: var(--text-secondary);
 }
 
 .connector-feedback svg {
   flex-shrink: 0;
+  color: var(--text-muted);
 }
 
-.connector-feedback[data-tone="ok"] {
-  color: var(--success-text, var(--brand-emerald, #4d9f46));
-  background: color-mix(in srgb, var(--brand-emerald, #4d9f46) 10%, transparent);
+.connector-feedback[data-tone="ok"] svg {
+  color: var(--brand-emerald, #4d9f46);
 }
 
-.connector-feedback[data-tone="warn"] {
+.connector-feedback[data-tone="warn"] svg {
   color: var(--warning-text);
-  background: color-mix(in srgb, var(--warning-text) 10%, transparent);
 }
 
-.connector-feedback[data-tone="error"] {
+.connector-feedback[data-tone="error"] svg {
   color: var(--danger-text);
-  background: color-mix(in srgb, var(--danger-text) 10%, transparent);
-}
-
-.github-review-result {
-  padding: 8px 12px;
 }
 
 .settings-row--button {
