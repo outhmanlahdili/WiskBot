@@ -338,16 +338,16 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     return (
       <div className="connector-oauth-box">
         <div className="connector-oauth-box__head">
-          <div>
+          <div className="min-w-0">
             <span className="connector-oauth-box__title">Google OAuth app</span>
             <p className="field__hint">
               {oauthApp?.configured && !editingOAuthApp
-                ? `Shared for Calendar & Gmail · ${oauthApp.client_id_preview ?? "Configured"}`
-                : "Import the Desktop OAuth JSON from Google Cloud Console once — reused for both Calendar and Gmail."}
+                ? `Shared with Calendar & Gmail · ${oauthApp.client_id_preview ?? "Configured"}`
+                : "Add your Google Desktop OAuth client once — reused for both Calendar and Gmail"}
             </p>
           </div>
           {oauthApp?.configured && !editingOAuthApp && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
               <Button
                 type="button"
                 size="sm"
@@ -367,7 +367,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                     await invoke("google_oauth_app_clear");
                     setOauthApp({ configured: false, client_id_preview: null });
                     setEditingOAuthApp(false);
-                    return { tone: "info", text: "Saved Google OAuth app cleared." };
+                    return { tone: "info", text: "Saved Google OAuth app cleared" };
                   })
                 }
               >
@@ -386,7 +386,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
               className="hidden"
               onChange={(e) => void handleImportGoogleJson(e)}
             />
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <Button
                 type="button"
                 size="sm"
@@ -413,10 +413,10 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
               )}
               <span className="field__hint">or paste credentials below</span>
             </div>
-            <div className="connector-field-grid">
+            <div className="connector-field-stack">
               <Input
                 aria-label="Google Desktop OAuth client ID"
-                placeholder="Client ID (…apps.googleusercontent.com)"
+                placeholder="Client ID (e.g. 123456.apps.googleusercontent.com)"
                 autoComplete="off"
                 value={googleClientId}
                 onChange={(e) => setGoogleClientId(e.target.value)}
@@ -429,29 +429,6 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                 value={googleClientSecret}
                 onChange={(e) => setGoogleClientSecret(e.target.value)}
               />
-            </div>
-            <div>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                disabled={isBusy || !googleClientId.trim() || !googleClientSecret.trim()}
-                onClick={() =>
-                  void runAction("google-app", service, async () => {
-                    const saved = await invoke<GoogleOAuthAppStatus>("google_oauth_app_save", {
-                      clientId: googleClientId.trim(),
-                      clientSecret: googleClientSecret.trim(),
-                    });
-                    setOauthApp(saved);
-                    setGoogleClientId("");
-                    setGoogleClientSecret("");
-                    setEditingOAuthApp(false);
-                    return { tone: "ok", text: "Google OAuth app saved." };
-                  })
-                }
-              >
-                Save OAuth app
-              </Button>
             </div>
           </div>
         )}
@@ -824,43 +801,69 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
               <span className="field__hint">Finish signing in in your browser…</span>
             </>
           ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant={status?.needs_reconnect || !isConnected ? "primary" : "secondary"}
-              disabled={isBusy || !canSignIn}
-              loading={busyKey === `google-connect-${svc}`}
-              onClick={() => {
-                setWaitingService(svc);
-                void runAction(
-                  `google-connect-${svc}`,
-                  svc,
-                  async () => {
-                    try {
-                      const email = await invoke<string | null>("google_connect", {
-                        service: svc,
-                        clientId: googleClientId.trim() || null,
-                        clientSecret: googleClientSecret.trim() || null,
-                      });
-                      setGoogleClientId("");
-                      setGoogleClientSecret("");
-                      setEditingOAuthApp(false);
-                      return {
-                        tone: "ok",
-                        text: email
-                          ? `Connected as ${email}. Enable Read only in your bot’s Details.`
-                          : "Connected. Enable Read only in your bot’s Details.",
-                      };
-                    } finally {
-                      setWaitingService(null);
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant={status?.needs_reconnect || !isConnected ? "primary" : "secondary"}
+                disabled={isBusy || !canSignIn}
+                loading={busyKey === `google-connect-${svc}`}
+                onClick={() => {
+                  setWaitingService(svc);
+                  void runAction(
+                    `google-connect-${svc}`,
+                    svc,
+                    async () => {
+                      try {
+                        const email = await invoke<string | null>("google_connect", {
+                          service: svc,
+                          clientId: googleClientId.trim() || null,
+                          clientSecret: googleClientSecret.trim() || null,
+                        });
+                        setGoogleClientId("");
+                        setGoogleClientSecret("");
+                        setEditingOAuthApp(false);
+                        return {
+                          tone: "ok",
+                          text: email
+                            ? `Connected as ${email}`
+                            : "Connected — enable Read only in your bot's Details",
+                        };
+                      } finally {
+                        setWaitingService(null);
+                      }
+                    },
+                    "google-connector-changed",
+                  );
+                }}
+              >
+                {isConnected ? "Reconnect Google" : "Sign in with Google"}
+              </Button>
+              {(!oauthApp?.configured || editingOAuthApp) &&
+                Boolean(googleClientId.trim() && googleClientSecret.trim()) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={isBusy}
+                    onClick={() =>
+                      void runAction("google-app", svc, async () => {
+                        const saved = await invoke<GoogleOAuthAppStatus>("google_oauth_app_save", {
+                          clientId: googleClientId.trim(),
+                          clientSecret: googleClientSecret.trim(),
+                        });
+                        setOauthApp(saved);
+                        setGoogleClientId("");
+                        setGoogleClientSecret("");
+                        setEditingOAuthApp(false);
+                        return { tone: "ok", text: "Google OAuth app saved" };
+                      })
                     }
-                  },
-                  "google-connector-changed",
-                );
-              }}
-            >
-              {isConnected ? "Reconnect Google" : "Sign in with Google"}
-            </Button>
+                  >
+                    Save only
+                  </Button>
+                )}
+            </>
           )}
 
           {isConnected && !isWaiting && (
