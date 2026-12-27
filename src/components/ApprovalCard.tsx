@@ -51,6 +51,8 @@ function toolMeta(tool: string): { label: string; icon: typeof Terminal } {
       return { label: "Update MEMORY.md", icon: Brain };
     case "github_comment_issue":
       return { label: "Post GitHub comment", icon: FileEdit };
+    case "gmail_send_message":
+      return { label: "Send email", icon: FileEdit };
     default:
       if (tool.startsWith("mcp:")) {
         const rest = tool.slice(4);
@@ -122,6 +124,20 @@ function parseApprovalPreview(
     const match = header.match(/^Issue:\s*(.+)$/i);
     return {
       subtitle: match?.[1]?.trim() ? `Issue ${match[1].trim()}` : header,
+      body: trimmed.slice(sep + 2).trim(),
+    };
+  }
+
+  if (tool === "gmail_send_message" && sep >= 0) {
+    const header = trimmed.slice(0, sep).trim();
+    const toMatch = header.match(/^To:\s*(.+)$/im);
+    const subjectMatch = header.match(/^Subject:\s*(.+)$/im);
+    const parts = [
+      toMatch?.[1]?.trim() ? `To ${toMatch[1].trim()}` : null,
+      subjectMatch?.[1]?.trim() || null,
+    ].filter(Boolean);
+    return {
+      subtitle: parts.length > 0 ? parts.join(" · ") : header,
       body: trimmed.slice(sep + 2).trim(),
     };
   }

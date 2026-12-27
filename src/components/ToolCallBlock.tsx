@@ -115,6 +115,8 @@ export function formatActivityTarget(tool: string, preview: string): string | un
       return parseFirstLine(trimmed, /^Query:\s*(.+)$/i);
     case "gmail_read_message":
       return parseFirstLine(trimmed, /^Message:\s*(.+)$/i);
+    case "gmail_send_message":
+      return parseFirstLine(trimmed, /^To:\s*(.+)$/i);
     default: {
       if (tool.startsWith("mcp:")) {
         const rest = tool.slice(4);
@@ -169,6 +171,8 @@ export function describeActiveTool(tool: string, preview: string): ActiveToolDis
       return { verb: "Checking Gmail", target, icon: Search };
     case "gmail_read_message":
       return { verb: "Reading email", target, icon: FileText };
+    case "gmail_send_message":
+      return { verb: "Sending email", target, icon: FileEdit };
     default: {
       if (tool.startsWith("mcp:")) {
         const rest = tool.slice(4);
@@ -266,6 +270,7 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
         break;
       case "gmail_list_messages":
       case "gmail_read_message":
+      case "gmail_send_message":
         gmailCalls++;
         break;
       default:
@@ -649,6 +654,17 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         target: parseFirstLine(record.arguments_preview, /^Message:\s*(.+)$/i),
         body: tone === "ok" ? record.output : undefined,
         icon: FileText,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    case "gmail_send_message":
+      return {
+        verb: errorText ? "Couldn't send email" : "Sent email",
+        target: parseFirstLine(record.arguments_preview, /^To:\s*(.+)$/i),
+        body: record.output || undefined,
+        icon: FileEdit,
         statusTail,
         tone,
         errorText,

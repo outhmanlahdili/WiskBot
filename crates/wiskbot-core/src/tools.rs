@@ -219,6 +219,11 @@ pub enum ToolCall {
     GmailReadMessage {
         message_id: String,
     },
+    GmailSendMessage {
+        to: String,
+        subject: String,
+        body: String,
+    },
 }
 
 fn default_memory_mode() -> String {
@@ -356,6 +361,7 @@ impl ToolCall {
             ToolCall::CalendarListEvents { .. } => "calendar_list_events",
             ToolCall::GmailListMessages { .. } => "gmail_list_messages",
             ToolCall::GmailReadMessage { .. } => "gmail_read_message",
+            ToolCall::GmailSendMessage { .. } => "gmail_send_message",
         }
     }
 
@@ -370,6 +376,7 @@ impl ToolCall {
                 | ToolCall::CalendarListEvents { .. }
                 | ToolCall::GmailListMessages { .. }
                 | ToolCall::GmailReadMessage { .. }
+                | ToolCall::GmailSendMessage { .. }
         )
     }
 
@@ -397,7 +404,8 @@ impl ToolCall {
             | ToolCall::EditFile { .. }
             | ToolCall::RunCommand { .. }
             | ToolCall::McpCall { .. }
-            | ToolCall::GithubCommentIssue { .. } => ToolRiskLevel::High,
+            | ToolCall::GithubCommentIssue { .. }
+            | ToolCall::GmailSendMessage { .. } => ToolRiskLevel::High,
         }
     }
 
@@ -746,6 +754,54 @@ impl ToolCall {
                 }
                 Ok(())
             }
+            ToolCall::GmailSendMessage { to, subject, body } => {
+                let recipient = to.trim();
+                if recipient.is_empty()
+                    || recipient.len() > 254
+                    || recipient.chars().any(|c| {
+                        c.is_control()
+                            || c.is_whitespace()
+                            || is_bidi_control(c)
+                            || matches!(c, ',' | ';' | '<' | '>' | '"' | '\\')
+                    })
+                {
+                    return Err(CoreError::Validation(
+                        "gmail_send_message 'to' must be a single valid email address".into(),
+                    ));
+                }
+                let Some((local, domain)) = recipient.split_once('@') else {
+                    return Err(CoreError::Validation(
+                        "gmail_send_message 'to' must be a valid email address".into(),
+                    ));
+                };
+                if local.is_empty()
+                    || domain.is_empty()
+                    || domain.contains('@')
+                    || !domain.contains('.')
+                    || domain.starts_with('.')
+                    || domain.ends_with('.')
+                {
+                    return Err(CoreError::Validation(
+                        "gmail_send_message 'to' must be a valid email address".into(),
+                    ));
+                }
+                let subj = subject.trim();
+                if subj.is_empty()
+                    || subj.chars().count() > 200
+                    || subj.chars().any(|c| c.is_control() || is_bidi_control(c))
+                {
+                    return Err(CoreError::Validation(
+                        "gmail_send_message 'subject' must be a single line (1–200 chars)".into(),
+                    ));
+                }
+                let text = body.trim();
+                if text.is_empty() || text.len() > 16_000 {
+                    return Err(CoreError::Validation(
+                        "gmail_send_message 'body' must be between 1 and 16000 bytes".into(),
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -876,6 +932,10 @@ impl ToolCall {
                 None => "Recent inbox".to_string(),
             },
             ToolCall::GmailReadMessage { message_id } => format!("Message: {message_id}"),
+            ToolCall::GmailSendMessage { to, subject, body } => {
+                let snip: String = body.trim().chars().take(1200).collect();
+                format!("To: {}\nSubject: {}\n\n{}", to.trim(), subject.trim(), snip)
+            }
         }
     }
 }
@@ -1192,9 +1252,11 @@ pub fn evaluate_tool_policy_with_task(
         ToolCall::McpCall { .. } => PolicyVerdict::RequireApproval {
             allow_session_option: false,
         },
-        ToolCall::GithubCommentIssue { .. } => PolicyVerdict::RequireApproval {
-            allow_session_option: false,
-        },
+        ToolCall::GithubCommentIssue { .. } | ToolCall::GmailSendMessage { .. } => {
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false,
+            }
+        }
         ToolCall::UpdatePlan { .. }
         | ToolCall::GithubListIssues { .. }
         | ToolCall::GithubGetIssue { .. }
@@ -1835,7 +1897,8 @@ pub fn execute_sync_tool(
         | ToolCall::NotionReadPage { .. }
         | ToolCall::CalendarListEvents { .. }
         | ToolCall::GmailListMessages { .. }
-        | ToolCall::GmailReadMessage { .. } => Err(CoreError::Validation(
+        | ToolCall::GmailReadMessage { .. }
+        | ToolCall::GmailSendMessage { .. } => Err(CoreError::Validation(
             "Async tool must execute via async tool dispatcher".to_string(),
         )),
     }
@@ -2300,6 +2363,40 @@ mod tests {
         assert!(ToolCall::from_native(
             "github_comment_issue",
             serde_json::json!({ "number": 0, "body": "hi" }),
+        )
+        .is_err());
+
+        let send = ToolCall::from_native(
+            "gmail_send_message",
+            serde_json::json!({
+                "to": "alice@example.com",
+                "subject": "Salam",
+                "body": "Marhba!"
+            }),
+        )
+        .unwrap();
+        assert!(send.is_connector_tool());
+        assert!(!send.is_read_only());
+        assert_eq!(send.risk_level(), ToolRiskLevel::High);
+        assert_eq!(
+            evaluate_tool_policy_with_task(&send, &perms, true, true),
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false
+            }
+        );
+        assert!(ToolCall::from_native(
+            "gmail_send_message",
+            serde_json::json!({ "to": "a@b.com,c@d.com", "subject": "Hi", "body": "Test" }),
+        )
+        .is_err());
+        assert!(ToolCall::from_native(
+            "gmail_send_message",
+            serde_json::json!({ "to": "a@b.com\r\nBcc: x@y.com", "subject": "Hi", "body": "Test" }),
+        )
+        .is_err());
+        assert!(ToolCall::from_native(
+            "gmail_send_message",
+            serde_json::json!({ "to": "a@b.com", "subject": "Hi\nThere", "body": "Test" }),
         )
         .is_err());
     }

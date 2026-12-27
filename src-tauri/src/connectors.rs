@@ -21,6 +21,8 @@ pub struct GoogleAccountMeta {
     pub email: Option<String>,
     #[serde(default)]
     pub needs_reconnect: bool,
+    #[serde(default)]
+    pub can_send: bool,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -230,7 +232,7 @@ pub(crate) fn connector_tool_specs_for_bot(
         });
     }
 
-    // Gmail (read-only inbox)
+    // Gmail (inbox reads + approval-gated sending)
     if ReadConnector::Gmail.enabled_for(&cfg) && crate::google::is_connected(crate::google::Service::Gmail) {
         active_labels.push("Gmail");
         specs.push(ToolSpec {
@@ -244,9 +246,14 @@ pub(crate) fn connector_tool_specs_for_bot(
                 }
             }),
         });
+        let read_desc = if meta.gmail.can_send {
+            "Read a single Gmail inbox message by ID so you can summarize it or draft a reply."
+        } else {
+            "Read a single Gmail inbox message by ID so you can summarize it or draft a reply in chat (sending requires clicking Reconnect Google in Settings → Connectors → Gmail)."
+        };
         specs.push(ToolSpec {
             name: "gmail_read_message".into(),
-            description: "Read a single Gmail inbox message by ID so you can summarize it or draft a reply in chat (never sends email).".into(),
+            description: read_desc.into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -255,6 +262,21 @@ pub(crate) fn connector_tool_specs_for_bot(
                 "required": ["message_id"]
             }),
         });
+        if meta.gmail.can_send {
+            specs.push(ToolSpec {
+                name: "gmail_send_message".into(),
+                description: "Send a plain-text email from the user's connected Gmail account. Always requires explicit user approval showing recipient, subject, and body.".into(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "to": { "type": "string", "description": "Single recipient email address (e.g. 'alice@example.com')." },
+                        "subject": { "type": "string", "description": "Single-line email subject." },
+                        "body": { "type": "string", "description": "Plain-text email body." }
+                    },
+                    "required": ["to", "subject", "body"]
+                }),
+            });
+        }
     }
 
     (specs, active_labels)
@@ -352,7 +374,7 @@ pub(crate) fn check_connector_tool_policy(
         ToolCall::GmailListMessages { .. } | ToolCall::GmailReadMessage { .. } => {
             if !ReadConnector::Gmail.enabled_for(&cfg) {
                 Some(PolicyVerdict::Deny {
-                    reason: "Enable Gmail Read only in Right Inspector → Details → Connectors.".into(),
+                    reason: "Enable Gmail in Right Inspector → Details → Connectors.".into(),
                 })
             } else if !crate::google::is_connected(crate::google::Service::Gmail) {
                 Some(PolicyVerdict::Deny {
@@ -364,6 +386,29 @@ pub(crate) fn check_connector_tool_policy(
                 })
             } else {
                 Some(PolicyVerdict::AutoAllow)
+            }
+        }
+        ToolCall::GmailSendMessage { .. } => {
+            if !ReadConnector::Gmail.enabled_for(&cfg) {
+                Some(PolicyVerdict::Deny {
+                    reason: "Enable Gmail in Right Inspector → Details → Connectors before sending emails.".into(),
+                })
+            } else if !crate::google::is_connected(crate::google::Service::Gmail) {
+                Some(PolicyVerdict::Deny {
+                    reason: "Connect Gmail in Settings → Connectors first.".into(),
+                })
+            } else if !meta.gmail.can_send {
+                Some(PolicyVerdict::Deny {
+                    reason: "Gmail needs send permission. Click Reconnect Google in Settings → Connectors → Gmail.".into(),
+                })
+            } else if !private_allowed {
+                Some(PolicyVerdict::Deny {
+                    reason: "Gmail is restricted to local models (Ollama/LM Studio). Switch models or enable cloud access in Settings → Connectors.".into(),
+                })
+            } else {
+                Some(PolicyVerdict::RequireApproval {
+                    allow_session_option: false,
+                })
             }
         }
         _ => None,
@@ -417,6 +462,9 @@ pub(crate) async fn execute_connector_tool(
                 .await
                 .map(|s| frame_external("Gmail", s))
         }
+        ToolCall::GmailSendMessage { to, subject, body } => {
+            crate::google::tool_gmail_send_message(state, bot_id, to, subject, body).await
+        }
         _ => Err("Not a connector tool.".into()),
     };
     result.map_err(wiskbot_core::CoreError::Validation)
@@ -438,6 +486,7 @@ mod tests {
         assert!(!meta.google_calendar.needs_reconnect);
         assert_eq!(meta.gmail.email, None);
         assert!(!meta.gmail.needs_reconnect);
+        assert!(!meta.gmail.can_send);
     }
 
     #[test]

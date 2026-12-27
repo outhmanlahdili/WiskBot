@@ -54,6 +54,7 @@ interface GoogleStatus {
   read_only: boolean;
   email: string | null;
   needs_reconnect: boolean;
+  can_send?: boolean;
 }
 
 interface GitHubOAuthAppStatus {
@@ -351,12 +352,14 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       name: "Gmail",
       connected: gmConnected,
       subtitle: gmConnected
-        ? gmail?.email || "Inbox read-only"
-        : "Read recent messages and draft replies",
+        ? gmail?.email || (gmail?.can_send ? "Read & send (asks first)" : "Inbox read-only")
+        : "Read emails and send replies with approval",
       statusText: gmConnected
         ? gmail?.needs_reconnect
           ? "Reconnect"
-          : "Connected"
+          : gmail?.can_send
+            ? "Writes ask"
+            : "Read only"
         : "Set up",
       statusKind: gmConnected ? (gmail?.needs_reconnect ? "warn" : "ok") : "muted",
       showDot: gmConnected,
@@ -1092,8 +1095,12 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       <div className="provider-acc-body connector-drawer">
         {isConnected && status?.email && (
           <p className="field__hint">
-            Signed in as <strong>{status.email}</strong>. Enable Read only per bot in Right
-            Inspector → Details.
+            Signed in as <strong>{status.email}</strong>.{" "}
+            {svc === "gmail" && !status.can_send
+              ? "Currently read-only — click Reconnect Google below to enable sending emails (always asks first)."
+              : svc === "gmail"
+                ? "Read access is active and sending always asks for your approval first."
+                : "Enable Read only per bot in Right Inspector → Details."}
           </p>
         )}
         {renderGoogleOAuthBlock(svc)}
@@ -1119,7 +1126,11 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
               <Button
                 type="button"
                 size="sm"
-                variant={status?.needs_reconnect || !isConnected ? "primary" : "secondary"}
+                variant={
+                  status?.needs_reconnect || !isConnected || (svc === "gmail" && !status?.can_send)
+                    ? "primary"
+                    : "secondary"
+                }
                 disabled={isBusy || !canSignIn}
                 loading={busyKey === `google-connect-${svc}`}
                 onClick={() => {

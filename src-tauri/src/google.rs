@@ -6,7 +6,7 @@ use crate::{
     AppState,
 };
 use base64::{
-    engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
+    engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
     Engine,
 };
 use reqwest::{Client, RequestBuilder};
@@ -33,6 +33,11 @@ pub enum Service {
 }
 
 impl Service {
+    const CALENDAR_READ_SCOPE: &'static str =
+        "https://www.googleapis.com/auth/calendar.events.owned.readonly";
+    const GMAIL_READ_SCOPE: &'static str = "https://www.googleapis.com/auth/gmail.readonly";
+    pub(super) const GMAIL_SEND_SCOPE: &'static str = "https://www.googleapis.com/auth/gmail.send";
+
     fn key(self) -> &'static str {
         match self {
             Self::Calendar => "calendar",
@@ -42,8 +47,23 @@ impl Service {
 
     fn scope(self) -> &'static str {
         match self {
-            Self::Calendar => "https://www.googleapis.com/auth/calendar.events.owned.readonly",
-            Self::Gmail => "https://www.googleapis.com/auth/gmail.readonly",
+            Self::Calendar => Self::CALENDAR_READ_SCOPE,
+            Self::Gmail => "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+        }
+    }
+
+    fn required_scopes(self) -> &'static [&'static str] {
+        match self {
+            Self::Calendar => &[Self::CALENDAR_READ_SCOPE],
+            // Existing Gmail tokens only hold gmail.readonly until the user reconnects.
+            Self::Gmail => &[Self::GMAIL_READ_SCOPE],
+        }
+    }
+
+    fn allowed_scopes(self) -> &'static [&'static str] {
+        match self {
+            Self::Calendar => &[Self::CALENDAR_READ_SCOPE],
+            Self::Gmail => &[Self::GMAIL_READ_SCOPE, Self::GMAIL_SEND_SCOPE],
         }
     }
 
@@ -76,6 +96,7 @@ pub struct Status {
     read_only: bool,
     email: Option<String>,
     needs_reconnect: bool,
+    can_send: bool,
 }
 
 #[derive(Serialize)]
@@ -232,6 +253,7 @@ pub fn google_status(
         read_only,
         email: account_meta.email,
         needs_reconnect: account_meta.needs_reconnect,
+        can_send: matches!(service, Service::Gmail) && account_meta.can_send,
     })
 }
 
@@ -244,7 +266,7 @@ pub async fn google_connect(
 ) -> Result<Option<String>> {
     let _operation = service.operation()?;
     let http = client()?;
-    let access_token = oauth::connect(&http, service, client_id, client_secret).await?;
+    let (access_token, can_send) = oauth::connect(&http, service, client_id, client_secret).await?;
     let email = fetch_account_email(&http, service, &access_token).await;
     let _ = update_meta(&state.data_dir, |m| {
         let target = match service {
@@ -253,6 +275,9 @@ pub async fn google_connect(
         };
         target.email = email.clone();
         target.needs_reconnect = false;
+        if matches!(service, Service::Gmail) {
+            target.can_send = can_send;
+        }
         Ok(())
     });
     Ok(email)
@@ -275,6 +300,7 @@ pub fn google_disconnect(state: State<'_, AppState>, service: Service) -> Result
         };
         target.email = None;
         target.needs_reconnect = false;
+        target.can_send = false;
         Ok(())
     });
     Ok(())
@@ -561,6 +587,94 @@ pub(crate) async fn tool_gmail_read_message(
     ))
 }
 
+fn encode_subject_header(subject: &str) -> String {
+    if subject.is_ascii() {
+        subject.to_string()
+    } else {
+        format!("=?UTF-8?B?{}?=", STANDARD.encode(subject.as_bytes()))
+    }
+}
+
+fn build_gmail_raw_message(to: &str, subject: &str, body: &str) -> String {
+    let normalized_body = body.replace("\r\n", "\n").replace('\n', "\r\n");
+    let body_b64 = STANDARD.encode(normalized_body.as_bytes());
+    let wrapped_body = body_b64
+        .as_bytes()
+        .chunks(76)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let mime = format!(
+        "To: {to}\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{wrapped_body}\r\n",
+        encode_subject_header(subject)
+    );
+    URL_SAFE_NO_PAD.encode(mime.as_bytes())
+}
+
+pub(crate) async fn tool_gmail_send_message(
+    state: &AppState,
+    bot: &str,
+    to: &str,
+    subject: &str,
+    body: &str,
+) -> Result<String> {
+    let service = Service::Gmail;
+    let config = authorized(state, bot, service)?;
+    ensure_private_model_allowed(state, &config).await?;
+    let to = to.trim();
+    let subject = subject.trim();
+    let body = body.trim();
+    if to.is_empty() || subject.is_empty() || body.is_empty() {
+        return Err("Email recipient, subject, and body are required.".into());
+    }
+    let meta = load_meta(&state.data_dir)?;
+    if !meta.gmail.can_send {
+        return Err(
+            "Gmail needs send permission. Click Reconnect Google in Settings → Connectors → Gmail."
+                .into(),
+        );
+    }
+    let _operation = service.operation()?;
+    let http = client()?;
+    let token = oauth::access_token(&http, service, &state.data_dir).await?;
+    authorized(state, bot, service)?;
+    let raw = build_gmail_raw_message(to, subject, body);
+    let response = http
+        .post(format!("{GMAIL}/messages/send"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "raw": raw }))
+        .send()
+        .await
+        .map_err(|_| "Could not reach Gmail to send the email.")?;
+    let status = response.status();
+    if !status.is_success() {
+        let err_body = response.text().await.unwrap_or_default();
+        if status.as_u16() == 403
+            && (err_body.contains("insufficientPermissions")
+                || err_body.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+                || err_body.contains("insufficient authentication scopes"))
+        {
+            let _ = update_meta(&state.data_dir, |m| {
+                m.gmail.can_send = false;
+                Ok(())
+            });
+            return Err(
+                "Gmail needs send permission. Click Reconnect Google in Settings → Connectors → Gmail."
+                    .into(),
+            );
+        }
+        return Err(format!(
+            "Gmail returned {status} while sending the email. Check API access or reconnect Gmail."
+        ));
+    }
+    let data: Value = response
+        .json()
+        .await
+        .map_err(|_| "Email may have been sent, but Gmail returned an unexpected response.")?;
+    let sent_id = data["id"].as_str().unwrap_or("unknown");
+    Ok(format!("Email sent to {to} (id: {sent_id})."))
+}
+
 fn plain_text(part: &Value, depth: usize) -> Option<String> {
     if depth > 8
         || part["filename"]
@@ -661,4 +775,26 @@ pub async fn gmail_draft(
         return Err("The local model returned an empty or oversized draft.".into());
     }
     Ok(draft.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_ascii_and_utf8_gmail_messages() {
+        assert_eq!(encode_subject_header("Hello"), "Hello");
+        let encoded = encode_subject_header("Salam 👋 café");
+        assert!(encoded.starts_with("=?UTF-8?B?") && encoded.ends_with("?="));
+
+        let raw = build_gmail_raw_message("alice@example.com", "Salam 👋", "Line 1\nLine 2");
+        let decoded = String::from_utf8(URL_SAFE_NO_PAD.decode(raw).unwrap()).unwrap();
+        assert!(decoded.contains("To: alice@example.com\r\n"));
+        assert!(decoded.contains("Subject: =?UTF-8?B?"));
+        assert!(decoded.contains("Content-Type: text/plain; charset=\"UTF-8\"\r\n"));
+        assert!(decoded.contains("Content-Transfer-Encoding: base64\r\n"));
+        let body_b64 = decoded.split("\r\n\r\n").nth(1).unwrap().replace("\r\n", "");
+        let body = String::from_utf8(STANDARD.decode(body_b64).unwrap()).unwrap();
+        assert_eq!(body, "Line 1\r\nLine 2");
+    }
 }

@@ -219,23 +219,20 @@ async fn exchange(
         .json()
         .await
         .map_err(|_| (0u16, "Unexpected Google sign-in response.".to_string()))?;
-    let expected_scope = service.scope();
-    if grant.access_token.is_empty()
-        || match grant.scope.as_deref() {
-            Some(scopes) => {
-                !scopes
-                    .split_whitespace()
-                    .any(|scope| scope == expected_scope)
-                    || scopes
-                        .split_whitespace()
-                        .any(|scope| scope != expected_scope)
-            }
-            None => require_scope,
+    let required_scopes = service.required_scopes();
+    let allowed_scopes = service.allowed_scopes();
+    let scope_invalid = match grant.scope.as_deref() {
+        Some(scopes) => {
+            let parts: Vec<&str> = scopes.split_whitespace().collect();
+            required_scopes.iter().any(|req| !parts.contains(req))
+                || parts.iter().any(|s| !allowed_scopes.contains(s))
         }
-    {
+        None => require_scope,
+    };
+    if grant.access_token.is_empty() || scope_invalid {
         return Err((
             0u16,
-            "Google did not grant exactly the requested read-only scope.".into(),
+            "Google did not grant the expected WiskBot permissions. Reconnect and approve the request.".into(),
         ));
     }
     Ok(grant)
@@ -360,7 +357,9 @@ fn build_authorize_url(
         .append_pair("state", state)
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent");
-    Ok(authorize)
+    // Use RFC 3986 `%20` instead of form-encoded `+` so Google's OAuth consent screen never rejects multi-scope URLs.
+    let encoded = authorize.as_str().replace('+', "%20");
+    Url::parse(&encoded).map_err(|_| "Invalid Google sign-in URL.".into())
 }
 
 pub(super) async fn connect(
@@ -368,7 +367,7 @@ pub(super) async fn connect(
     service: Service,
     client_id: Option<String>,
     client_secret: Option<String>,
-) -> Result<String> {
+) -> Result<(String, bool)> {
     let app = match (
         client_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         client_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()),
@@ -447,7 +446,11 @@ pub(super) async fn connect(
             refresh_token,
         },
     )?;
-    Ok(grant.access_token)
+    let can_send = grant
+        .scope
+        .as_deref()
+        .is_some_and(|scopes| scopes.split_whitespace().any(|s| s == Service::GMAIL_SEND_SCOPE));
+    Ok((grant.access_token, can_send))
 }
 
 pub(super) async fn access_token(
@@ -484,6 +487,17 @@ pub(super) async fn access_token(
         account.refresh_token = rotated;
         save(service, &account)?;
     }
+    if matches!(service, Service::Gmail) {
+        if let Some(scopes) = grant.scope.as_deref() {
+            let can_send = scopes
+                .split_whitespace()
+                .any(|s| s == Service::GMAIL_SEND_SCOPE);
+            let _ = crate::connectors::update_meta(data_dir, |m| {
+                m.gmail.can_send = can_send;
+                Ok(())
+            });
+        }
+    }
     Ok(grant.access_token)
 }
 
@@ -510,13 +524,14 @@ mod tests {
         let url = build_authorize_url(
             "12345.apps.googleusercontent.com",
             "http://127.0.0.1:54321/oauth/google/callback",
-            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
             "challenge123",
             "state456",
         )
         .unwrap();
         let s = url.as_str();
         assert!(!s.contains('+'), "unexpected '+' in authorize URL: {s}");
+        assert!(s.contains("%20"), "expected '%20' between scopes: {s}");
         assert!(s.contains("code_challenge_method=S256"));
         assert!(s.contains("prompt=consent"));
         assert!(s.contains("access_type=offline"));

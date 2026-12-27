@@ -32,6 +32,7 @@ interface GoogleStatus {
   read_only: boolean;
   email: string | null;
   needs_reconnect: boolean;
+  can_send?: boolean;
 }
 
 interface BotConnectorsListProps {
@@ -196,7 +197,7 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
       disabled: busy !== null || !gmail || (!gmail.connected && !gmail.read_only),
       options: [
         { value: "off", label: "Off" },
-        { value: "read", label: "Read only" },
+        { value: "read", label: gmail?.can_send ? "Writes ask" : "Read only" },
       ],
       onChange: (v) => void updateGoogle("gmail", v === "read"),
     },
