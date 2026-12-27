@@ -204,34 +204,55 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
 
   return (
     <div className="inspector-summary-group">
-      {rows.map((row) => (
-        <div key={row.id} className="inspector-connector-row">
-          <div className="inspector-connector-row__lead">
-            <span className="inspector-connector-row__logo" aria-hidden="true">
-              <ConnectorLogo service={row.id} size={15} />
-            </span>
-            <div className="inspector-connector-row__text">
-              <span className="inspector-connector-row__name">{row.name}</span>
-              <span className="inspector-connector-row__hint">{row.hint}</span>
+      {rows.map((row) => {
+        const isNotReady =
+          (row.id === "github" && !assignedGh) ||
+          (row.id === "notion" && !notion?.connected && !notion?.read_only) ||
+          (row.id === "calendar" && !calendar?.connected && !calendar?.read_only) ||
+          (row.id === "gmail" && !gmail?.connected && !gmail?.read_only);
+
+        return (
+          <div key={row.id} className="inspector-connector-row">
+            <div className="inspector-connector-row__lead">
+              <span className="inspector-connector-row__logo" aria-hidden="true">
+                <ConnectorLogo service={row.id} size={15} />
+              </span>
+              <div className="inspector-connector-row__text">
+                <span className="inspector-connector-row__name">{row.name}</span>
+                <span className="inspector-connector-row__hint" title={row.hint}>
+                  {row.hint}
+                </span>
+              </div>
             </div>
+            {isNotReady ? (
+              <button
+                type="button"
+                className="inspector-connector-action"
+                onClick={onOpenConnectors}
+              >
+                <span>{row.id === "github" && github ? "Manage" : "Set up"}</span>
+                <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            ) : (
+              <Select value={row.value} disabled={row.disabled} onValueChange={row.onChange}>
+                <SelectTrigger
+                  aria-label={`${row.name} connector access`}
+                  className="inspector-connector-trigger"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {row.options.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           </div>
-          <Select value={row.value} disabled={row.disabled} onValueChange={row.onChange}>
-            <SelectTrigger
-              aria-label={`${row.name} connector access`}
-              className="inspector-connector-select"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {row.options.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      ))}
+        );
+      })}
 
       {error && (
         <p className="inspector-connector-error" role="status">

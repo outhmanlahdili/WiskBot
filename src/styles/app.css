@@ -8836,12 +8836,82 @@ div.ui-segc[data-variant="buttons"] .ui-segc__pill {
   white-space: nowrap;
 }
 
-.inspector-connector-select {
-  width: 104px;
+.inspector-connector-trigger,
+button.inspector-connector-trigger {
+  width: auto;
+  min-width: 0;
   height: 28px;
+  padding: 0 6px 0 8px;
+  gap: 4px;
   flex-shrink: 0;
-  font-size: 12px;
-  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 130ms var(--ease-out),
+    color 130ms var(--ease-out);
+}
+
+.inspector-connector-trigger:hover:not(:disabled),
+button.inspector-connector-trigger:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.inspector-connector-trigger:focus-visible,
+button.inspector-connector-trigger:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.inspector-connector-trigger[data-state="open"] {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.inspector-connector-trigger svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.65;
+}
+
+.inspector-connector-action {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--text-muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 130ms var(--ease-out),
+    color 130ms var(--ease-out);
+}
+
+.inspector-connector-action:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.inspector-connector-action:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
 }
 
 .inspector-connector-error {
