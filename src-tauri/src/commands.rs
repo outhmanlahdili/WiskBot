@@ -604,14 +604,36 @@ pub async fn open_external_url(url: String) -> Result<(), ErrorPayload> {
     tauri::async_runtime::spawn_blocking(move || -> Result<(), ErrorPayload> {
         #[cfg(windows)]
         {
-            std::process::Command::new("explorer.exe")
-                .arg(&clean)
-                .spawn()
-                .map_err(|e| ErrorPayload {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::UI::Shell::ShellExecuteW;
+            use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+            let verb: Vec<u16> = std::ffi::OsStr::new("open")
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let target: Vec<u16> = std::ffi::OsStr::new(&clean)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            // SAFETY: Both pointers are valid null-terminated UTF-16 buffers for the call duration.
+            let result = unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    verb.as_ptr(),
+                    target.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                )
+            } as isize;
+            if result <= 32 {
+                return Err(ErrorPayload {
                     code: "OPEN_FAILED".to_string(),
-                    message: format!("Could not open link in browser: {e}"),
+                    message: format!("Could not open link in default browser (ShellExecuteW code {result})."),
                     details: None,
-                })?;
+                });
+            }
         }
         #[cfg(target_os = "macos")]
         {
