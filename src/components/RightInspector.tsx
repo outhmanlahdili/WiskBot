@@ -574,7 +574,7 @@ export function RightInspector({
     bot.has_memory_md && bot.memory_md.trim().length > 0 ? "Saved" : "Nothing yet";
   const skillSummary =
     bot.has_skill_md && bot.skill_md.trim().length > 0 ? "Configured" : "None";
-  const workspaceSummary = allowedRoot.trim() ? folderBasename(allowedRoot) : "None";
+  const workspaceSummary = allowedRoot.trim() ? folderBasename(allowedRoot) : "Default outputs";
   const permissionSummary = readFiles
     ? networkEnabled
       ? "Auto-read · Web · Ask writes"
@@ -948,7 +948,7 @@ export function RightInspector({
                         </span>
                       ) : (
                         <span className="field__hint">
-                          File and shell tools stay confined to this folder. Leave blank to disable.
+                          Leave blank to use this bot's local outputs folder. Shell commands require a custom folder.
                         </span>
                       )}
                     </div>

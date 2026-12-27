@@ -78,7 +78,7 @@ pub(crate) async fn execute_headless_run(
 
     let bot_id_load = bot_id.clone();
     let (bot, history) = with_store(Arc::clone(&store), move |s| {
-        let bot = s.get_bot(&bot_id_load)?;
+        let bot = s.runtime_bot(&bot_id_load)?;
         let history = s.load_messages(&bot_id_load)?;
         Ok((bot, history))
     })
@@ -314,7 +314,7 @@ pub(crate) async fn execute_headless_run(
 
                 let bot_perm_id = bot_id.clone();
                 let fresh_perms = with_store(Arc::clone(&store), move |s| {
-                    s.get_bot(&bot_perm_id)?
+                    s.runtime_bot(&bot_perm_id)?
                         .config
                         .map(|c| c.permissions)
                         .ok_or_else(|| {
@@ -600,7 +600,7 @@ pub(crate) async fn resolve_and_execute_queued_approval(
     // Re-check fresh permissions from disk before executing an approved queued action.
     let bot_perm_id = bot_id.clone();
     let fresh_perms = with_store(Arc::clone(&store), move |s| {
-        s.get_bot(&bot_perm_id)?
+        s.runtime_bot(&bot_perm_id)?
             .config
             .map(|c| c.permissions)
             .ok_or_else(|| CoreError::Validation("Bot config.json is invalid".to_string()))

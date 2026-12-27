@@ -186,6 +186,8 @@ pub fn run() {
             commands::resolve_tool_approval,
             commands::load_audit_log,
             commands::verify_directory_path,
+            commands::preview_output,
+            commands::save_output_copy,
             commands::open_workspace_path,
             commands::open_external_url,
             commands::get_browser_status,

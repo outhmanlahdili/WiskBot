@@ -19,7 +19,7 @@ use wiskbot_core::{
     execute_command_tool, execute_sync_tool, execute_web_browse, execute_web_fetch,
     execute_web_search, is_builtin_provider, next_run_after, parse_schedule_expr,
     parse_tool_call_from_response, prepare_chat, provider_requires_api_key,
-    resolve_and_validate_provider_url, resolve_scoped_path, stream_chat_turn,
+    resolve_and_validate_provider_url, stream_chat_turn,
     strip_verbatim_prefix, validate_bot_id, validate_model_id, validate_request_id,
     verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, AuditEntry, BotDetails,
     BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
@@ -705,6 +705,40 @@ pub async fn open_external_url(url: String) -> Result<(), ErrorPayload> {
 }
 
 #[tauri::command]
+pub async fn preview_output(
+    bot_id: String,
+    relative_path: String,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::deliverables::Preview, ErrorPayload> {
+    with_store(Arc::clone(&state.store), move |store| {
+        let path = store.workspace_file(&bot_id, &relative_path)?;
+        Ok(wiskbot_core::deliverables::preview(&path)?)
+    }).await
+}
+
+#[tauri::command]
+pub fn save_output_copy(
+    window: tauri::Window,
+    bot_id: String,
+    relative_path: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    use std::io::Write;
+    let Some(folder) = crate::folder_watcher::pick_watch_folder(window)? else {
+        return Ok(false);
+    };
+    let source = state.store.lock().map_err(|_| "Workspace busy")?
+        .workspace_file(&bot_id, &relative_path).map_err(|e| e.to_string())?;
+    let preview = wiskbot_core::deliverables::preview(&source).map_err(|e| e.to_string())?;
+    let folder = verify_workspace_root_with_data_dir(&folder, Some(&state.data_dir))
+        .map_err(|e| e.to_string())?;
+    let target = folder.join(source.file_name().ok_or("Missing filename")?);
+    let mut file = std::fs::File::create_new(target).map_err(|e| format!("Cannot create copy: {e}"))?;
+    file.write_all(preview.content.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
 pub async fn open_workspace_path(
     bot_id: String,
     relative_path: String,
@@ -720,23 +754,8 @@ pub async fn open_workspace_path(
             details: None,
         });
     }
-    let data_dir = state.data_dir.clone();
     let target = with_store(Arc::clone(&state.store), move |store| {
-        let details = store.get_bot(&bot_id).map_err(ErrorPayload::from)?;
-        let root_str = details
-            .config
-            .and_then(|c| c.permissions.allowed_root)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ErrorPayload {
-                code: "NO_WORKSPACE".to_string(),
-                message: "No Allowed Workspace Folder is configured for this bot.".to_string(),
-                details: None,
-            })?;
-        let verified_root =
-            verify_workspace_root_with_data_dir(&root_str, Some(&data_dir)).map_err(ErrorPayload::from)?;
-        let scoped = resolve_scoped_path(&verified_root, &trimmed, true, false)
-            .map_err(ErrorPayload::from)?;
+        let scoped = store.workspace_file(&bot_id, &trimmed)?;
         Ok::<_, ErrorPayload>(strip_verbatim_prefix(&scoped))
     })
     .await?;
@@ -744,16 +763,13 @@ pub async fn open_workspace_path(
     tauri::async_runtime::spawn_blocking(move || -> Result<(), ErrorPayload> {
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let mut cmd = if reveal {
                 let mut c = std::process::Command::new("explorer.exe");
                 c.arg(format!("/select,{}", target.display()));
                 c
             } else {
-                let mut c = std::process::Command::new("cmd");
-                c.args(["/C", "start", "", &target.to_string_lossy()]);
-                c.creation_flags(CREATE_NO_WINDOW);
+                let mut c = std::process::Command::new("explorer.exe");
+                c.arg(&target);
                 c
             };
             cmd.spawn().map_err(|e| ErrorPayload {
@@ -1207,7 +1223,7 @@ pub async fn send_chat_message(
 
     let bot_id_for_read = bot_id.clone();
     let bot = with_store(Arc::clone(&state.store), move |store| {
-        store.get_bot(&bot_id_for_read).map_err(ErrorPayload::from)
+        store.runtime_bot(&bot_id_for_read).map_err(ErrorPayload::from)
     })
     .await?;
 
@@ -1382,7 +1398,7 @@ pub async fn send_chat_message(
             let bot_id_specs = bot_id_bg.clone();
             let in_room = room_turn.is_some();
             let mut tool_specs: Vec<ToolSpec> = match with_store(Arc::clone(&store_bg), move |store| {
-                let details = store.get_bot(&bot_id_specs).map_err(ErrorPayload::from)?;
+                let details = store.runtime_bot(&bot_id_specs).map_err(ErrorPayload::from)?;
                 Ok::<_, ErrorPayload>(
                     details
                         .config
@@ -1630,7 +1646,7 @@ pub async fn send_chat_message(
 
                         let bot_id_perm = bot_id_bg.clone();
                         let fresh_perms = match with_store(Arc::clone(&store_bg), move |store| {
-                            let details = store.get_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
+                            let details = store.runtime_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
                             details
                                 .config
                                 .map(|c| c.permissions)
@@ -1927,7 +1943,7 @@ pub async fn send_chat_message(
                         let bot_id_recheck = bot_id_bg.clone();
                         let latest_perms = match with_store(Arc::clone(&store_bg), move |store| {
                             let details =
-                                store.get_bot(&bot_id_recheck).map_err(ErrorPayload::from)?;
+                                store.runtime_bot(&bot_id_recheck).map_err(ErrorPayload::from)?;
                             details
                                 .config
                                 .map(|c| c.permissions)
@@ -2235,7 +2251,7 @@ pub async fn send_chat_message(
 
                     let bot_id_perm = bot_id_bg.clone();
                     let fresh_perms = match with_store(Arc::clone(&store_bg), move |store| {
-                        let details = store.get_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
+                        let details = store.runtime_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
                         details
                             .config
                             .map(|c| c.permissions)
@@ -2523,7 +2539,7 @@ pub async fn send_chat_message(
 
                     let bot_id_recheck = bot_id_bg.clone();
                     let latest_perms = match with_store(Arc::clone(&store_bg), move |store| {
-                        let details = store.get_bot(&bot_id_recheck).map_err(ErrorPayload::from)?;
+                        let details = store.runtime_bot(&bot_id_recheck).map_err(ErrorPayload::from)?;
                         details
                             .config
                             .map(|c| c.permissions)

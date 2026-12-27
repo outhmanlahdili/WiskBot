@@ -545,7 +545,12 @@ impl Scheduler {
                 return Err(invalid("Incomplete routine approval metadata"));
             }
             if let (Some(rid), Some(run)) = (&item.routine_id, &item.run_id) {
-                let bot = s.get_bot(&id)?;
+                // Match the runner's effective workspace, but allow rejection even if it is gone.
+                let bot = if decision == ApprovalDecision::Deny {
+                    s.get_bot(&id)?
+                } else {
+                    s.runtime_bot(&id)?
+                };
                 let cfg = bot
                     .config
                     .as_ref()

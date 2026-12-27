@@ -1,3 +1,4 @@
+pub mod deliverables;
 pub mod run_state;
 pub mod rooms;
 pub mod workflows;

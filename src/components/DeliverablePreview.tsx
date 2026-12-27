@@ -1,0 +1,122 @@
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { isTauriRuntime, openWorkspacePath } from "../api/bots";
+import { outputPaths, parseCsv } from "../lib/deliverables";
+import type { ToolCallRecord } from "../types/bot";
+import { describeTool } from "./ToolCallBlock";
+import { MarkdownMessage } from "./MarkdownMessage";
+import { Copy, FileText, FolderOpen, Save } from "./icons";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "./ui/dialog";
+import "../styles/deliverables.css";
+
+type Preview = { path: string; kind: "html" | "md" | "csv"; content: string };
+
+function safePage(content: string) {
+  // Template contents are inert. Remove navigation, including within the sandbox itself.
+  const template = document.createElement("template");
+  template.innerHTML = content;
+  template.content.querySelectorAll(
+    "meta,base,link,script,template,iframe,frame,object,embed,animate,set,foreignObject,noscript",
+  ).forEach(node => node.remove());
+  for (const node of template.content.querySelectorAll("*")) {
+    for (const attr of Array.from(node.attributes)) {
+      if (/^on|^(href|action|formaction|ping|target|srcdoc)$/i.test(attr.localName)) node.removeAttributeNode(attr);
+    }
+  }
+  return '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'; frame-src \'none\'">' +
+    '<meta name="referrer" content="no-referrer">' + template.innerHTML;
+}
+
+function renderPreview(file: Preview) {
+  if (!file.content) return <p>This file is empty.</p>;
+  if (file.kind === "html") {
+    return <iframe title="HTML preview" sandbox="" referrerPolicy="no-referrer" srcDoc={safePage(file.content)} />;
+  }
+  if (file.kind === "md") return <MarkdownMessage content={file.content} />;
+  const { rows, truncated } = parseCsv(file.content);
+  return <>
+    {truncated && <p>Showing the first 200 rows.</p>}
+    <table><tbody>{rows.map((row, i) => {
+      const Cell = i === 0 ? "th" : "td";
+      return <tr key={i}>{row.map((value, j) => <Cell key={j}>{value}</Cell>)}</tr>;
+    })}</tbody></table>
+  </>;
+}
+
+function message(error: unknown) {
+  return typeof error === "string" ? error : (error as Error)?.message || "File unavailable.";
+}
+
+function LivePreview({ botId, relativePath }: { botId: string; relativePath: string }) {
+  const [file, setFile] = useState<Preview>();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    let stopped = false;
+    let timer: number;
+    async function refresh() {
+      try {
+        const next = await invoke<Preview>("preview_output", { botId, relativePath });
+        if (stopped) return;
+        setFile(prev => prev?.content === next.content && prev.path === next.path ? prev : next);
+        setError("");
+      } catch (e) {
+        if (stopped) return;
+        setFile(undefined);
+        setError(message(e));
+      }
+      timer = window.setTimeout(refresh, 2000);
+    }
+    void refresh();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [botId, relativePath]);
+
+  const body = useMemo(() => {
+    if (!file) return <p role="status">{error || "Loading preview..."}</p>;
+    try { return renderPreview(file); }
+    catch (e) { return <p role="alert">{message(e)}</p>; }
+  }, [file, error]);
+
+  async function act(operation: Promise<unknown>, success = "") {
+    setNotice("");
+    try { if (await operation !== false) setNotice(success); }
+    catch (e) { setNotice(message(e)); }
+  }
+
+  return <>
+    <DialogTitle className="truncate pr-8" title={relativePath}>{relativePath}</DialogTitle>
+    <div className="output-body">{body}</div>
+    <div className="output-actions">
+      <button disabled={!file} onClick={() => void act(openWorkspacePath(botId, relativePath, true))}>
+        <FolderOpen size={16} />Open folder
+      </button>
+      <button disabled={!file} onClick={() => file && void act(navigator.clipboard.writeText(file.path), "Path copied")}>
+        <Copy size={16} />Copy path
+      </button>
+      <button disabled={!file} onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}>
+        <Save size={16} />Save copy
+      </button>
+      <span role="status">{notice}</span>
+    </div>
+  </>;
+}
+
+export function Deliverables({ botId, tools, answer }: {
+  botId?: string; tools?: ToolCallRecord[]; answer: string;
+}) {
+  if (!botId || !isTauriRuntime()) return null;
+  const targets = (tools ?? []).filter(t => t.ok && ["write_file", "read_file", "edit_file"].includes(t.tool))
+    .map(t => describeTool(t).target?.replace(/ \((?:lines |from line |up to line )[\d-]+\)$/, "") ?? "");
+  const paths = outputPaths(answer, targets);
+  if (!paths.length) return null;
+  return <div className="output-links">{paths.map(relativePath =>
+    <Dialog key={botId + "/" + relativePath}>
+      <DialogTrigger className="output-chip" title={relativePath}>
+        <FileText size={17} /><span className="truncate">{relativePath}</span><small>Preview</small>
+      </DialogTrigger>
+      <DialogContent className="output-dialog" aria-describedby={undefined}>
+        <LivePreview botId={botId} relativePath={relativePath} />
+      </DialogContent>
+    </Dialog>
+  )}</div>;
+}

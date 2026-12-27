@@ -82,6 +82,7 @@ import { BrowserControls } from "./BrowserControls";
 import type { MoodFor } from "./bot-avatar/moods";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { InlineErrorCard } from "./InlineErrorCard";
+import { Deliverables } from "./DeliverablePreview";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { PlanChecklistCard } from "./PlanChecklistCard";
 import { MessageActionMenu } from "./MessageActionMenu";
@@ -211,7 +212,7 @@ function emptyHeadlineForBot(bot: BotDetails, displayName: string): string {
 
 function folderLabel(path?: string | null): string {
   const cleaned = path?.trim().replace(/[\\/]+$/, "") ?? "";
-  if (!cleaned) return "Set workspace";
+  if (!cleaned) return "Default outputs";
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || cleaned;
 }
@@ -469,6 +470,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                   />
                 </AssistantBubbles>
               )}
+              <Deliverables botId={msg.room_bot_id ?? botId} tools={msg.tool_calls} answer={parsed?.answer ?? ""} />
             </div>
           )}
           {msg.reaction && (msg.role === "assistant" ? (
@@ -1532,7 +1534,7 @@ export function CenterWorkspace({
                     type="button"
                     className="brain-chip"
                     onClick={onOpenWorkspaceSettings}
-                    title={config?.permissions.allowed_root || "Configure allowed workspace folder"}
+                    title={config?.permissions.allowed_root || "Default outputs folder"}
                   >
                     <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
                     <span className="brain-chip__truncate">

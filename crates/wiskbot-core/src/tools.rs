@@ -437,7 +437,7 @@ impl ToolCall {
     pub fn is_workspace_edit(&self) -> bool {
         match self {
             ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => {
-                !is_sensitive_filename(path)
+                !is_sensitive_filename(path) && crate::deliverables::output_kind(Path::new(path.trim())).is_none()
             }
             _ => false,
         }
@@ -1199,7 +1199,7 @@ pub fn evaluate_tool_policy_with_task(
                 }
             }
         }
-        ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => {
+        ToolCall::WriteFile { .. } | ToolCall::EditFile { .. } => {
             if permissions.allowed_root.as_deref().map(str::trim).unwrap_or("").is_empty() {
                 return PolicyVerdict::Deny {
                     reason: "No Allowed Workspace Folder is configured for this bot. Set one in Right Inspector → Details.".to_string(),
@@ -1210,7 +1210,7 @@ pub fn evaluate_tool_policy_with_task(
                     reason: "File writes are disabled in this bot's permissions.".to_string(),
                 },
                 PermissionMode::Ask | PermissionMode::Allow => {
-                    if task_edits_allowed && !is_sensitive_filename(path) {
+                    if task_edits_allowed && call.is_workspace_edit() {
                         PolicyVerdict::AutoAllow
                     } else {
                         PolicyVerdict::RequireApproval {
@@ -1533,6 +1533,10 @@ pub fn execute_sync_tool(
     }
     call.validate()?;
 
+    let file_root = |root: &Path| match data_dir {
+        Some(data) => crate::deliverables::verify_file_root(data, bot_id, root),
+        None => verify_workspace_root_path(root, None),
+    };
     match call {
         ToolCall::ReadFile {
             path,
@@ -1542,7 +1546,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let verified_root = file_root(root)?;
             let target = resolve_scoped_path(&verified_root, path, true, false)?;
             let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
                 path: path.clone(),
@@ -1594,7 +1598,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let verified_root = file_root(root)?;
             let target = resolve_scoped_path(&verified_root, path, true, false)?;
             let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
                 path: target.to_string_lossy().to_string(),
@@ -1647,7 +1651,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let verified_root = file_root(root)?;
             let start_dir = resolve_scoped_path(&verified_root, path, true, false)?;
             let meta = fs::symlink_metadata(&start_dir).map_err(|source| CoreError::Io {
                 path: start_dir.to_string_lossy().to_string(),
@@ -1696,7 +1700,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let verified_root = file_root(root)?;
             let start_dir = resolve_scoped_path(&verified_root, path, true, false)?;
             let meta = fs::symlink_metadata(&start_dir).map_err(|source| CoreError::Io {
                 path: start_dir.to_string_lossy().to_string(),
@@ -1778,7 +1782,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let verified_root = file_root(root)?;
             let target = resolve_scoped_path(&verified_root, path, true, true)?;
             let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
                 path: path.clone(),
@@ -1850,7 +1854,7 @@ pub fn execute_sync_tool(
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
-            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let verified_root = file_root(root)?;
             let target = resolve_scoped_path(&verified_root, path, false, true)?;
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|source| CoreError::Io {
