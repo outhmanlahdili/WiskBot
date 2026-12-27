@@ -300,6 +300,16 @@ impl ToolCallAccumulator {
     }
 
     fn push_complete(&mut self, id: Option<String>, name: String, arguments: serde_json::Value) {
+        self.push_complete_with_sig(id, name, arguments, None);
+    }
+
+    fn push_complete_with_sig(
+        &mut self,
+        id: Option<String>,
+        name: String,
+        arguments: serde_json::Value,
+        thought_signature: Option<String>,
+    ) {
         if name.trim().is_empty() {
             return;
         }
@@ -310,6 +320,7 @@ impl ToolCallAccumulator {
             id: final_id,
             name,
             arguments,
+            thought_signature,
         });
     }
 
@@ -357,6 +368,7 @@ impl ToolCallAccumulator {
                 id,
                 name: partial.name,
                 arguments,
+                thought_signature: None,
             });
         }
         out
@@ -1672,13 +1684,24 @@ where
                     if !msg.content.is_empty() {
                         p.push(json!({ "text": msg.content }));
                     }
+                    let needs_thought_sig = {
+                        let lower_m = model.to_ascii_lowercase();
+                        lower_m.starts_with("gemini-3") || lower_m.starts_with("gemini-4-")
+                    };
                     for tc in &msg.tool_calls {
-                        p.push(json!({
+                        let mut part = json!({
                             "functionCall": {
                                 "name": tc.name,
                                 "args": tc.arguments,
                             }
-                        }));
+                        });
+                        if let Some(sig) = tc.thought_signature.as_deref().filter(|s| !s.is_empty())
+                        {
+                            part["thoughtSignature"] = json!(sig);
+                        } else if needs_thought_sig {
+                            part["thoughtSignature"] = json!("skip_thought_signature_validator");
+                        }
+                        p.push(part);
                     }
                     ("model", p)
                 } else {
@@ -2386,7 +2409,12 @@ pub(crate) fn parse_gemini_sse_line_with_tools(
                 .unwrap_or_default()
                 .to_string();
             let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-            acc.push_complete(None, name, args);
+            let thought_sig = part
+                .get("thoughtSignature")
+                .or_else(|| part.get("thought_signature"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            acc.push_complete_with_sig(None, name, args, thought_sig);
             continue;
         }
         let Some(text) = part.get("text").and_then(|v| v.as_str()) else {
@@ -2852,10 +2880,10 @@ mod tests {
         assert_eq!(oai_calls[0].arguments["path"], "README.md");
         assert_eq!(oai_calls[1].name, "find_files");
 
-        // 2. Gemini SSE functionCall
+        // 2. Gemini SSE functionCall with thoughtSignature (required by Gemini 3/4)
         let mut gem_acc = ToolCallAccumulator::default();
         parse_gemini_sse_line_with_tools(
-            r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"search_files","args":{"query":"hello"}}}]}}]}"#,
+            r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"search_files","args":{"query":"hello"}},"thoughtSignature":"sig_abc123"}]}}]}"#,
             &mut gem_acc,
         )
         .unwrap();
@@ -2863,6 +2891,7 @@ mod tests {
         assert_eq!(gem_calls.len(), 1);
         assert_eq!(gem_calls[0].name, "search_files");
         assert_eq!(gem_calls[0].arguments["query"], "hello");
+        assert_eq!(gem_calls[0].thought_signature.as_deref(), Some("sig_abc123"));
 
         // 3. Anthropic SSE tool_use + input_json_delta
         let mut ant_acc = ToolCallAccumulator::default();
