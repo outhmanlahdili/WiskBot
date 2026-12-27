@@ -332,22 +332,41 @@ pub(crate) async fn execute_headless_run(
                             .filter(|s| !s.is_empty())
                             .map(PathBuf::from);
 
-                        let call_clone = parsed.call.clone();
-                        let bot_exec = bot_id.clone();
-                        let data_dir_exec = data_dir.clone();
-                        let cancel_exec = cancel.clone();
-
-                        let exec_res = with_store(Arc::clone(&store), move |s| {
-                            execute_sync_tool(
-                                &call_clone,
-                                allowed_root.as_deref(),
-                                Some(data_dir_exec.as_path()),
-                                &bot_exec,
-                                s,
-                                &cancel_exec,
-                            )
-                        })
-                        .await;
+                        let exec_res = match &parsed.call {
+                            crate::ToolCall::WebSearch { query, max_results } => {
+                                let tavily_key = std::env::var("TAVILY_API_KEY")
+                                    .ok()
+                                    .map(|v| v.trim().to_string())
+                                    .filter(|v| !v.is_empty());
+                                crate::execute_web_search(
+                                    query,
+                                    *max_results,
+                                    tavily_key.as_deref(),
+                                    cancel.clone(),
+                                )
+                                .await
+                            }
+                            crate::ToolCall::WebFetch { url, max_chars } => {
+                                crate::execute_web_fetch(url, *max_chars, cancel.clone()).await
+                            }
+                            _ => {
+                                let call_clone = parsed.call.clone();
+                                let bot_exec = bot_id.clone();
+                                let data_dir_exec = data_dir.clone();
+                                let cancel_exec = cancel.clone();
+                                with_store(Arc::clone(&store), move |s| {
+                                    execute_sync_tool(
+                                        &call_clone,
+                                        allowed_root.as_deref(),
+                                        Some(data_dir_exec.as_path()),
+                                        &bot_exec,
+                                        s,
+                                        &cancel_exec,
+                                    )
+                                })
+                                .await
+                            }
+                        };
 
                         let (ok, raw_output) = match exec_res {
                             Ok(out) => (true, out),
@@ -622,6 +641,17 @@ pub(crate) async fn resolve_and_execute_queued_approval(
     let exec_res = match &claimed.tool_call {
         crate::ToolCall::RunCommand { command } => {
             execute_command_tool(command, allowed_root.as_deref(), Some(data_dir), cancel).await
+        }
+        crate::ToolCall::WebSearch { query, max_results } => {
+            let tavily_key = std::env::var("TAVILY_API_KEY")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            crate::execute_web_search(query, *max_results, tavily_key.as_deref(), cancel.clone())
+                .await
+        }
+        crate::ToolCall::WebFetch { url, max_chars } => {
+            crate::execute_web_fetch(url, *max_chars, cancel.clone()).await
         }
         _ => {
             let call_clone = claimed.tool_call.clone();

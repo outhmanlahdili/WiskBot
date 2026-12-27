@@ -231,6 +231,32 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         notice,
       };
     }
+    case "web_search": {
+      const q = parseFirstLine(record.arguments_preview, /^Query:\s*(.+)$/i);
+      return {
+        verb: errorText ? "Web search failed" : "Searched web",
+        target: q,
+        body: tone === "ok" ? record.output || "(no results)" : undefined,
+        icon: Search,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    }
+    case "web_fetch": {
+      const url = parseFirstLine(record.arguments_preview, /^URL:\s*(.+)$/i);
+      return {
+        verb: errorText ? "Couldn't fetch" : "Fetched page",
+        target: url,
+        body: tone === "ok" ? record.output || "(empty)" : undefined,
+        icon: FileText,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    }
     case "run_command": {
       const command = parseFirstLine(record.arguments_preview, /^Command:\s*(.+)$/i);
       return {

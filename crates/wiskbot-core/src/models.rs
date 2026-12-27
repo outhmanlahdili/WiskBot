@@ -111,7 +111,7 @@ pub struct ToolPermissions {
     pub shell_exec: PermissionMode,
     #[serde(default)]
     pub update_memory: PermissionMode,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub network: bool,
 }
 
@@ -123,7 +123,7 @@ impl Default for ToolPermissions {
             write_files: PermissionMode::Ask,
             shell_exec: PermissionMode::Ask,
             update_memory: PermissionMode::Ask,
-            network: false,
+            network: true,
         }
     }
 }

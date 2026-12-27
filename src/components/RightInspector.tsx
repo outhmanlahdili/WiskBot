@@ -180,6 +180,7 @@ export function RightInspector({
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("low");
   const [allowedRoot, setAllowedRoot] = useState("");
   const [readFiles, setReadFiles] = useState(true);
+  const [networkEnabled, setNetworkEnabled] = useState(true);
   const [updateMemoryMode, setUpdateMemoryMode] = useState<PermissionMode>("ask");
   const [dirCheck, setDirCheck] = useState<DirectoryCheckResult | null>(null);
   const [checkingDir, setCheckingDir] = useState(false);
@@ -255,6 +256,7 @@ export function RightInspector({
     setReasoningEffort(cfg?.model.reasoning_effort ?? "low");
     setAllowedRoot(cfg?.permissions.allowed_root ?? "");
     setReadFiles(cfg?.permissions.read_files ?? true);
+    setNetworkEnabled(cfg?.permissions.network ?? true);
     setUpdateMemoryMode(cfg?.permissions.update_memory ?? "ask");
     setScheduleEnabled(cfg?.schedule.enabled ?? false);
     setCatchUpMissed(cfg?.schedule.catch_up_missed ?? true);
@@ -360,6 +362,7 @@ export function RightInspector({
       reasoningEffort !== (cfg.model.reasoning_effort ?? "low") ||
       allowedRoot !== (cfg.permissions.allowed_root ?? "") ||
       readFiles !== cfg.permissions.read_files ||
+      networkEnabled !== (cfg.permissions.network ?? true) ||
       updateMemoryMode !== (cfg.permissions.update_memory ?? "ask") ||
       scheduleEnabled !== cfg.schedule.enabled ||
       catchUpMissed !== cfg.schedule.catch_up_missed ||
@@ -379,6 +382,7 @@ export function RightInspector({
     reasoningEffort,
     allowedRoot,
     readFiles,
+    networkEnabled,
     updateMemoryMode,
     scheduleEnabled,
     catchUpMissed,
@@ -492,6 +496,7 @@ export function RightInspector({
         ...bot.config.permissions,
         allowed_root: allowedRoot.trim() ? allowedRoot.trim() : null,
         read_files: readFiles,
+        network: networkEnabled,
         update_memory: updateMemoryMode,
       },
       schedule: {
@@ -565,7 +570,13 @@ export function RightInspector({
   const skillSummary =
     bot.has_skill_md && bot.skill_md.trim().length > 0 ? "Configured" : "None";
   const workspaceSummary = allowedRoot.trim() ? folderBasename(allowedRoot) : "None";
-  const permissionSummary = readFiles ? "Auto-read · Ask writes" : "Ask all";
+  const permissionSummary = readFiles
+    ? networkEnabled
+      ? "Auto-read · Web · Ask writes"
+      : "Auto-read · Ask writes"
+    : networkEnabled
+      ? "Web · Ask files"
+      : "Ask all";
 
   return (
     <aside className="inspector" aria-label="Bot inspector">
@@ -964,6 +975,24 @@ export function RightInspector({
                           </SelectContent>
                         </Select>
                       </div>
+                    </div>
+
+                    <div className="field">
+                      <label className="field__label" htmlFor="bot-web-policy">
+                        Web search &amp; fetch (0 DH)
+                      </label>
+                      <Select
+                        value={networkEnabled ? "allow" : "deny"}
+                        onValueChange={(v) => setNetworkEnabled(v === "allow")}
+                      >
+                        <SelectTrigger id="bot-web-policy" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="allow">Allow web search &amp; fetch</SelectItem>
+                          <SelectItem value="deny">Offline only</SelectItem>
+                        </SelectContent>
+                      </Select>
                     </div>
 
                     <div className="safety-strip">

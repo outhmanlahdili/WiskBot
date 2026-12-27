@@ -137,6 +137,16 @@ pub enum ToolCall {
         #[serde(default = "default_memory_mode")]
         mode: String,
     },
+    WebSearch {
+        query: String,
+        #[serde(default)]
+        max_results: Option<usize>,
+    },
+    WebFetch {
+        url: String,
+        #[serde(default)]
+        max_chars: Option<usize>,
+    },
 }
 
 fn default_memory_mode() -> String {
@@ -252,6 +262,8 @@ impl ToolCall {
             ToolCall::EditFile { .. } => "edit_file",
             ToolCall::RunCommand { .. } => "run_command",
             ToolCall::UpdateMemory { .. } => "update_memory",
+            ToolCall::WebSearch { .. } => "web_search",
+            ToolCall::WebFetch { .. } => "web_fetch",
         }
     }
 
@@ -261,7 +273,9 @@ impl ToolCall {
             ToolCall::ReadFile { .. }
             | ToolCall::ListDir { .. }
             | ToolCall::FindFiles { .. }
-            | ToolCall::SearchFiles { .. } => ToolRiskLevel::Low,
+            | ToolCall::SearchFiles { .. }
+            | ToolCall::WebSearch { .. }
+            | ToolCall::WebFetch { .. } => ToolRiskLevel::Low,
             ToolCall::UpdateMemory { mode, .. } if mode == "replace" => ToolRiskLevel::High,
             ToolCall::UpdateMemory { .. } => ToolRiskLevel::Medium,
             ToolCall::WriteFile { .. } | ToolCall::EditFile { .. } | ToolCall::RunCommand { .. } => {
@@ -275,7 +289,9 @@ impl ToolCall {
             ToolCall::ReadFile { path, .. } => !is_sensitive_filename(path),
             ToolCall::ListDir { .. }
             | ToolCall::FindFiles { .. }
-            | ToolCall::SearchFiles { .. } => true,
+            | ToolCall::SearchFiles { .. }
+            | ToolCall::WebSearch { .. }
+            | ToolCall::WebFetch { .. } => true,
             _ => false,
         }
     }
@@ -429,6 +445,23 @@ impl ToolCall {
                 }
                 Ok(())
             }
+            ToolCall::WebSearch { query, .. } => {
+                if query.trim().is_empty() {
+                    return Err(CoreError::Validation(
+                        "web_search requires a non-empty 'query'".to_string(),
+                    ));
+                }
+                if query.chars().count() > 400 {
+                    return Err(CoreError::Validation(
+                        "web_search query exceeds 400 characters".to_string(),
+                    ));
+                }
+                Ok(())
+            }
+            ToolCall::WebFetch { url, .. } => {
+                crate::web::validate_public_web_url(url)?;
+                Ok(())
+            }
         }
     }
 
@@ -512,6 +545,8 @@ impl ToolCall {
                 };
                 format!("Mode: {mode} → MEMORY.md\n\n{snippet}{suffix}")
             }
+            ToolCall::WebSearch { query, .. } => format!("Query: {query}"),
+            ToolCall::WebFetch { url, .. } => format!("URL: {url}"),
         }
     }
 }
@@ -630,6 +665,32 @@ pub fn builtin_tool_specs(perms: &ToolPermissions) -> Vec<ToolSpec> {
             }),
         });
     }
+    if perms.network {
+        specs.push(ToolSpec {
+            name: "web_search".to_string(),
+            description: "Search the live web for current facts, news, documentation, prices, or links (0 DH).".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search query" },
+                    "max_results": { "type": "integer", "description": "Number of results to return (1-10, default 5)" }
+                },
+                "required": ["query"]
+            }),
+        });
+        specs.push(ToolSpec {
+            name: "web_fetch".to_string(),
+            description: "Fetch and read a public http:// or https:// webpage as clean text/Markdown.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Public http:// or https:// URL to read" },
+                    "max_chars": { "type": "integer", "description": "Optional max characters to return (default 12000)" }
+                },
+                "required": ["url"]
+            }),
+        });
+    }
     specs
 }
 
@@ -737,6 +798,15 @@ pub fn evaluate_tool_policy_with_task(
                 allow_session_option: false,
             },
         },
+        ToolCall::WebSearch { .. } | ToolCall::WebFetch { .. } => {
+            if permissions.network {
+                PolicyVerdict::AutoAllow
+            } else {
+                PolicyVerdict::Deny {
+                    reason: "Web access is disabled for this bot. Enable 'Web access' in Right Inspector → Details → Permissions.".to_string(),
+                }
+            }
+        }
     }
 }
 
@@ -1343,8 +1413,10 @@ pub fn execute_sync_tool(
             }
             Ok(format!("Updated bots/{bot_id}/MEMORY.md ({mode})"))
         }
-        ToolCall::RunCommand { .. } => Err(CoreError::Validation(
-            "run_command must execute via execute_command_tool".to_string(),
+        ToolCall::RunCommand { .. }
+        | ToolCall::WebSearch { .. }
+        | ToolCall::WebFetch { .. } => Err(CoreError::Validation(
+            "Async tool must execute via async tool dispatcher".to_string(),
         )),
     }
 }
@@ -1539,6 +1611,13 @@ pub async fn execute_tool(
     match call {
         ToolCall::RunCommand { command } => {
             execute_command_tool(command, allowed_root, None, cancel).await
+        }
+        ToolCall::WebSearch { query, max_results } => {
+            let tavily = std::env::var("TAVILY_API_KEY").ok();
+            crate::web::execute_web_search(query, *max_results, tavily.as_deref(), cancel).await
+        }
+        ToolCall::WebFetch { url, max_chars } => {
+            crate::web::execute_web_fetch(url, *max_chars, cancel).await
         }
         _ => execute_sync_tool(call, allowed_root, None, bot_id, store, &cancel),
     }
@@ -2350,5 +2429,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed.name(), "find_files");
+
+        // WebSearch / WebFetch policy honors permissions.network and SSRF validation
+        assert!(matches!(
+            evaluate_tool_policy(
+                &ToolCall::WebSearch { query: "rust".into(), max_results: None },
+                &perms,
+                false,
+            ),
+            PolicyVerdict::Deny { .. }
+        ));
+        let mut net_perms = perms.clone();
+        net_perms.network = true;
+        assert_eq!(
+            evaluate_tool_policy(
+                &ToolCall::WebSearch { query: "rust".into(), max_results: Some(3) },
+                &net_perms,
+                false,
+            ),
+            PolicyVerdict::AutoAllow
+        );
+        assert_eq!(
+            evaluate_tool_policy(
+                &ToolCall::WebFetch { url: "https://example.com".into(), max_chars: None },
+                &net_perms,
+                false,
+            ),
+            PolicyVerdict::AutoAllow
+        );
+        assert!(ToolCall::WebFetch {
+            url: "http://127.0.0.1:47831/health".into(),
+            max_chars: None,
+        }
+        .validate()
+        .is_err());
+        let net_specs = builtin_tool_specs(&net_perms);
+        assert!(net_specs.iter().any(|s| s.name == "web_search"));
+        assert!(net_specs.iter().any(|s| s.name == "web_fetch"));
     }
 }

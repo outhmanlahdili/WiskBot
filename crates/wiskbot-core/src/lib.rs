@@ -17,6 +17,7 @@ pub mod schedule;
 pub mod storage;
 pub mod tools;
 pub mod validation;
+pub mod web;
 
 pub use approvals::{
     validate_request_id, QueuedApproval, QueuedApprovalStatus, PENDING_APPROVALS_FILE,
@@ -76,3 +77,4 @@ pub use tools::{
     ParsedToolResponse, PolicyVerdict, ToolCall, ToolCallRecord, ToolRiskLevel, ToolSpec,
 };
 pub use validation::{sanitize_bot_id, validate_base_url, validate_bot_id, validate_model_id};
+pub use web::{execute_web_fetch, execute_web_search, validate_public_web_url};

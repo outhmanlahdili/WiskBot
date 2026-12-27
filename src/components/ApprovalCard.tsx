@@ -41,6 +41,10 @@ function toolMeta(tool: string): { label: string; icon: typeof Terminal } {
       return { label: "Find files", icon: Search };
     case "search_files":
       return { label: "Search files", icon: Search };
+    case "web_search":
+      return { label: "Web search", icon: Search };
+    case "web_fetch":
+      return { label: "Fetch webpage", icon: FileText };
     case "update_memory":
       return { label: "Update MEMORY.md", icon: Brain };
     default:

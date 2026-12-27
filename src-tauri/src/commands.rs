@@ -16,7 +16,7 @@ use wiskbot_core::{
     compute_context_budget, curated_models_for_provider, default_base_url_for_provider,
     default_model_for_provider, describe_schedule, display_name_for_provider,
     evaluate_tool_policy, evaluate_tool_policy_with_task, execute_command_tool, execute_sync_tool,
-    is_builtin_provider, next_run_after, parse_schedule_expr, parse_tool_call_from_response,
+    execute_web_fetch, execute_web_search, is_builtin_provider, next_run_after, parse_schedule_expr, parse_tool_call_from_response,
     prepare_chat, provider_requires_api_key, resolve_and_validate_provider_url,
     resolve_scoped_path, stream_chat_turn, strip_verbatim_prefix, validate_bot_id,
     validate_model_id, validate_request_id, verify_workspace_root_with_data_dir, ApprovalDecision,
@@ -1715,6 +1715,24 @@ pub async fn send_chat_message(
                                 )
                                 .await
                             }
+                            ToolCall::WebSearch { query, max_results } => {
+                                let tavily_key = std::env::var("TAVILY_API_KEY")
+                                    .ok()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .or_else(|| {
+                                        resolve_provider_secret("tavily").ok().and_then(|(k, _)| k)
+                                    });
+                                execute_web_search(
+                                    query,
+                                    *max_results,
+                                    tavily_key.as_deref(),
+                                    cancel_token.clone(),
+                                )
+                                .await
+                            }
+                            ToolCall::WebFetch { url, max_chars } => {
+                                execute_web_fetch(url, *max_chars, cancel_token.clone()).await
+                            }
                             _ => {
                                 let call_clone = call.clone();
                                 let bot_clone = bot_id_bg.clone();
@@ -2151,6 +2169,24 @@ pub async fn send_chat_message(
                                 cancel_token.clone(),
                             )
                             .await
+                        }
+                        ToolCall::WebSearch { query, max_results } => {
+                            let tavily_key = std::env::var("TAVILY_API_KEY")
+                                .ok()
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| {
+                                    resolve_provider_secret("tavily").ok().and_then(|(k, _)| k)
+                                });
+                            execute_web_search(
+                                query,
+                                *max_results,
+                                tavily_key.as_deref(),
+                                cancel_token.clone(),
+                            )
+                            .await
+                        }
+                        ToolCall::WebFetch { url, max_chars } => {
+                            execute_web_fetch(url, *max_chars, cancel_token.clone()).await
                         }
                         _ => {
                             let call_clone = parsed.call.clone();
