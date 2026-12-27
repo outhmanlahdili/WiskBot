@@ -8043,3 +8043,139 @@ div.ui-segc[data-variant="buttons"] .ui-segc__pill {
   }
 }
 
+/* ── Live Plan Checklist (Upgrade D) ─────────────────────────── */
+.plan-card {
+  width: 100%;
+  max-width: 460px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+
+.plan-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.plan-card__title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.plan-card__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-card__count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.plan-card__bar {
+  height: 2px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  margin: 8px 0 6px;
+  overflow: hidden;
+}
+
+.plan-card__bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand-emerald, #4d9f46);
+  transition: width 220ms var(--ease-out, ease-out);
+}
+
+.plan-card__list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plan-card__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.plan-card__item--in_progress {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.plan-card__item--skipped {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.plan-card__indicator {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--brand-emerald, #4d9f46);
+}
+
+.plan-card__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong, var(--text-muted));
+}
+
+.plan-card__dot--active {
+  border-color: var(--brand-emerald, #4d9f46);
+  background: var(--brand-emerald, #4d9f46);
+  animation: wisk-plan-pulse 1.4s ease-in-out infinite;
+}
+
+.plan-card__dash {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+}
+
+@keyframes wisk-plan-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-card__dot--active {
+    animation: none;
+  }
+  .plan-card__bar-fill {
+    transition: none;
+  }
+}
+

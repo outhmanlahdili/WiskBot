@@ -244,6 +244,28 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         notice,
       };
     }
+    case "update_plan": {
+      const lines = record.arguments_preview
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const titleLine = lines.find((l) => /^Title:\s*/i.test(l));
+      const title = titleLine ? titleLine.replace(/^Title:\s*/i, "").trim() : undefined;
+      const stepLines = lines.filter((l) => /^\[[ x>\-]\]\s+/.test(l));
+      const done = stepLines.filter((l) => l.startsWith("[x]")).length;
+      const summary =
+        stepLines.length > 0 ? `${done}/${stepLines.length} done` : record.output;
+      return {
+        verb: "Updated plan",
+        target: title ? `${title} · ${summary}` : summary,
+        body: stepLines.length > 0 ? stepLines.join("\n") : record.output,
+        icon: Check,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    }
     case "web_fetch": {
       const url = parseFirstLine(record.arguments_preview, /^URL:\s*(.+)$/i);
       return {

@@ -30,7 +30,6 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
 ];
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1809,9 +1808,15 @@ where
         .map(|(role, content)| json!({ "role": role, "content": content }))
         .collect();
 
+    let output_tokens = crate::models::ModelCapabilityProfile::for_model(
+        &cfg.provider,
+        &cfg.model_id,
+        65_536,
+    )
+    .max_output_tokens;
     let mut body = json!({
         "model": cfg.model_id,
-        "max_tokens": ANTHROPIC_DEFAULT_MAX_TOKENS,
+        "max_tokens": output_tokens,
         "temperature": cfg.temperature.clamp(0.0, 1.0),
         "stream": true,
         "messages": payload_messages,
@@ -1825,7 +1830,7 @@ where
             ReasoningEffort::High => 10240,
         };
         body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
-        body["max_tokens"] = json!(budget + ANTHROPIC_DEFAULT_MAX_TOKENS);
+        body["max_tokens"] = json!(budget + output_tokens);
         body["temperature"] = json!(1.0);
     }
 

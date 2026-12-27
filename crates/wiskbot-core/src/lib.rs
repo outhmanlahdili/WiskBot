@@ -55,8 +55,9 @@ pub use mcp::{
 };
 pub use models::{
     now_rfc3339, BotConfig, BotDetails, BotLoadStatus, BotSummary, CreateBotRequest,
-    ExecutionTarget, ModelSettings, PermissionMode, ReasoningEffort, RoutineConfig,
-    ScheduleConfig, SeedReport, ToolPermissions, UpdateBotConfigRequest, WorkspaceInfo,
+    ExecutionTarget, ModelCapabilityProfile, ModelCapabilityTier, ModelSettings, PermissionMode,
+    ReasoningEffort, RoutineConfig, ScheduleConfig, SeedReport, ToolPermissions,
+    UpdateBotConfigRequest, WorkspaceInfo,
 };
 pub use provider_store::{
     validate_custom_provider_id, CustomProviderConfig, ProviderStore, ProvidersFile,
@@ -78,11 +79,12 @@ pub use schedule::{
 };
 pub use storage::BotStore;
 pub use tools::{
-    builtin_tool_specs, evaluate_tool_policy, evaluate_tool_policy_with_task,
-    execute_command_tool, execute_sync_tool, execute_tool, parse_tool_call_from_response,
-    resolve_scoped_path, strip_verbatim_prefix, verify_workspace_root,
-    verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, NativeToolCall,
-    ParsedToolResponse, PolicyVerdict, ToolCall, ToolCallRecord, ToolRiskLevel, ToolSpec,
+    builtin_tool_specs, builtin_tool_specs_for_profile, evaluate_tool_policy,
+    evaluate_tool_policy_with_task, execute_command_tool, execute_sync_tool, execute_tool,
+    parse_tool_call_from_response, resolve_scoped_path, strip_verbatim_prefix,
+    verify_workspace_root, verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome,
+    NativeToolCall, ParsedToolResponse, PlanStep, PlanStepStatus, PolicyVerdict, ToolCall,
+    ToolCallRecord, ToolRiskLevel, ToolSpec,
 };
 pub use validation::{sanitize_bot_id, validate_base_url, validate_bot_id, validate_model_id};
 pub use web::{execute_web_fetch, execute_web_search, validate_public_web_url};

@@ -1,12 +1,20 @@
 use serde::{Deserialize, Serialize};
 
 use crate::history::{ChatMessage, ChatRole};
-use crate::models::BotDetails;
+use crate::models::{BotDetails, ModelCapabilityProfile, ModelCapabilityTier};
 use crate::providers::ProviderMessage;
 
 const MESSAGE_OVERHEAD_TOKENS: usize = 6;
 const RESPONSE_RESERVE_RATIO_NUM: usize = 1;
 const RESPONSE_RESERVE_RATIO_DEN: usize = 5; // reserve ~20% for assistant completion
+
+fn default_capability_tier() -> ModelCapabilityTier {
+    ModelCapabilityTier::Balanced
+}
+
+fn default_max_tool_turns() -> usize {
+    18
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextBudget {
@@ -16,6 +24,10 @@ pub struct ContextBudget {
     pub estimated_tokens: usize,
     pub context_limit: usize,
     pub compacted_count: usize,
+    #[serde(default = "default_capability_tier")]
+    pub capability_tier: ModelCapabilityTier,
+    #[serde(default = "default_max_tool_turns")]
+    pub max_tool_turns: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +100,7 @@ pub fn build_system_prompt(bot: &BotDetails) -> String {
 
 fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
     let perms = &cfg.permissions;
+    let profile = cfg.model.capability_profile();
     let has_root = perms
         .allowed_root
         .as_deref()
@@ -99,8 +112,10 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
     if has_root {
         available.push(r#"- `read_file`: {"tool":"read_file","arguments":{"path":"relative/file.txt","start_line":1,"end_line":100}}"#);
         available.push(r#"- `list_dir`: {"tool":"list_dir","arguments":{"path":"."}}"#);
-        available.push(r#"- `find_files`: {"tool":"find_files","arguments":{"pattern":"*.ts","path":"."}}"#);
-        available.push(r#"- `search_files`: {"tool":"search_files","arguments":{"query":"search text","path":"."}}"#);
+        if !profile.compact_prompt {
+            available.push(r#"- `find_files`: {"tool":"find_files","arguments":{"pattern":"*.ts","path":"."}}"#);
+            available.push(r#"- `search_files`: {"tool":"search_files","arguments":{"query":"search text","path":"."}}"#);
+        }
         if perms.write_files != crate::models::PermissionMode::Deny {
             available.push(r#"- `write_file` (requires approval): {"tool":"write_file","arguments":{"path":"relative/file.txt","content":"..."}}"#);
             available.push(r#"- `edit_file` (preferred for small edits; requires approval): {"tool":"edit_file","arguments":{"path":"relative/file.txt","old_text":"exact old","new_text":"new"}}"#);
@@ -112,7 +127,9 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
     if perms.network {
         available.push(r#"- `web_search`: {"tool":"web_search","arguments":{"query":"search terms","max_results":5}}"#);
         available.push(r#"- `web_fetch`: {"tool":"web_fetch","arguments":{"url":"https://example.com"}}"#);
-        available.push(r#"- `web_browse` (renders JS pages in headless browser): {"tool":"web_browse","arguments":{"url":"https://example.com","wait_ms":6000}}"#);
+        if !profile.compact_prompt {
+            available.push(r#"- `web_browse` (renders JS pages in headless browser): {"tool":"web_browse","arguments":{"url":"https://example.com","wait_ms":6000}}"#);
+        }
     }
     if perms.update_memory != crate::models::PermissionMode::Deny {
         available.push(
@@ -124,15 +141,25 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
         );
         available.push(r#"- `update_memory`: {"tool":"update_memory","arguments":{"content":"...","mode":"append"}}"#);
     }
+    if !profile.compact_prompt {
+        available.push(r#"- `update_plan` (live checklist for multi-step tasks of 3+ steps): {"tool":"update_plan","arguments":{"title":"Task","steps":[{"title":"Step 1","status":"in_progress"},{"title":"Step 2","status":"pending"}]}}"#);
+    }
 
     if available.is_empty() {
         return String::new();
     }
 
-    format!(
-        "## Local Tools\nUse your native tool-calling capability when available (you may call multiple tools in one step). If native tool calling is unavailable, emit a fenced `wiskbot_tool` JSON block and stop:\n```wiskbot_tool\n{{\"tool\":\"read_file\",\"arguments\":{{\"path\":\"README.md\"}}}}\n```\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
-        available.join("\n")
-    )
+    if profile.compact_prompt {
+        format!(
+            "## Local Tools\nCall one tool at a time using native tool calling or a ```wiskbot_tool JSON block (paths relative to workspace):\n{}",
+            available.join("\n")
+        )
+    } else {
+        format!(
+            "## Local Tools\nUse your native tool-calling capability when available (you may call multiple tools in one step). For multi-step tasks (3+ steps), share progress with `update_plan`. If native tool calling is unavailable, emit a fenced `wiskbot_tool` JSON block and stop:\n```wiskbot_tool\n{{\"tool\":\"read_file\",\"arguments\":{{\"path\":\"README.md\"}}}}\n```\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
+            available.join("\n")
+        )
+    }
 }
 
 /// Assembles provider messages within the bot's context window, merging any compaction summary
@@ -225,6 +252,12 @@ fn prepare(bot: &BotDetails, history: &[ChatMessage], instructions: &str) -> Pre
     let history_tokens = kept_tokens + summary_tokens;
     let estimated_tokens = system_tokens + history_tokens;
 
+    let profile = bot
+        .config
+        .as_ref()
+        .map(|c| c.model.capability_profile())
+        .unwrap_or_else(|| ModelCapabilityProfile::for_model("ollama", "llama3.2", context_limit));
+
     PreparedContext {
         messages: provider_messages,
         budget: ContextBudget {
@@ -234,6 +267,8 @@ fn prepare(bot: &BotDetails, history: &[ChatMessage], instructions: &str) -> Pre
             estimated_tokens,
             context_limit,
             compacted_count,
+            capability_tier: profile.tier,
+            max_tool_turns: profile.max_tool_turns,
         },
     }
 }

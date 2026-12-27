@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use wiskbot_core::history::Reaction;
 use wiskbot_core::{
-    api_format_for_provider, builtin_tool_specs, category_for_provider,
+    api_format_for_provider, builtin_tool_specs_for_profile, category_for_provider,
     check_provider_health_with_options as core_check_provider_health_with_options,
     compute_context_budget, curated_models_for_provider, default_base_url_for_provider,
     default_model_for_provider, describe_schedule, detect_local_browser,
@@ -25,7 +25,7 @@ use wiskbot_core::{
     BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
     CreateBotRequest, CustomProviderConfig, DaemonBotStatus, DaemonRoutineStatus,
     DaemonStatusResponse, ErrorPayload, ExecutionTarget, LocalBrowserInfo, McpServerConfig,
-    McpServerTestResult, McpToolInfo, NativeToolCall, PolicyVerdict, ProviderApiFormat,
+    McpServerTestResult, McpToolInfo, NativeToolCall, PlanStep, PolicyVerdict, ProviderApiFormat,
     ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, ProviderStore,
     QueuedApproval, ResolveQueuedApprovalResponse, ScheduleValidationResult, StreamDelta, ToolCall,
     ToolCallRecord, ToolRiskLevel, ToolSpec, TriggerRunResponse, UpdateBotConfigRequest,
@@ -46,7 +46,6 @@ static APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 static TOOL_RECORD_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_API_KEY_BYTES: usize = 512;
-const MAX_TOOL_TURNS: usize = 25;
 const APPROVAL_TIMEOUT_SECS: u64 = 300;
 const MAX_HISTORY_TOOL_OUTPUT_CHARS: usize = 16_384;
 
@@ -100,6 +99,14 @@ struct ChatToolEvent {
     stream_id: String,
     bot_id: String,
     record: ToolCallRecord,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ChatPlanUpdatedEvent {
+    stream_id: String,
+    bot_id: String,
+    title: Option<String>,
+    steps: Vec<PlanStep>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1133,6 +1140,10 @@ pub async fn send_chat_message(
         })
         .await?;
 
+    let capability_profile = cfg.model.capability_profile();
+    let max_turns = capability_profile.max_tool_turns;
+    let max_tool_output_chars = capability_profile.max_tool_output_chars;
+
     let req_cfg = ProviderRequestConfig {
         provider: cfg.model.provider.clone(),
         api_format: resolved.api_format,
@@ -1190,7 +1201,7 @@ pub async fn send_chat_message(
         let mut loop_error: Option<CoreError> = None;
         let mut task_edits_allowed = false;
 
-        for turn in 0..MAX_TOOL_TURNS {
+        for turn in 0..max_turns {
             if cancel_token.is_cancelled() {
                 loop_error = Some(CoreError::Cancelled);
                 break;
@@ -1218,7 +1229,7 @@ pub async fn send_chat_message(
                             if in_room {
                                 perms.update_memory = wiskbot_core::PermissionMode::Deny;
                             }
-                            builtin_tool_specs(&perms)
+                            builtin_tool_specs_for_profile(&perms, capability_profile)
                         })
                         .unwrap_or_default(),
                 )
@@ -1232,7 +1243,11 @@ pub async fn send_chat_message(
             let mcp_tools = mcp_manager_bg
                 .active_tool_specs(&mcp_store_bg, cancel_token.clone())
                 .await;
+            let mut mcp_added = 0usize;
             for mt in mcp_tools {
+                if mcp_added >= capability_profile.max_mcp_tools {
+                    break;
+                }
                 if !tool_specs.iter().any(|s| s.name == mt.qualified_name) {
                     tool_specs.push(ToolSpec {
                         name: mt.qualified_name,
@@ -1243,6 +1258,7 @@ pub async fn send_chat_message(
                         },
                         parameters: mt.input_schema,
                     });
+                    mcp_added += 1;
                 }
             }
 
@@ -1871,6 +1887,31 @@ pub async fn send_chat_message(
                             Err(e) => (false, e.to_string()),
                         };
 
+                        if ok {
+                            if let ToolCall::UpdatePlan { title, steps } = &call {
+                                let _ = events.emit(
+                                    "chat-plan-updated",
+                                    ChatPlanUpdatedEvent {
+                                        stream_id: stream_id_bg.clone(),
+                                        bot_id: bot_id_bg.clone(),
+                                        title: title.clone(),
+                                        steps: steps.clone(),
+                                    },
+                                );
+                            }
+                        }
+
+                        let model_output_text =
+                            if raw_output_text.chars().count() > max_tool_output_chars {
+                                let pref: String =
+                                    raw_output_text.chars().take(max_tool_output_chars).collect();
+                                format!(
+                                    "{pref}\n\n[Truncated to {max_tool_output_chars} chars for model budget]"
+                                )
+                            } else {
+                                raw_output_text.clone()
+                            };
+
                         let record = ToolCallRecord {
                             id: format!(
                                 "tool_{}",
@@ -1918,7 +1959,7 @@ pub async fn send_chat_message(
                             native.id,
                             result_tool_name,
                             format!(
-                                "[{}] {raw_output_text}",
+                                "[{}] {model_output_text}",
                                 if ok { "success" } else { "error" }
                             ),
                         ));
@@ -2381,6 +2422,31 @@ pub async fn send_chat_message(
                         Err(e) => (false, e.to_string()),
                     };
 
+                    if ok {
+                        if let ToolCall::UpdatePlan { title, steps } = &parsed.call {
+                            let _ = events.emit(
+                                "chat-plan-updated",
+                                ChatPlanUpdatedEvent {
+                                    stream_id: stream_id_bg.clone(),
+                                    bot_id: bot_id_bg.clone(),
+                                    title: title.clone(),
+                                    steps: steps.clone(),
+                                },
+                            );
+                        }
+                    }
+
+                    let model_output_text =
+                        if raw_output_text.chars().count() > max_tool_output_chars {
+                            let pref: String =
+                                raw_output_text.chars().take(max_tool_output_chars).collect();
+                            format!(
+                                "{pref}\n\n[Truncated to {max_tool_output_chars} chars for model budget]"
+                            )
+                        } else {
+                            raw_output_text.clone()
+                        };
+
                     let record = ToolCallRecord {
                         id: format!(
                             "tool_{}",
@@ -2429,7 +2495,7 @@ pub async fn send_chat_message(
                     conversation_messages.push(ProviderMessage::text(
                         ChatRole::User,
                         format!(
-                            "[Tool Result: {tool_name} ({})]\n{raw_output_text}",
+                            "[Tool Result: {tool_name} ({})]\n{model_output_text}",
                             if ok { "success" } else { "error" }
                         ),
                     ));
@@ -2437,7 +2503,7 @@ pub async fn send_chat_message(
             }
         }
 
-        // If all MAX_TOOL_TURNS ran tools, give the model one final tool-less synthesis turn.
+        // If all max_turns ran tools, give the model one final tool-less synthesis turn.
         if final_text.is_empty() && loop_error.is_none() && !cancel_token.is_cancelled() {
             let _ = events.emit(
                 "chat-stream-reset",
@@ -2449,7 +2515,7 @@ pub async fn send_chat_message(
             conversation_messages.push(ProviderMessage::text(
                 ChatRole::User,
                 format!(
-                    "You reached the {MAX_TOOL_TURNS}-step tool limit for this turn. Summarize clearly what you completed and what remains without calling any more tools."
+                    "You reached the {max_turns}-step tool limit for this turn. Summarize clearly what you completed and what remains without calling any more tools."
                 ),
             ));
             let mut synth_acc = String::new();
@@ -2493,7 +2559,7 @@ pub async fn send_chat_message(
                 }
                 Err(_) => {
                     final_text = format!(
-                        "Reached the per-turn tool limit ({MAX_TOOL_TURNS}). Review the tool outputs above."
+                        "Reached the per-turn tool limit ({max_turns}). Review the tool outputs above."
                     );
                 }
             }

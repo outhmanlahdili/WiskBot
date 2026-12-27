@@ -74,6 +74,26 @@ pub enum ApprovalOutcome {
     Queued,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStepStatus {
+    Pending,
+    InProgress,
+    Done,
+    Skipped,
+}
+
+fn default_plan_step_status() -> PlanStepStatus {
+    PlanStepStatus::Pending
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub title: String,
+    #[serde(default = "default_plan_step_status")]
+    pub status: PlanStepStatus,
+}
+
 /// JSON Schema specification for a built-in (or future MCP) tool sent to native tool-calling APIs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSpec {
@@ -159,6 +179,11 @@ pub enum ToolCall {
         tool_name: String,
         #[serde(default)]
         arguments: serde_json::Value,
+    },
+    UpdatePlan {
+        #[serde(default)]
+        title: Option<String>,
+        steps: Vec<PlanStep>,
     },
 }
 
@@ -288,6 +313,7 @@ impl ToolCall {
             ToolCall::WebFetch { .. } => "web_fetch",
             ToolCall::WebBrowse { .. } => "web_browse",
             ToolCall::McpCall { .. } => "mcp_call",
+            ToolCall::UpdatePlan { .. } => "update_plan",
         }
     }
 
@@ -300,7 +326,8 @@ impl ToolCall {
             | ToolCall::SearchFiles { .. }
             | ToolCall::WebSearch { .. }
             | ToolCall::WebFetch { .. }
-            | ToolCall::WebBrowse { .. } => ToolRiskLevel::Low,
+            | ToolCall::WebBrowse { .. }
+            | ToolCall::UpdatePlan { .. } => ToolRiskLevel::Low,
             ToolCall::UpdateMemory { mode, .. } if mode == "replace" => ToolRiskLevel::High,
             ToolCall::UpdateMemory { .. } => ToolRiskLevel::Medium,
             ToolCall::WriteFile { .. }
@@ -318,7 +345,8 @@ impl ToolCall {
             | ToolCall::SearchFiles { .. }
             | ToolCall::WebSearch { .. }
             | ToolCall::WebFetch { .. }
-            | ToolCall::WebBrowse { .. } => true,
+            | ToolCall::WebBrowse { .. }
+            | ToolCall::UpdatePlan { .. } => true,
             _ => false,
         }
     }
@@ -530,6 +558,29 @@ impl ToolCall {
                 }
                 Ok(())
             }
+            ToolCall::UpdatePlan { title, steps } => {
+                if let Some(t) = title {
+                    if t.chars().count() > 80 || t.chars().any(|c| c.is_control()) {
+                        return Err(CoreError::Validation(
+                            "update_plan title must be at most 80 printable characters".to_string(),
+                        ));
+                    }
+                }
+                if steps.is_empty() || steps.len() > 12 {
+                    return Err(CoreError::Validation(
+                        "update_plan requires between 1 and 12 steps".to_string(),
+                    ));
+                }
+                for step in steps {
+                    let s = step.title.trim();
+                    if s.is_empty() || s.chars().count() > 140 || s.chars().any(|c| c.is_control()) {
+                        return Err(CoreError::Validation(
+                            "Each update_plan step title must be 1–140 printable characters".to_string(),
+                        ));
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -625,12 +676,37 @@ impl ToolCall {
                 let snippet: String = pretty.chars().take(1200).collect();
                 format!("Server: {server_id}\nTool: {tool_name}\n\n{snippet}")
             }
+            ToolCall::UpdatePlan { title, steps } => {
+                let mut lines = Vec::with_capacity(steps.len() + 1);
+                if let Some(t) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    lines.push(format!("Title: {t}"));
+                }
+                for step in steps {
+                    let marker = match step.status {
+                        PlanStepStatus::Done => "[x]",
+                        PlanStepStatus::InProgress => "[>]",
+                        PlanStepStatus::Skipped => "[-]",
+                        PlanStepStatus::Pending => "[ ]",
+                    };
+                    lines.push(format!("{marker} {}", step.title.trim()));
+                }
+                lines.join("\n")
+            }
         }
     }
 }
 
-/// Builds JSON-Schema tool specs for all tools enabled on the bot (used by native tool-calling APIs).
+/// Builds JSON-Schema tool specs for all tools enabled on the bot (Frontier default).
 pub fn builtin_tool_specs(perms: &ToolPermissions) -> Vec<ToolSpec> {
+    builtin_tool_specs_for_profile(perms, crate::models::ModelCapabilityProfile::frontier())
+}
+
+/// Builds JSON-Schema tool specs tailored to the bot's model capability profile.
+/// Small local models (`LocalCompact`) get a leaner toolset to reduce confusion and prompt bloat.
+pub fn builtin_tool_specs_for_profile(
+    perms: &ToolPermissions,
+    profile: crate::models::ModelCapabilityProfile,
+) -> Vec<ToolSpec> {
     let has_root = perms
         .allowed_root
         .as_deref()
@@ -661,32 +737,34 @@ pub fn builtin_tool_specs(perms: &ToolPermissions) -> Vec<ToolSpec> {
                 }
             }),
         });
-        specs.push(ToolSpec {
-            name: "find_files".to_string(),
-            description: "Recursively find files matching a glob pattern (e.g. '*.ts', '*report*', '**/*.html') inside the Allowed Workspace Folder.".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "pattern": { "type": "string", "description": "Glob or filename pattern (e.g. '*.py', 'src/**/*.tsx')" },
-                    "path": { "type": "string", "description": "Optional relative subdirectory to search" }
-                },
-                "required": ["pattern"]
-            }),
-        });
-        specs.push(ToolSpec {
-            name: "search_files".to_string(),
-            description: "Search text content across files inside the Allowed Workspace Folder (like grep). Returns matching file paths, line numbers, and snippets.".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Text substring to search for" },
-                    "path": { "type": "string", "description": "Optional relative subdirectory" },
-                    "file_pattern": { "type": "string", "description": "Optional filename glob filter (e.g. '*.rs', '*.md')" },
-                    "case_sensitive": { "type": "boolean", "description": "Match exact case (default false)" }
-                },
-                "required": ["query"]
-            }),
-        });
+        if !profile.compact_prompt {
+            specs.push(ToolSpec {
+                name: "find_files".to_string(),
+                description: "Recursively find files matching a glob pattern (e.g. '*.ts', '*report*', '**/*.html') inside the Allowed Workspace Folder.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "pattern": { "type": "string", "description": "Glob or filename pattern (e.g. '*.py', 'src/**/*.tsx')" },
+                        "path": { "type": "string", "description": "Optional relative subdirectory to search" }
+                    },
+                    "required": ["pattern"]
+                }),
+            });
+            specs.push(ToolSpec {
+                name: "search_files".to_string(),
+                description: "Search text content across files inside the Allowed Workspace Folder (like grep). Returns matching file paths, line numbers, and snippets.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Text substring to search for" },
+                        "path": { "type": "string", "description": "Optional relative subdirectory" },
+                        "file_pattern": { "type": "string", "description": "Optional filename glob filter (e.g. '*.rs', '*.md')" },
+                        "case_sensitive": { "type": "boolean", "description": "Match exact case (default false)" }
+                    },
+                    "required": ["query"]
+                }),
+            });
+        }
         if perms.write_files != PermissionMode::Deny {
             specs.push(ToolSpec {
                 name: "write_file".to_string(),
@@ -768,17 +846,44 @@ pub fn builtin_tool_specs(perms: &ToolPermissions) -> Vec<ToolSpec> {
                 "required": ["url"]
             }),
         });
+        if !profile.compact_prompt {
+            specs.push(ToolSpec {
+                name: "web_browse".to_string(),
+                description: "Open and render a JavaScript-heavy public webpage in a real headless browser (Microsoft Edge/Chrome, 0 DH) and extract readable text + links. Use web_fetch for fast static pages and web_browse for SPAs, booking sites, or dynamic pages.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "Public http:// or https:// URL to browse" },
+                        "wait_ms": { "type": "integer", "description": "JS render budget in ms (1000-15000, default 6000)" },
+                        "max_chars": { "type": "integer", "description": "Optional max characters to return (default 14000)" }
+                    },
+                    "required": ["url"]
+                }),
+            });
+        }
+    }
+    if !profile.compact_prompt {
         specs.push(ToolSpec {
-            name: "web_browse".to_string(),
-            description: "Open and render a JavaScript-heavy public webpage in a real headless browser (Microsoft Edge/Chrome, 0 DH) and extract readable text + links. Use web_fetch for fast static pages and web_browse for SPAs, booking sites, or dynamic pages.".to_string(),
+            name: "update_plan".to_string(),
+            description: "Share or update a concise step-by-step checklist in the chat UI for multi-step tasks (3+ steps). Skip for simple 1-turn answers.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "Public http:// or https:// URL to browse" },
-                    "wait_ms": { "type": "integer", "description": "JS render budget in ms (1000-15000, default 6000)" },
-                    "max_chars": { "type": "integer", "description": "Optional max characters to return (default 14000)" }
+                    "title": { "type": "string", "description": "Optional short plan title" },
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered list of 1-12 steps",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": { "type": "string", "description": "Short imperative step label" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "done", "skipped"] }
+                            },
+                            "required": ["title", "status"]
+                        }
+                    }
                 },
-                "required": ["url"]
+                "required": ["steps"]
             }),
         });
     }
@@ -903,6 +1008,7 @@ pub fn evaluate_tool_policy_with_task(
         ToolCall::McpCall { .. } => PolicyVerdict::RequireApproval {
             allow_session_option: false,
         },
+        ToolCall::UpdatePlan { .. } => PolicyVerdict::AutoAllow,
     }
 }
 
@@ -1508,6 +1614,20 @@ pub fn execute_sync_tool(
                 return Ok(format!("Already in bots/{bot_id}/MEMORY.md. No changes made."));
             }
             Ok(format!("Updated bots/{bot_id}/MEMORY.md ({mode})"))
+        }
+        ToolCall::UpdatePlan { title, steps } => {
+            let done = steps
+                .iter()
+                .filter(|s| s.status == PlanStepStatus::Done)
+                .count();
+            let total = steps.len();
+            let suffix = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|t| format!(" — {t}"))
+                .unwrap_or_default();
+            Ok(format!("Plan updated ({done}/{total} done){suffix}"))
         }
         ToolCall::RunCommand { .. }
         | ToolCall::WebSearch { .. }
@@ -2621,5 +2741,51 @@ mod tests {
                 allow_session_option: false
             }
         );
+
+        // UpdatePlan validation, AutoAllow & capability profile filtering
+        assert!(ToolCall::UpdatePlan { title: None, steps: vec![] }.validate().is_err());
+        let too_many: Vec<PlanStep> = (0..13)
+            .map(|i| PlanStep {
+                title: format!("Step {i}"),
+                status: PlanStepStatus::Pending,
+            })
+            .collect();
+        assert!(ToolCall::UpdatePlan { title: None, steps: too_many }.validate().is_err());
+        let plan_call = ToolCall::from_native(
+            "update_plan",
+            serde_json::json!({
+                "title": "Trip research",
+                "steps": [
+                    {"title": "Search flights", "status": "done"},
+                    {"title": "Compare prices", "status": "in_progress"}
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(plan_call.name(), "update_plan");
+        assert!(plan_call.is_read_only());
+        assert_eq!(
+            evaluate_tool_policy(&plan_call, &perms, false),
+            PolicyVerdict::AutoAllow
+        );
+        let preview = plan_call.arguments_preview();
+        assert!(preview.contains("Title: Trip research"));
+        assert!(preview.contains("[x] Search flights"));
+        assert!(preview.contains("[>] Compare prices"));
+
+        let compact_specs = builtin_tool_specs_for_profile(
+            &net_perms,
+            crate::models::ModelCapabilityProfile::local_compact(),
+        );
+        assert!(!compact_specs.iter().any(|s| s.name == "update_plan"));
+        assert!(!compact_specs.iter().any(|s| s.name == "web_browse"));
+        assert!(compact_specs.iter().any(|s| s.name == "read_file"));
+
+        let frontier_specs = builtin_tool_specs_for_profile(
+            &net_perms,
+            crate::models::ModelCapabilityProfile::frontier(),
+        );
+        assert!(frontier_specs.iter().any(|s| s.name == "update_plan"));
+        assert!(frontier_specs.iter().any(|s| s.name == "web_browse"));
     }
 }

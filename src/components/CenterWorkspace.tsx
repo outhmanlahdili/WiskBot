@@ -38,6 +38,7 @@ import type {
   BotDetails,
   BotSummary,
   ChatMessage,
+  ChatPlanState,
   Reaction,
   ContextBudget,
   InspectorTab,
@@ -78,6 +79,7 @@ import type { MoodFor } from "./bot-avatar/moods";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { InlineErrorCard } from "./InlineErrorCard";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { PlanChecklistCard } from "./PlanChecklistCard";
 import { MessageActionMenu } from "./MessageActionMenu";
 import { ProviderLogo } from "./ProviderLogo";
 import type { BubbleAccentMode, SendKeyMode } from "./SettingsModal";
@@ -451,6 +453,7 @@ interface CenterWorkspaceProps {
   streamingText: string | null;
   streamingReasoning?: string;
   streamingTools: ToolCallRecord[];
+  activePlan?: ChatPlanState | null;
   pendingApproval: ToolApprovalRequest | null;
   submittingApprovalId: string | null;
   queuedApprovals: QueuedApproval[];
@@ -507,6 +510,7 @@ export function CenterWorkspace({
   streamingText,
   streamingReasoning = "",
   streamingTools,
+  activePlan = null,
   pendingApproval,
   submittingApprovalId,
   queuedApprovals,
@@ -1149,7 +1153,13 @@ export function CenterWorkspace({
             <ContextMeter
               limit={contextBudget.context_limit}
               used={contextBudget.estimated_tokens}
-              model={activeModel}
+              model={
+                contextBudget.capability_tier === "frontier"
+                  ? `${activeModel} · Frontier`
+                  : contextBudget.capability_tier === "local_compact"
+                    ? `${activeModel} · Compact`
+                    : activeModel
+              }
               variant="ring"
               breakdown={[
                 {
@@ -1536,6 +1546,9 @@ export function CenterWorkspace({
                     <div className="chat-msg__stack">
                       {room && <span className="room-author">{displayName}</span>}
                       <div className="chat-msg__assistant-content">
+                        {activePlan && activePlan.steps.length > 0 && (
+                          <PlanChecklistCard plan={activePlan} />
+                        )}
                         {streamingTools.length > 0 && (
                           <div className="tool-block-list">
                             {streamingTools.map((tc) => (

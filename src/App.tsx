@@ -80,6 +80,8 @@ import type {
   BotDetails,
   BotSummary,
   ChatMessage,
+  ChatPlanState,
+  ChatPlanUpdatedEvent,
   Reaction,
   ChatStreamChunkEvent,
   ChatStreamDoneEvent,
@@ -178,6 +180,7 @@ export function App() {
   const [messagesByBot, setMessagesByBot] = useState<Record<string, ChatMessage[]>>({});
   const { pulses, pulse } = useMoodPulses();
   const [streamingByBot, setStreamingByBot] = useState<Record<string, StreamBuffer>>({});
+  const [planByBot, setPlanByBot] = useState<Record<string, ChatPlanState>>({});
   const [approvalByBot, setApprovalByBot] = useState<Record<string, ToolApprovalRequest>>({});
   const [submittingApprovalId, setSubmittingApprovalId] = useState<string | null>(null);
   const [queuedApprovals, setQueuedApprovals] = useState<QueuedApproval[]>([]);
@@ -568,6 +571,27 @@ export function App() {
       }
       unlisteners.push(uTool);
 
+      const uPlan = await listen<ChatPlanUpdatedEvent>("chat-plan-updated", (event) => {
+        if (!active) return;
+        const p = event.payload;
+        if (finishedStreamsRef.current.has(p.stream_id)) return;
+        const key = p.conversation_id ?? p.bot_id;
+        setPlanByBot((prev) => ({
+          ...prev,
+          [key]: {
+            stream_id: p.stream_id,
+            bot_id: p.bot_id,
+            title: p.title,
+            steps: p.steps,
+          },
+        }));
+      });
+      if (!active) {
+        uPlan();
+        return;
+      }
+      unlisteners.push(uPlan);
+
       const uAppr = await listen<ToolApprovalRequest>("tool-approval-required", (event) => {
         if (!active) return;
         const req = event.payload;
@@ -617,6 +641,12 @@ export function App() {
           delete next[conversation_id];
           return next;
         });
+        setPlanByBot((prev) => {
+          if (prev[conversation_id]?.stream_id !== stream_id) return prev;
+          const next = { ...prev };
+          delete next[conversation_id];
+          return next;
+        });
         if (message || reaction) {
           historyEpochByBotRef.current[conversation_id] =
             (historyEpochByBotRef.current[conversation_id] ?? 0) + 1;
@@ -651,6 +681,12 @@ export function App() {
           return next;
         });
         setApprovalByBot((prev) => {
+          if (prev[conversation_id]?.stream_id !== stream_id) return prev;
+          const next = { ...prev };
+          delete next[conversation_id];
+          return next;
+        });
+        setPlanByBot((prev) => {
           if (prev[conversation_id]?.stream_id !== stream_id) return prev;
           const next = { ...prev };
           delete next[conversation_id];
@@ -1610,6 +1646,11 @@ export function App() {
   const activeStreamingText = activeStream ? activeStream.text : null;
   const activeStreamingReasoning = activeStream ? activeStream.reasoning : "";
   const activeStreamingTools = activeStream ? activeStream.tools : [];
+  const rawActivePlan = planByBot[thread] ?? null;
+  const activePlan =
+    rawActivePlan && activeStream && rawActivePlan.stream_id === activeStream.streamId
+      ? rawActivePlan
+      : null;
   const rawPendingApproval = approvalByBot[thread] ?? null;
   const activePendingApproval =
     rawPendingApproval && activeStream && rawPendingApproval.stream_id === activeStream.streamId
@@ -1724,6 +1765,7 @@ export function App() {
         streamingText={activeStreamingText}
         streamingReasoning={activeStreamingReasoning}
         streamingTools={activeStreamingTools}
+        activePlan={activePlan}
         pendingApproval={activePendingApproval}
         submittingApprovalId={submittingApprovalId}
         queuedApprovals={activeQueuedApprovals}

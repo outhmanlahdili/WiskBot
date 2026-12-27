@@ -169,6 +169,8 @@ export interface ContextBudget {
   estimated_tokens: number;
   context_limit: number;
   compacted_count: number;
+  capability_tier?: ModelCapabilityTier;
+  max_tool_turns?: number;
 }
 
 export interface ProviderHealth {
@@ -400,6 +402,26 @@ export interface UpsertMcpServerRequest {
   env: Record<string, string>;
   enabled: boolean;
   auto_approve_read_only: boolean;
+}
+
+export type ModelCapabilityTier = "local_compact" | "balanced" | "frontier";
+
+export type PlanStepStatus = "pending" | "in_progress" | "done" | "skipped";
+
+export interface PlanStep {
+  title: string;
+  status: PlanStepStatus;
+}
+
+export interface ChatPlanState {
+  stream_id: string;
+  bot_id: string;
+  title: string | null;
+  steps: PlanStep[];
+}
+
+export interface ChatPlanUpdatedEvent extends ChatPlanState {
+  conversation_id?: string;
 }
 
 export interface McpServerTestResult {

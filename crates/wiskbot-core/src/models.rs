@@ -70,6 +70,106 @@ pub enum ReasoningEffort {
     High,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCapabilityTier {
+    LocalCompact,
+    Balanced,
+    Frontier,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCapabilityProfile {
+    pub tier: ModelCapabilityTier,
+    pub max_tool_turns: usize,
+    pub max_tool_output_chars: usize,
+    pub max_mcp_tools: usize,
+    pub max_output_tokens: u32,
+    pub compact_prompt: bool,
+    pub encourage_parallel_tools: bool,
+}
+
+impl ModelCapabilityProfile {
+    pub fn local_compact() -> Self {
+        Self {
+            tier: ModelCapabilityTier::LocalCompact,
+            max_tool_turns: 10,
+            max_tool_output_chars: 6_000,
+            max_mcp_tools: 6,
+            max_output_tokens: 4_096,
+            compact_prompt: true,
+            encourage_parallel_tools: false,
+        }
+    }
+
+    pub fn balanced() -> Self {
+        Self {
+            tier: ModelCapabilityTier::Balanced,
+            max_tool_turns: 18,
+            max_tool_output_chars: 12_000,
+            max_mcp_tools: 20,
+            max_output_tokens: 8_192,
+            compact_prompt: false,
+            encourage_parallel_tools: true,
+        }
+    }
+
+    pub fn frontier() -> Self {
+        Self {
+            tier: ModelCapabilityTier::Frontier,
+            max_tool_turns: 25,
+            max_tool_output_chars: 16_384,
+            max_mcp_tools: 40,
+            max_output_tokens: 16_384,
+            compact_prompt: false,
+            encourage_parallel_tools: true,
+        }
+    }
+
+    pub fn for_model(provider: &str, model_id: &str, context_window: usize) -> Self {
+        let p = provider.trim().to_ascii_lowercase();
+        let m = model_id.trim().to_ascii_lowercase();
+        let is_local = p == "ollama" || p == "lmstudio";
+
+        let is_small_local = is_local
+            && !["32b", "70b", "72b", "120b", "235b"]
+                .iter()
+                .any(|big| m.contains(big))
+            && (context_window <= 16_384
+                || [":1b", ":3b", ":4b", ":7b", ":8b", ":9b", ":12b", ":14b", "phi-3", "phi3", "tinyllama", "smollm"]
+                    .iter()
+                    .any(|s| m.contains(s)));
+
+        let is_frontier = !is_local
+            && (m.contains("claude-sonnet")
+                || m.contains("claude-opus")
+                || m.contains("claude-3-7")
+                || m.contains("claude-4")
+                || (m.contains("gpt-4.1") && !m.contains("-mini") && !m.contains("-nano"))
+                || (m.contains("gpt-5") && !m.contains("-nano"))
+                || m.contains("o3")
+                || m.contains("o4")
+                || m.contains("gemini-2.5-pro")
+                || m.contains("gemini-3")
+                || m.contains("gemini-4")
+                || m.contains("deepseek-reasoner")
+                || m.contains("deepseek-r1")
+                || m.contains("grok-3")
+                || m.contains("grok-4")
+                || m.contains("mistral-large")
+                || m.contains("qwen3-235b")
+                || m.contains("70b"));
+
+        if is_frontier {
+            Self::frontier()
+        } else if is_small_local {
+            Self::local_compact()
+        } else {
+            Self::balanced()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelSettings {
     #[serde(default = "default_provider")]
@@ -84,6 +184,12 @@ pub struct ModelSettings {
     pub context_window: usize,
     #[serde(default)]
     pub reasoning_effort: ReasoningEffort,
+}
+
+impl ModelSettings {
+    pub fn capability_profile(&self) -> ModelCapabilityProfile {
+        ModelCapabilityProfile::for_model(&self.provider, &self.model_id, self.context_window)
+    }
 }
 
 impl Default for ModelSettings {
@@ -272,4 +378,45 @@ pub struct WorkspaceState {
     pub starter_bots_seeded: bool,
     #[serde(default)]
     pub seeded_at: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_capability_profiles_classify_tiers_accurately() {
+        assert_eq!(
+            ModelCapabilityProfile::for_model("ollama", "llama3.2", 8192).tier,
+            ModelCapabilityTier::LocalCompact
+        );
+        assert_eq!(
+            ModelCapabilityProfile::for_model("lmstudio", "qwen2.5-coder:7b", 8192).tier,
+            ModelCapabilityTier::LocalCompact
+        );
+        assert_eq!(
+            ModelCapabilityProfile::for_model("ollama", "qwen2.5-coder:70b", 32768).tier,
+            ModelCapabilityTier::Balanced
+        );
+        assert_eq!(
+            ModelCapabilityProfile::for_model("google_ai_studio", "gemini-2.5-flash", 65536).tier,
+            ModelCapabilityTier::Balanced
+        );
+        assert_eq!(
+            ModelCapabilityProfile::for_model("openai", "gpt-4.1-mini", 65536).tier,
+            ModelCapabilityTier::Balanced
+        );
+        assert_eq!(
+            ModelCapabilityProfile::for_model("google_ai_studio", "gemini-4-hydrogen", 65536).tier,
+            ModelCapabilityTier::Frontier
+        );
+        assert_eq!(
+            ModelCapabilityProfile::for_model("anthropic", "claude-sonnet-4-5-20250929", 65536).tier,
+            ModelCapabilityTier::Frontier
+        );
+        assert_eq!(
+            ModelCapabilityProfile::for_model("openai", "gpt-5.4-mini", 65536).tier,
+            ModelCapabilityTier::Frontier
+        );
+    }
 }
