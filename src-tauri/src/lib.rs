@@ -1,4 +1,5 @@
 mod commands;
+mod connectors;
 mod github;
 mod google;
 mod daemon_client;
@@ -111,14 +112,22 @@ pub fn run() {
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
             github::github_status,
+            github::github_update_draft,
+            connectors::connectors_settings_get,
+            connectors::connectors_settings_set,
             notion::notion_status,
             notion::notion_save,
             notion::notion_forget_token,
             notion::notion_set_access,
             notion::notion_test,
             notion::notion_summarize,
+            google::google_oauth_app_status,
+            google::google_oauth_app_save,
+            google::google_oauth_app_import_json,
+            google::google_oauth_app_clear,
             google::google_status,
             google::google_connect,
+            google::google_cancel_connect,
             google::google_disconnect,
             google::google_set_access,
             google::google_test,

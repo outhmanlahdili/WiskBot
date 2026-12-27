@@ -8518,3 +8518,311 @@ div.ui-segc[data-variant="buttons"] .ui-segc__pill {
   outline-color: #58a6ff;
 }
 
+/* ── Unified Connectors UI ───────────────────────────────────── */
+.connector-logo-slot {
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.connector-row-wrap + .connector-row-wrap {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.connector-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 16px 16px;
+}
+
+.connector-drawer__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.connector-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .connector-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.connector-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.connector-field-row > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.connector-select-trigger {
+  width: 100%;
+  height: 36px;
+  font-size: 13px;
+}
+
+.connector-oauth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+}
+
+.connector-oauth-box__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.connector-oauth-box__title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+
+.connector-oauth-box__form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connector-pages-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connector-pages-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.connector-page-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.connector-page-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 24ch;
+}
+
+.connector-page-chip__remove {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  padding: 0;
+  cursor: pointer;
+  transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+}
+
+.connector-page-chip__remove:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.connector-feedback {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.connector-feedback[data-tone="ok"] {
+  color: var(--brand-emerald, #4d9f46);
+}
+
+.connector-feedback[data-tone="warn"] {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+}
+
+.connector-feedback[data-tone="error"] {
+  color: var(--danger-text);
+  background: var(--danger-bg);
+}
+
+.settings-status-pill.is-ok {
+  color: var(--brand-emerald, #4d9f46);
+  background: color-mix(in srgb, var(--brand-emerald, #4d9f46) 12%, transparent);
+}
+
+.settings-status-pill.is-warn {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+}
+
+.settings-row--button {
+  width: 100%;
+  appearance: none;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 130ms var(--ease-out);
+}
+
+.settings-row--button:hover {
+  background: var(--bg-surface-hover);
+}
+
+/* ── Bot Inspector Connectors List ───────────────────────────── */
+.inspector-connector-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+}
+
+.inspector-connector-row + .inspector-connector-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.inspector-connector-row__lead {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.inspector-connector-row__logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  color: var(--text-primary);
+}
+
+.inspector-connector-row__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.inspector-connector-row__name {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.inspector-connector-row__hint {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-connector-select {
+  width: 108px;
+  height: 28px;
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 0 8px;
+}
+
+.inspector-connector-error {
+  padding: 4px 10px 6px;
+  font-size: 12px;
+  color: var(--danger-text);
+}
+
+/* ── Editable GitHub Draft Card ──────────────────────────────── */
+.github-review__edit-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+
+.github-review__edit-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.github-review__editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.github-review__textarea {
+  width: 100%;
+  resize: vertical;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 9px 11px;
+  outline: none;
+}
+
+.github-review__textarea:focus-visible {
+  border-color: var(--border-focus);
+}
+
+

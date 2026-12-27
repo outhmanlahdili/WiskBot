@@ -44,9 +44,7 @@ import type {
 import { ProviderLogo } from "./ProviderLogo";
 import { CustomProviderForm } from "./settings/CustomProviderForm";
 import { McpServersSection } from "./settings/McpServersSection";
-import { GitHubWorkflow } from "./GitHubWorkflow";
-import { NotionConnector } from "./NotionConnector";
-import { GoogleConnector } from "./GoogleConnector";
+import { ConnectorsSection } from "./settings/ConnectorsSection";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
   Dialog,
@@ -173,7 +171,7 @@ export const NAV_ITEMS: Array<{
     keywords:
       "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key credential url models",
     group: "bots",
-    icon: SolidPlug,
+    icon: SolidKey,
   },
   {
     id: "connectors",
@@ -1396,16 +1394,23 @@ export function SettingsModal({
                 )}
 
                 {section === "connectors" && open && (
-                  <section id="settings-panel-connectors" role="tabpanel"
-                    aria-labelledby="settings-tab-connectors" className="settings-pane">
+                  <section
+                    id="settings-panel-connectors"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-connectors"
+                    className="settings-pane"
+                  >
                     <header className="settings-pane__header">
                       <h3 className="settings-pane__title">Connectors</h3>
-                      <p className="settings-pane__desc">Connect accounts and choose which bots can use them.</p>
+                      <p className="settings-pane__desc">
+                        Connect your accounts once and control which bots can access them.
+                      </p>
                     </header>
-                    <GitHubWorkflow view="settings" bots={bots.filter(bot => bot.execution_target === "local")} />
-                    <NotionConnector />
-                    <GoogleConnector service="calendar" />
-                    <GoogleConnector service="gmail" />
+                    <ConnectorsSection
+                      active={open && section === "connectors"}
+                      bots={bots.filter((b) => b.execution_target === "local")}
+                      onOpenMcp={() => setSection("mcp")}
+                    />
                   </section>
                 )}
 

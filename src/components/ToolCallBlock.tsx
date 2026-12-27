@@ -102,6 +102,19 @@ export function formatActivityTarget(tool: string, preview: string): string | un
       const { body } = parseMemoryPreview(trimmed);
       return body ? cleanSingleLine(body).slice(0, 64) : undefined;
     }
+    case "github_list_issues":
+      return parseFirstLine(trimmed, /^State:\s*(.+)$/i);
+    case "github_get_issue":
+    case "github_comment_issue":
+      return parseFirstLine(trimmed, /^Issue:\s*(.+)$/i);
+    case "notion_read_page":
+      return parseFirstLine(trimmed, /^Page:\s*(.+)$/i);
+    case "calendar_list_events":
+      return trimmed || undefined;
+    case "gmail_list_messages":
+      return parseFirstLine(trimmed, /^Query:\s*(.+)$/i);
+    case "gmail_read_message":
+      return parseFirstLine(trimmed, /^Message:\s*(.+)$/i);
     default: {
       if (tool.startsWith("mcp:")) {
         const rest = tool.slice(4);
@@ -140,6 +153,22 @@ export function describeActiveTool(tool: string, preview: string): ActiveToolDis
       return { verb: "Updating memory", target, icon: Brain };
     case "update_plan":
       return { verb: "Updating plan", target, icon: Check };
+    case "github_list_issues":
+      return { verb: "Checking GitHub issues", target, icon: Search };
+    case "github_get_issue":
+      return { verb: "Reading GitHub issue", target, icon: FileText };
+    case "github_comment_issue":
+      return { verb: "Posting GitHub comment", target, icon: FileEdit };
+    case "notion_list_pages":
+      return { verb: "Listing Notion pages", icon: FolderOpen };
+    case "notion_read_page":
+      return { verb: "Reading Notion page", target, icon: FileText };
+    case "calendar_list_events":
+      return { verb: "Checking Google Calendar", target, icon: Clock };
+    case "gmail_list_messages":
+      return { verb: "Checking Gmail", target, icon: Search };
+    case "gmail_read_message":
+      return { verb: "Reading email", target, icon: FileText };
     default: {
       if (tool.startsWith("mcp:")) {
         const rest = tool.slice(4);
@@ -185,6 +214,10 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
   let commands = 0;
   let memoryUpdates = 0;
   let planUpdates = 0;
+  let githubCalls = 0;
+  let notionCalls = 0;
+  let calendarCalls = 0;
+  let gmailCalls = 0;
   let other = 0;
 
   for (const r of records) {
@@ -219,6 +252,22 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
       case "update_plan":
         planUpdates++;
         break;
+      case "github_list_issues":
+      case "github_get_issue":
+      case "github_comment_issue":
+        githubCalls++;
+        break;
+      case "notion_list_pages":
+      case "notion_read_page":
+        notionCalls++;
+        break;
+      case "calendar_list_events":
+        calendarCalls++;
+        break;
+      case "gmail_list_messages":
+      case "gmail_read_message":
+        gmailCalls++;
+        break;
       default:
         other++;
         break;
@@ -233,6 +282,10 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
   if (filesChanged > 0) parts.push(`edited ${plural(filesChanged, "file")}`);
   if (searches > 0) parts.push(`searched ${plural(searches, "folder")}`);
   if (commands > 0) parts.push(`ran ${plural(commands, "command")}`);
+  if (githubCalls > 0) parts.push("checked GitHub");
+  if (notionCalls > 0) parts.push("read Notion");
+  if (calendarCalls > 0) parts.push("checked Calendar");
+  if (gmailCalls > 0) parts.push("checked Gmail");
   if (memoryUpdates > 0) parts.push("updated memory");
   if (planUpdates > 0) parts.push("updated plan");
   if (other > 0) {
@@ -514,6 +567,93 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         notice,
       };
     }
+    case "github_list_issues":
+      return {
+        verb: errorText ? "GitHub failed" : "Checked GitHub issues",
+        target: parseFirstLine(record.arguments_preview, /^State:\s*(.+)$/i),
+        body: tone === "ok" ? record.output : undefined,
+        icon: Search,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    case "github_get_issue":
+      return {
+        verb: errorText ? "Couldn't read issue" : "Read GitHub issue",
+        target: parseFirstLine(record.arguments_preview, /^Issue:\s*(.+)$/i),
+        body: tone === "ok" ? record.output : undefined,
+        icon: FileText,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    case "github_comment_issue":
+      return {
+        verb: errorText ? "Couldn't post comment" : "Posted GitHub comment",
+        target: parseFirstLine(record.arguments_preview, /^Issue:\s*(.+)$/i),
+        body: record.output || undefined,
+        icon: FileEdit,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    case "notion_list_pages":
+      return {
+        verb: errorText ? "Notion failed" : "Listed Notion pages",
+        body: tone === "ok" ? record.output : undefined,
+        icon: FolderOpen,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    case "notion_read_page":
+      return {
+        verb: errorText ? "Couldn't read Notion page" : "Read Notion page",
+        target: parseFirstLine(record.arguments_preview, /^Page:\s*(.+)$/i),
+        body: tone === "ok" ? record.output : undefined,
+        icon: FileText,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    case "calendar_list_events":
+      return {
+        verb: errorText ? "Calendar failed" : "Checked Google Calendar",
+        target: record.arguments_preview.trim() || undefined,
+        body: tone === "ok" ? record.output : undefined,
+        icon: Clock,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    case "gmail_list_messages":
+      return {
+        verb: errorText ? "Gmail failed" : "Checked Gmail",
+        target: parseFirstLine(record.arguments_preview, /^Query:\s*(.+)$/i),
+        body: tone === "ok" ? record.output : undefined,
+        icon: Search,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    case "gmail_read_message":
+      return {
+        verb: errorText ? "Couldn't read email" : "Read email",
+        target: parseFirstLine(record.arguments_preview, /^Message:\s*(.+)$/i),
+        body: tone === "ok" ? record.output : undefined,
+        icon: FileText,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
     default: {
       if (record.tool.startsWith("mcp:")) {
         const rest = record.tool.slice(4);

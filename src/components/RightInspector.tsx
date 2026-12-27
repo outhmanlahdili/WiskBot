@@ -44,8 +44,7 @@ import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { GitHubWorkflow } from "./GitHubWorkflow";
-import { NotionConnector } from "./NotionConnector";
-import { GoogleConnector } from "./GoogleConnector";
+import { BotConnectorsList } from "./BotConnectorsList";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import {
   Select,
@@ -791,16 +790,11 @@ export function RightInspector({
 
               <div className="inspector-block">
                 <span className="inspector-block__title">Connectors</span>
-                <div className="inspector-summary-group">
-                  <GitHubWorkflow key={bot.id} bot={bot.id} view="details" />
-                  <NotionConnector key={`notion-${bot.id}`} bot={bot.id} />
-                  <GoogleConnector key={`calendar-${bot.id}`} service="calendar" bot={bot.id} />
-                  <GoogleConnector key={`gmail-${bot.id}`} service="gmail" bot={bot.id} />
-                  <button type="button" className="inspector-summary-row" onClick={onOpenConnectors}>
-                    <span className="inspector-summary-row__label">Manage connectors</span>
-                    <ChevronRight size={14} aria-hidden="true" />
-                  </button>
-                </div>
+                <BotConnectorsList
+                  key={bot.id}
+                  botId={bot.id}
+                  onOpenConnectors={onOpenConnectors}
+                />
               </div>
 
               <div className="inspector-block">

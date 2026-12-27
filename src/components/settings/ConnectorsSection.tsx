@@ -1,0 +1,1004 @@
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { Button } from "@/components/ui/button-clean";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { formatBackendError, isTauriRuntime } from "@/api/bots";
+import { ConnectorLogo, type ConnectorId } from "../ConnectorLogo";
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Trash2,
+  X,
+} from "../icons";
+
+type GitHubAccess = "off" | "read_only" | "writes_ask_first";
+
+interface GitHubWatchStatus {
+  bot: string;
+  access: GitHubAccess;
+  repo: string;
+  cursor: number;
+  since: string;
+  notice: string;
+  has_token: boolean;
+  draft: { number: number; title: string; body: string; sending: boolean } | null;
+}
+
+interface NotionPageItem {
+  id: string;
+  title: string | null;
+}
+
+interface NotionStatus {
+  pages: string[];
+  page_items: NotionPageItem[];
+  workspace: string | null;
+  connected: boolean;
+  read_only: boolean;
+}
+
+interface GoogleStatus {
+  connected: boolean;
+  read_only: boolean;
+  email: string | null;
+  needs_reconnect: boolean;
+}
+
+interface GoogleOAuthAppStatus {
+  configured: boolean;
+  client_id_preview: string | null;
+}
+
+interface ConnectorsSettings {
+  allow_cloud_models: boolean;
+}
+
+type FeedbackTone = "ok" | "warn" | "error" | "info";
+interface FeedbackState {
+  tone: FeedbackTone;
+  text: string;
+}
+
+interface ConnectorsSectionProps {
+  active: boolean;
+  bots: { id: string; name: string }[];
+  onOpenMcp: () => void;
+}
+
+function shortId(id: string): string {
+  return id.length > 10 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
+}
+
+function accessLabel(access: GitHubAccess): string {
+  if (access === "writes_ask_first") return "Writes ask first";
+  if (access === "read_only") return "Read only";
+  return "Off";
+}
+
+function FeedbackBanner({ feedback }: { feedback: FeedbackState | null }) {
+  if (!feedback) return null;
+  return (
+    <div className="connector-feedback" data-tone={feedback.tone} role="status">
+      {feedback.tone === "ok" && <Check size={13} strokeWidth={1.75} aria-hidden="true" />}
+      {(feedback.tone === "warn" || feedback.tone === "error") && (
+        <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
+      )}
+      <span>{feedback.text}</span>
+    </div>
+  );
+}
+
+export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSectionProps) {
+  const [github, setGithub] = useState<GitHubWatchStatus | null>(null);
+  const [notion, setNotion] = useState<NotionStatus | null>(null);
+  const [calendar, setCalendar] = useState<GoogleStatus | null>(null);
+  const [gmail, setGmail] = useState<GoogleStatus | null>(null);
+  const [oauthApp, setOauthApp] = useState<GoogleOAuthAppStatus | null>(null);
+  const [settings, setSettings] = useState<ConnectorsSettings>({ allow_cloud_models: false });
+  const [loaded, setLoaded] = useState(false);
+
+  const [expanded, setExpanded] = useState<ConnectorId | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [feedbackById, setFeedbackById] = useState<Partial<Record<ConnectorId | "global", FeedbackState>>>({});
+
+  // GitHub form state
+  const [ghRepo, setGhRepo] = useState("");
+  const [ghBot, setGhBot] = useState("");
+  const [ghToken, setGhToken] = useState("");
+
+  // Notion form state
+  const [notionToken, setNotionToken] = useState("");
+  const [notionNewPage, setNotionNewPage] = useState("");
+  const [notionPagesDraft, setNotionPagesDraft] = useState<NotionPageItem[]>([]);
+
+  // Google shared OAuth form state
+  const [editingOAuthApp, setEditingOAuthApp] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState("");
+  const [googleClientSecret, setGoogleClientSecret] = useState("");
+  const [waitingService, setWaitingService] = useState<"calendar" | "gmail" | null>(null);
+  const jsonInputRef = useRef<HTMLInputElement | null>(null);
+
+  const setFeedback = useCallback(
+    (key: ConnectorId | "global", next: FeedbackState | null) => {
+      setFeedbackById((prev) => {
+        if (!next) {
+          const copy = { ...prev };
+          delete copy[key];
+          return copy;
+        }
+        return { ...prev, [key]: next };
+      });
+    },
+    [],
+  );
+
+  const refreshAll = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const [ghRes, ntRes, calRes, gmRes, appRes, setRes] = await Promise.all([
+        invoke<GitHubWatchStatus | null>("github_status").catch(() => null),
+        invoke<NotionStatus>("notion_status", { bot: null }).catch(() => null),
+        invoke<GoogleStatus>("google_status", { service: "calendar", bot: null }).catch(() => null),
+        invoke<GoogleStatus>("google_status", { service: "gmail", bot: null }).catch(() => null),
+        invoke<GoogleOAuthAppStatus>("google_oauth_app_status").catch(() => null),
+        invoke<ConnectorsSettings>("connectors_settings_get").catch(() => ({
+          allow_cloud_models: false,
+        })),
+      ]);
+      setGithub(ghRes);
+      if (ntRes) {
+        setNotion(ntRes);
+        setNotionPagesDraft(ntRes.page_items ?? ntRes.pages.map((id) => ({ id, title: null })));
+      }
+      if (calRes) setCalendar(calRes);
+      if (gmRes) setGmail(gmRes);
+      if (appRes) setOauthApp(appRes);
+      setSettings(setRes);
+      setLoaded(true);
+    } catch (error) {
+      setFeedback("global", { tone: "error", text: formatBackendError(error) });
+    }
+  }, [setFeedback]);
+
+  useEffect(() => {
+    if (!active || !isTauriRuntime()) return;
+    void refreshAll();
+    const offGh = listen("github-changed", () => void refreshAll());
+    const onRefresh = () => void refreshAll();
+    window.addEventListener("github-refresh", onRefresh);
+    window.addEventListener("notion-changed", onRefresh);
+    window.addEventListener("google-connector-changed", onRefresh);
+    return () => {
+      void offGh.then((u) => u());
+      window.removeEventListener("github-refresh", onRefresh);
+      window.removeEventListener("notion-changed", onRefresh);
+      window.removeEventListener("google-connector-changed", onRefresh);
+    };
+  }, [active, refreshAll]);
+
+  if (!isTauriRuntime()) {
+    return (
+      <div className="settings-card">
+        <div className="settings-row">
+          <span className="settings-row__hint">
+            Connectors require the WiskBot desktop app.
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  function broadcast(eventName: string) {
+    window.dispatchEvent(new Event(eventName));
+  }
+
+  async function toggleCloudModels(next: boolean) {
+    setBusyKey("cloud");
+    setFeedback("global", null);
+    try {
+      const saved = await invoke<ConnectorsSettings>("connectors_settings_set", {
+        allowCloudModels: next,
+      });
+      setSettings(saved);
+    } catch (error) {
+      setFeedback("global", { tone: "error", text: formatBackendError(error) });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function runAction(
+    key: string,
+    target: ConnectorId | "global",
+    fn: () => Promise<FeedbackState | void>,
+    eventToBroadcast?: string,
+  ) {
+    setBusyKey(key);
+    setFeedback(target, null);
+    try {
+      const out = await fn();
+      if (out) setFeedback(target, out);
+    } catch (error) {
+      setFeedback(target, { tone: "error", text: formatBackendError(error) });
+    } finally {
+      setBusyKey(null);
+      if (eventToBroadcast) broadcast(eventToBroadcast);
+      void refreshAll();
+    }
+  }
+
+  async function handleImportGoogleJson(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const rawJson = await file.text();
+    const target: ConnectorId = expanded === "gmail" ? "gmail" : "calendar";
+    await runAction("google-app", target, async () => {
+      const saved = await invoke<GoogleOAuthAppStatus>("google_oauth_app_import_json", {
+        rawJson,
+      });
+      setOauthApp(saved);
+      setEditingOAuthApp(false);
+      return { tone: "ok", text: "Google OAuth app imported. Click Sign in with Google." };
+    });
+  }
+
+  const ghBotName = bots.find((b) => b.id === github?.bot)?.name ?? github?.bot ?? "";
+  const ghConnected = Boolean(github);
+  const ntConnected = Boolean(notion?.connected);
+  const calConnected = Boolean(calendar?.connected);
+  const gmConnected = Boolean(gmail?.connected);
+
+  const items: Array<{
+    id: ConnectorId;
+    name: string;
+    connected: boolean;
+    subtitle: string;
+    statusLabel?: string;
+    statusClass?: string;
+  }> = [
+    {
+      id: "github",
+      name: "GitHub",
+      connected: ghConnected,
+      subtitle: github
+        ? `${github.repo}${ghBotName ? ` · ${ghBotName}` : ""}`
+        : "Watch public issues and draft replies",
+      statusLabel: github
+        ? !github.has_token
+          ? "Token optional"
+          : accessLabel(github.access)
+        : undefined,
+      statusClass: github?.has_token ? "is-ok" : "is-muted",
+    },
+    {
+      id: "notion",
+      name: "Notion",
+      connected: ntConnected,
+      subtitle: ntConnected
+        ? `${notion?.workspace ? `${notion.workspace} · ` : ""}${notion?.pages.length ?? 0} ${
+            (notion?.pages.length ?? 0) === 1 ? "page" : "pages"
+          }`
+        : "Read and summarize selected pages",
+      statusLabel: ntConnected ? "Connected" : undefined,
+      statusClass: "is-ok",
+    },
+    {
+      id: "calendar",
+      name: "Google Calendar",
+      connected: calConnected,
+      subtitle: calConnected
+        ? calendar?.email || "Primary calendar"
+        : "Read upcoming events from your calendar",
+      statusLabel: calConnected
+        ? calendar?.needs_reconnect
+          ? "Reconnect"
+          : "Connected"
+        : undefined,
+      statusClass: calendar?.needs_reconnect ? "is-warn" : "is-ok",
+    },
+    {
+      id: "gmail",
+      name: "Gmail",
+      connected: gmConnected,
+      subtitle: gmConnected
+        ? gmail?.email || "Inbox read-only"
+        : "Read recent messages and draft replies",
+      statusLabel: gmConnected
+        ? gmail?.needs_reconnect
+          ? "Reconnect"
+          : "Connected"
+        : undefined,
+      statusClass: gmail?.needs_reconnect ? "is-warn" : "is-ok",
+    },
+  ];
+
+  const connectedItems = items.filter((i) => i.connected);
+  const availableItems = items.filter((i) => !i.connected);
+
+  function renderGoogleOAuthBlock(service: "calendar" | "gmail") {
+    const isBusy = busyKey !== null;
+    const showForm = !oauthApp?.configured || editingOAuthApp;
+    return (
+      <div className="connector-oauth-box">
+        <div className="connector-oauth-box__head">
+          <div>
+            <span className="connector-oauth-box__title">Google OAuth app</span>
+            <p className="field__hint">
+              {oauthApp?.configured && !editingOAuthApp
+                ? `Shared for Calendar & Gmail · ${oauthApp.client_id_preview ?? "Configured"}`
+                : "Import the Desktop OAuth JSON from Google Cloud Console once — reused for both Calendar and Gmail."}
+            </p>
+          </div>
+          {oauthApp?.configured && !editingOAuthApp && (
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={isBusy}
+                onClick={() => setEditingOAuthApp(true)}
+              >
+                Change
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={isBusy}
+                onClick={() =>
+                  void runAction("google-app", service, async () => {
+                    await invoke("google_oauth_app_clear");
+                    setOauthApp({ configured: false, client_id_preview: null });
+                    setEditingOAuthApp(false);
+                    return { tone: "info", text: "Saved Google OAuth app cleared." };
+                  })
+                }
+              >
+                Clear
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {showForm && (
+          <div className="connector-oauth-box__form">
+            <input
+              ref={jsonInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => void handleImportGoogleJson(e)}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={isBusy}
+                onClick={() => jsonInputRef.current?.click()}
+              >
+                Import OAuth JSON
+              </Button>
+              {editingOAuthApp && oauthApp?.configured && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setEditingOAuthApp(false);
+                    setGoogleClientId("");
+                    setGoogleClientSecret("");
+                  }}
+                >
+                  Cancel
+                </Button>
+              )}
+              <span className="field__hint">or paste credentials below</span>
+            </div>
+            <div className="connector-field-grid">
+              <Input
+                aria-label="Google Desktop OAuth client ID"
+                placeholder="Client ID (…apps.googleusercontent.com)"
+                autoComplete="off"
+                value={googleClientId}
+                onChange={(e) => setGoogleClientId(e.target.value)}
+              />
+              <Input
+                aria-label="Google Desktop OAuth client secret"
+                type="password"
+                placeholder="Client secret"
+                autoComplete="off"
+                value={googleClientSecret}
+                onChange={(e) => setGoogleClientSecret(e.target.value)}
+              />
+            </div>
+            <div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={isBusy || !googleClientId.trim() || !googleClientSecret.trim()}
+                onClick={() =>
+                  void runAction("google-app", service, async () => {
+                    const saved = await invoke<GoogleOAuthAppStatus>("google_oauth_app_save", {
+                      clientId: googleClientId.trim(),
+                      clientSecret: googleClientSecret.trim(),
+                    });
+                    setOauthApp(saved);
+                    setGoogleClientId("");
+                    setGoogleClientSecret("");
+                    setEditingOAuthApp(false);
+                    return { tone: "ok", text: "Google OAuth app saved." };
+                  })
+                }
+              >
+                Save OAuth app
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function renderDrawer(id: ConnectorId) {
+    const isBusy = busyKey !== null;
+    const fb = feedbackById[id] ?? null;
+
+    if (id === "github") {
+      return (
+        <div className="connector-drawer">
+          {github ? (
+            <>
+              <p className="field__hint">
+                Watching <strong>{github.repo}</strong> with <strong>{ghBotName}</strong>.
+                Per-bot access lives in Right Inspector → Details. Public comments always require
+                your approval in chat.
+              </p>
+              <div className="connector-field-row">
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  aria-label="GitHub token"
+                  placeholder={
+                    github.has_token
+                      ? "Replace fine-grained token (Issues read & write)"
+                      : "Optional fine-grained token to post replies"
+                  }
+                  value={ghToken}
+                  onChange={(e) => setGhToken(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={isBusy || !ghToken.trim()}
+                  loading={busyKey === "gh-token"}
+                  onClick={() =>
+                    void runAction(
+                      "gh-token",
+                      "github",
+                      async () => {
+                        await invoke("github_token", { repo: github.repo, token: ghToken });
+                        setGhToken("");
+                        return { tone: "ok", text: "GitHub token saved in Windows Credential Manager." };
+                      },
+                      "github-refresh",
+                    )
+                  }
+                >
+                  Save token
+                </Button>
+              </div>
+              <div className="connector-drawer__actions">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={isBusy}
+                  loading={busyKey === "gh-test"}
+                  onClick={() =>
+                    void runAction("gh-test", "github", async () => {
+                      const msg = await invoke<string>("github_test");
+                      return { tone: "ok", text: msg };
+                    })
+                  }
+                >
+                  Test connection
+                </Button>
+                {github.has_token && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={isBusy}
+                    onClick={() =>
+                      void runAction(
+                        "gh-forget",
+                        "github",
+                        async () => {
+                          await invoke("github_token", { repo: github.repo, token: "" });
+                          setGhToken("");
+                          return { tone: "info", text: "GitHub token removed." };
+                        },
+                        "github-refresh",
+                      )
+                    }
+                  >
+                    Forget token
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={isBusy || Boolean(github.draft)}
+                  onClick={() =>
+                    void runAction(
+                      "gh-disconnect",
+                      "github",
+                      async () => {
+                        await invoke("github_watch", {
+                          bot: github.bot,
+                          repo: github.repo,
+                          previous: github,
+                        });
+                        setExpanded(null);
+                        return { tone: "info", text: "Repository disconnected." };
+                      },
+                      "github-refresh",
+                    )
+                  }
+                >
+                  Disconnect
+                </Button>
+              </div>
+              {github.draft && (
+                <p className="field__hint">
+                  Resolve the pending reply draft in chat before disconnecting.
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="field__hint">
+                Connect a public repository to one local bot. Access starts Off and checks every 5
+                minutes once enabled.
+              </p>
+              <div className="connector-field-grid">
+                <Input
+                  aria-label="Public GitHub repository"
+                  placeholder="owner/repo"
+                  value={ghRepo}
+                  onChange={(e) => setGhRepo(e.target.value)}
+                />
+                <Select value={ghBot} onValueChange={setGhBot}>
+                  <SelectTrigger aria-label="Local bot" className="connector-select-trigger">
+                    <SelectValue placeholder="Choose a local bot" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {bots.map((item) => (
+                      <SelectItem key={item.id} value={item.id}>
+                        {item.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="connector-drawer__actions">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  disabled={isBusy || !ghRepo.trim() || !ghBot}
+                  loading={busyKey === "gh-connect"}
+                  onClick={() =>
+                    void runAction(
+                      "gh-connect",
+                      "github",
+                      async () => {
+                        await invoke("github_watch", {
+                          bot: ghBot,
+                          repo: ghRepo.trim(),
+                          previous: null,
+                        });
+                        setGhRepo("");
+                        return {
+                          tone: "ok",
+                          text: "Repository connected. Turn on Read only or Writes ask first in the bot’s Details.",
+                        };
+                      },
+                      "github-refresh",
+                    )
+                  }
+                >
+                  Connect repository
+                </Button>
+              </div>
+            </>
+          )}
+          <FeedbackBanner feedback={fb} />
+        </div>
+      );
+    }
+
+    if (id === "notion") {
+      const saveNotion = (pagesToSave: string[]) =>
+        void runAction(
+          "notion-save",
+          "notion",
+          async () => {
+            await invoke("notion_save", { pages: pagesToSave, secret: notionToken });
+            setNotionToken("");
+            setNotionNewPage("");
+            return { tone: "ok", text: "Notion settings saved." };
+          },
+          "notion-changed",
+        );
+
+      return (
+        <div className="connector-drawer">
+          <p className="field__hint">
+            Create an internal integration with <strong>Read content</strong>, share specific pages
+            with it, and paste the token + page URLs below. Stored in Windows Credential Manager.
+          </p>
+          <Input
+            aria-label="Notion token"
+            type="password"
+            autoComplete="off"
+            placeholder={ntConnected ? "Replace saved Notion token" : "Internal integration token (secret_…)"}
+            value={notionToken}
+            onChange={(e) => setNotionToken(e.target.value)}
+          />
+
+          <div className="connector-pages-block">
+            <span className="connector-oauth-box__title">Allowed pages</span>
+            {notionPagesDraft.length > 0 && (
+              <ul className="connector-pages-list">
+                {notionPagesDraft.map((p) => (
+                  <li key={p.id} className="connector-page-chip">
+                    <span className="connector-page-chip__name" title={p.id}>
+                      {p.title || shortId(p.id)}
+                    </span>
+                    <button
+                      type="button"
+                      className="connector-page-chip__remove"
+                      aria-label={`Remove ${p.title || p.id}`}
+                      onClick={() =>
+                        setNotionPagesDraft((prev) => prev.filter((item) => item.id !== p.id))
+                      }
+                    >
+                      <X size={12} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="connector-field-row">
+              <Input
+                aria-label="Add Notion page URL or ID"
+                placeholder="Paste Notion page URL or ID"
+                value={notionNewPage}
+                onChange={(e) => setNotionNewPage(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && notionNewPage.trim()) {
+                    e.preventDefault();
+                    const next = notionNewPage.trim();
+                    setNotionPagesDraft((prev) =>
+                      prev.some((p) => p.id === next) ? prev : [...prev, { id: next, title: null }],
+                    );
+                    setNotionNewPage("");
+                  }
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={!notionNewPage.trim()}
+                onClick={() => {
+                  const next = notionNewPage.trim();
+                  setNotionPagesDraft((prev) =>
+                    prev.some((p) => p.id === next) ? prev : [...prev, { id: next, title: null }],
+                  );
+                  setNotionNewPage("");
+                }}
+              >
+                Add
+              </Button>
+            </div>
+          </div>
+
+          <div className="connector-drawer__actions">
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={isBusy || (!ntConnected && !notionToken.trim())}
+              loading={busyKey === "notion-save"}
+              onClick={() => {
+                const pending = notionNewPage.trim();
+                const all = [
+                  ...notionPagesDraft.map((p) => p.id),
+                  ...(pending ? [pending] : []),
+                ];
+                saveNotion(all);
+              }}
+            >
+              Save
+            </Button>
+            {ntConnected && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={isBusy}
+                  loading={busyKey === "notion-test"}
+                  onClick={() =>
+                    void runAction("notion-test", "notion", async () => {
+                      const msg = await invoke<string>("notion_test", { page: null });
+                      return { tone: "ok", text: msg };
+                    })
+                  }
+                >
+                  Test connection
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={isBusy}
+                  onClick={() =>
+                    void runAction(
+                      "notion-forget",
+                      "notion",
+                      async () => {
+                        await invoke("notion_forget_token");
+                        setNotionToken("");
+                        return { tone: "info", text: "Notion disconnected." };
+                      },
+                      "notion-changed",
+                    )
+                  }
+                >
+                  <Trash2 size={13} strokeWidth={1.6} aria-hidden="true" />
+                  <span>Disconnect</span>
+                </Button>
+              </>
+            )}
+          </div>
+          <FeedbackBanner feedback={fb} />
+        </div>
+      );
+    }
+
+    const svc = id;
+    const status = svc === "calendar" ? calendar : gmail;
+    const isConnected = Boolean(status?.connected);
+    const isWaiting = waitingService === svc;
+    const canSignIn = Boolean(oauthApp?.configured || (googleClientId.trim() && googleClientSecret.trim()));
+
+    return (
+      <div className="connector-drawer">
+        {isConnected && status?.email && (
+          <p className="field__hint">
+            Signed in as <strong>{status.email}</strong>. Enable Read only per bot in Right
+            Inspector → Details.
+          </p>
+        )}
+        {renderGoogleOAuthBlock(svc)}
+
+        <div className="connector-drawer__actions">
+          {isWaiting ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  void invoke("google_cancel_connect", { service: svc });
+                  setWaitingService(null);
+                }}
+              >
+                Cancel sign-in
+              </Button>
+              <span className="field__hint">Finish signing in in your browser…</span>
+            </>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant={status?.needs_reconnect || !isConnected ? "primary" : "secondary"}
+              disabled={isBusy || !canSignIn}
+              loading={busyKey === `google-connect-${svc}`}
+              onClick={() => {
+                setWaitingService(svc);
+                void runAction(
+                  `google-connect-${svc}`,
+                  svc,
+                  async () => {
+                    try {
+                      const email = await invoke<string | null>("google_connect", {
+                        service: svc,
+                        clientId: googleClientId.trim() || null,
+                        clientSecret: googleClientSecret.trim() || null,
+                      });
+                      setGoogleClientId("");
+                      setGoogleClientSecret("");
+                      setEditingOAuthApp(false);
+                      return {
+                        tone: "ok",
+                        text: email
+                          ? `Connected as ${email}. Enable Read only in your bot’s Details.`
+                          : "Connected. Enable Read only in your bot’s Details.",
+                      };
+                    } finally {
+                      setWaitingService(null);
+                    }
+                  },
+                  "google-connector-changed",
+                );
+              }}
+            >
+              {isConnected ? "Reconnect Google" : "Sign in with Google"}
+            </Button>
+          )}
+
+          {isConnected && !isWaiting && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={isBusy}
+                loading={busyKey === `google-test-${svc}`}
+                onClick={() =>
+                  void runAction(
+                    `google-test-${svc}`,
+                    svc,
+                    async () => {
+                      const msg = await invoke<string>("google_test", { service: svc });
+                      return { tone: "ok", text: msg };
+                    },
+                    "google-connector-changed",
+                  )
+                }
+              >
+                Test connection
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={isBusy}
+                onClick={() =>
+                  void runAction(
+                    `google-disconnect-${svc}`,
+                    svc,
+                    async () => {
+                      await invoke("google_disconnect", { service: svc });
+                      return { tone: "info", text: "Disconnected on this device." };
+                    },
+                    "google-connector-changed",
+                  )
+                }
+              >
+                Disconnect
+              </Button>
+            </>
+          )}
+        </div>
+        <FeedbackBanner feedback={fb} />
+      </div>
+    );
+  }
+
+  function renderGroup(title: string, list: typeof items) {
+    if (list.length === 0) return null;
+    return (
+      <div className="settings-group">
+        <h4 className="settings-group__heading">{title}</h4>
+        <div className="settings-card">
+          {list.map((item) => {
+            const isOpen = expanded === item.id;
+            return (
+              <div key={item.id} className="connector-row-wrap">
+                <div className="settings-row">
+                  <div className="settings-row__lead">
+                    <span className="settings-row__leading connector-logo-slot" aria-hidden="true">
+                      <ConnectorLogo service={item.id} size={18} />
+                    </span>
+                    <div className="settings-row__info">
+                      <span className="settings-row__label">{item.name}</span>
+                      <span className="settings-row__hint">{item.subtitle}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {item.statusLabel && (
+                      <span className={`settings-status-pill ${item.statusClass ?? "is-muted"}`}>
+                        {item.statusLabel}
+                      </span>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={item.connected ? "secondary" : "secondary"}
+                      aria-expanded={isOpen}
+                      disabled={!loaded}
+                      onClick={() => {
+                        setExpanded(isOpen ? null : item.id);
+                        setGhToken("");
+                        setNotionToken("");
+                        setNotionNewPage("");
+                        if (!isOpen && item.id === "notion" && notion) {
+                          setNotionPagesDraft(
+                            notion.page_items ?? notion.pages.map((id) => ({ id, title: null })),
+                          );
+                        }
+                      }}
+                    >
+                      {isOpen ? "Done" : item.connected ? "Manage" : "Connect"}
+                    </Button>
+                  </div>
+                </div>
+                {isOpen && renderDrawer(item.id)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <FeedbackBanner feedback={feedbackById.global ?? null} />
+      {renderGroup("Connected", connectedItems)}
+      {renderGroup("Available", availableItems)}
+
+      <div className="settings-group">
+        <h4 className="settings-group__heading">Privacy &amp; Advanced</h4>
+        <div className="settings-card">
+          <div className="settings-row">
+            <div className="settings-row__info">
+              <span className="settings-row__label" id="connectors-cloud-toggle-label">
+                Allow cloud models for private connectors
+              </span>
+              <span className="settings-row__hint">
+                Off keeps Notion, Calendar, and Gmail data on local Ollama or LM Studio models only.
+              </span>
+            </div>
+            <Switch
+              aria-labelledby="connectors-cloud-toggle-label"
+              checked={settings.allow_cloud_models}
+              disabled={busyKey === "cloud"}
+              onCheckedChange={(checked) => void toggleCloudModels(checked)}
+            />
+          </div>
+          <button type="button" className="settings-row settings-row--button" onClick={onOpenMcp}>
+            <div className="settings-row__info text-left">
+              <span className="settings-row__label">Custom MCP servers</span>
+              <span className="settings-row__hint">
+                Add any external tool via local stdio MCP (Slack, Drive, Figma, Postgres…)
+              </span>
+            </div>
+            <ChevronRight size={15} strokeWidth={1.6} aria-hidden="true" className="opacity-60" />
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}

@@ -3,8 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
 import { Button } from "@/components/ui/button-clean";
-import { Input } from "@/components/ui/input";
-import { SolidPlug } from "./icons";
+import { ConnectorLogo } from "./ConnectorLogo";
+import { AlertTriangle, Check, PencilEdit } from "./icons";
 
 type Access = "off" | "read_only" | "writes_ask_first";
 
@@ -15,28 +15,26 @@ interface Watch {
   cursor: number;
   since: string;
   notice: string;
+  has_token?: boolean;
   draft: { number: number; title: string; body: string; sending: boolean } | null;
 }
 
 export function GitHubWorkflow({
   bot = "",
   view = "chat",
-  bots = [],
   onOpenConnectors,
 }: {
   bot?: string;
-  view?: "chat" | "details" | "routines" | "settings";
-  bots?: { id: string; name: string }[];
+  view?: "chat" | "routines";
   onOpenConnectors?: () => void;
 }) {
   const [watch, setWatch] = useState<Watch | null>();
-  const [repo, setRepo] = useState("");
-  const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [selectedBot, setSelectedBot] = useState("");
-  const [managing, setManaging] = useState(false);
+  const [tone, setTone] = useState<"ok" | "warn" | "error" | "info">("info");
   const [postingReady, setPostingReady] = useState<boolean>();
+  const [editing, setEditing] = useState(false);
+  const [draftText, setDraftText] = useState("");
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -45,20 +43,35 @@ export function GitHubWorkflow({
     function refresh() {
       if (!mounted) return;
       const id = ++version;
-      void invoke<Watch | null>("github_status").then(async value => {
-        if (!mounted || version !== id) return;
-        setWatch(value);
-        if (view === "chat" && value?.bot === bot && value.draft &&
-            !value.draft.sending && value.access === "writes_ask_first") {
-          const ready = await invoke<boolean>("github_posting_ready");
-          if (mounted && version === id) setPostingReady(ready);
-        }
-      }).catch(error => {
-        if (mounted && version === id) {
-          setPostingReady(false);
-          setMessage(formatBackendError(error));
-        }
-      });
+      void invoke<Watch | null>("github_status")
+        .then(async (value) => {
+          if (!mounted || version !== id) return;
+          setWatch(value);
+          if (value?.draft && !editing) {
+            setDraftText(value.draft.body);
+          }
+          if (
+            view === "chat" &&
+            value?.bot === bot &&
+            value.draft &&
+            !value.draft.sending &&
+            value.access === "writes_ask_first"
+          ) {
+            if (typeof value.has_token === "boolean") {
+              setPostingReady(value.has_token);
+            } else {
+              const ready = await invoke<boolean>("github_posting_ready");
+              if (mounted && version === id) setPostingReady(ready);
+            }
+          }
+        })
+        .catch((error) => {
+          if (mounted && version === id) {
+            setPostingReady(false);
+            setTone("error");
+            setMessage(formatBackendError(error));
+          }
+        });
     }
     const off = listen("github-changed", refresh);
     window.addEventListener("github-refresh", refresh);
@@ -66,18 +79,29 @@ export function GitHubWorkflow({
     return () => {
       mounted = false;
       window.removeEventListener("github-refresh", refresh);
-      void off.then(unlisten => unlisten());
+      void off.then((unlisten) => unlisten());
     };
-  }, [bot, view]);
+  }, [bot, view, editing]);
 
-  async function run(command: string, args: Record<string, unknown>, success = "", pending = "") {
+  async function run(
+    command: string,
+    args: Record<string, unknown>,
+    success = "",
+    pending = "",
+    nextTone: "ok" | "warn" | "error" | "info" = "ok",
+  ) {
     setBusy(true);
+    setTone("info");
     setMessage(pending);
     try {
-      const result = await invoke<string | null>(command, args);
+      const result = await invoke<unknown>(command, args);
+      setTone(nextTone);
       setMessage(typeof result === "string" ? result : success);
-      if (command === "github_token" || command === "github_watch") setToken("");
+      if (command === "github_update_draft") {
+        setEditing(false);
+      }
     } catch (error) {
+      setTone("error");
       setMessage(formatBackendError(error));
     } finally {
       window.dispatchEvent(new Event("github-refresh"));
@@ -85,49 +109,174 @@ export function GitHubWorkflow({
     }
   }
 
-  if (!isTauriRuntime()) return view === "settings" ? <p>Connectors require the WiskBot desktop app.</p> : null;
+  if (!isTauriRuntime()) return null;
   const draft = watch?.draft;
+
   if (view === "chat") {
     if (!watch || watch.bot !== bot) return null;
-    if (!draft) return message ? (
-      <p className="github-review-result" role="status">{message}</p>
-    ) : null;
-    const needsToken = !draft.sending && watch.access === "writes_ask_first" && postingReady === false;
-    const status = message || (draft.sending ? watch.notice
-      : watch.access !== "writes_ask_first" ? "Enable Writes ask first in this bot’s Details to approve posting."
-      : needsToken ? "Save a GitHub token under Settings → Connectors → GitHub to publish this reply."
-      : watch.notice.startsWith("GitHub ") ? watch.notice : "");
-    const decide = (approve: boolean) => run("github_decide", { review: watch, approve },
-      approve ? (draft.sending ? "Matching reply found on GitHub." : `Reply posted to ${watch.repo}#${draft.number}.`)
-        : (draft.sending ? "Unconfirmed result dismissed." : "GitHub draft rejected."),
-      approve ? (draft.sending ? "Checking GitHub…" : "Posting reply…") : "Updating the draft…");
+    if (!draft) {
+      return message ? (
+        <div className="connector-feedback github-review-result" data-tone={tone} role="status">
+          {tone === "ok" && <Check size={13} strokeWidth={1.75} aria-hidden="true" />}
+          {tone === "error" && <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />}
+          <span>{message}</span>
+        </div>
+      ) : null;
+    }
+
+    const needsToken =
+      !draft.sending && watch.access === "writes_ask_first" && postingReady === false;
+    const status =
+      message ||
+      (draft.sending
+        ? watch.notice
+        : watch.access !== "writes_ask_first"
+          ? "Enable Writes ask first in this bot’s Details to approve posting."
+          : needsToken
+            ? "Save a GitHub token under Settings → Connectors → GitHub to publish this reply."
+            : watch.notice.startsWith("GitHub ")
+              ? watch.notice
+              : "");
+    const statusTone: "ok" | "warn" | "error" | "info" = message
+      ? tone
+      : needsToken || watch.access !== "writes_ask_first"
+        ? "warn"
+        : "info";
+
+    const decide = (approve: boolean) =>
+      void run(
+        "github_decide",
+        { review: watch, approve },
+        approve
+          ? draft.sending
+            ? "Matching reply found on GitHub."
+            : `Reply posted to ${watch.repo}#${draft.number}.`
+          : draft.sending
+            ? "Unconfirmed result dismissed."
+            : "GitHub draft rejected.",
+        approve
+          ? draft.sending
+            ? "Checking GitHub…"
+            : "Posting reply…"
+          : "Updating draft…",
+        approve ? "ok" : "info",
+      );
+
     return (
-      <section className="approval-card github-review" aria-label="GitHub comment review" aria-busy={busy}>
+      <section
+        className="approval-card github-review"
+        aria-label="GitHub comment review"
+        aria-busy={busy}
+      >
         <header className="approval-card__head">
           <div className="approval-card__identity">
-            <SolidPlug size={15} className="approval-card__icon" aria-hidden="true" />
+            <ConnectorLogo service="github" size={16} className="approval-card__icon" />
             <strong className="approval-card__title">GitHub reply draft</strong>
           </div>
-          <span className="approval-card__risk">Public comment</span>
+          <div className="flex items-center gap-2">
+            {!draft.sending && !editing && (
+              <button
+                type="button"
+                className="github-review__edit-btn"
+                disabled={busy}
+                onClick={() => {
+                  setDraftText(draft.body);
+                  setEditing(true);
+                }}
+              >
+                <PencilEdit size={12} strokeWidth={1.6} aria-hidden="true" />
+                <span>Edit</span>
+              </button>
+            )}
+            <span className="approval-card__risk">Public comment</span>
+          </div>
         </header>
+
         <div className="approval-card__preview-wrap">
           <p className="github-review__issue">
             <strong dir="auto">{draft.title}</strong>
-            <span>{watch.repo}#{draft.number}</span>
+            <span>
+              {watch.repo}#{draft.number}
+            </span>
           </p>
-          <pre className="approval-card__preview" dir="auto">{draft.body}</pre>
-          {status && <p role="status" className="github-review__status">{status}</p>}
+          {editing ? (
+            <div className="github-review__editor">
+              <textarea
+                aria-label="Edit GitHub reply draft"
+                className="github-review__textarea"
+                rows={4}
+                dir="auto"
+                value={draftText}
+                onChange={(e) => setDraftText(e.target.value)}
+              />
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditing(false);
+                    setDraftText(draft.body);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy || !draftText.trim() || draftText.trim() === draft.body.trim()}
+                  loading={busy}
+                  onClick={() =>
+                    void run(
+                      "github_update_draft",
+                      { review: watch, body: draftText },
+                      "Draft updated. Review before approving.",
+                      "Saving draft…",
+                      "info",
+                    )
+                  }
+                >
+                  Save draft
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <pre className="approval-card__preview" dir="auto">
+              {draft.body}
+            </pre>
+          )}
+          {status && (
+            <div className="connector-feedback" data-tone={statusTone} role="status">
+              {(statusTone === "warn" || statusTone === "error") && (
+                <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
+              )}
+              <span>{status}</span>
+            </div>
+          )}
         </div>
+
         <div className="approval-card__footer">
           <Button type="button" variant="secondary" disabled={busy} onClick={() => decide(false)}>
             {draft.sending ? "Dismiss" : "Reject"}
           </Button>
           {needsToken && onOpenConnectors ? (
-            <Button type="button" variant="primary" disabled={busy} onClick={onOpenConnectors}>Open Connectors</Button>
+            <Button type="button" variant="primary" disabled={busy} onClick={onOpenConnectors}>
+              Open Connectors
+            </Button>
           ) : (
-            <Button type="button" variant="primary"
-              disabled={busy || (!draft.sending && (watch.access !== "writes_ask_first" || !postingReady))}
-              onClick={() => decide(true)}>
+            <Button
+              type="button"
+              variant="primary"
+              loading={busy}
+              disabled={
+                busy ||
+                editing ||
+                (!draft.sending && (watch.access !== "writes_ask_first" || !postingReady))
+              }
+              onClick={() => decide(true)}
+            >
               {draft.sending ? "Verify on GitHub" : "Approve once"}
             </Button>
           )}
@@ -137,83 +286,33 @@ export function GitHubWorkflow({
   }
 
   const assigned = watch?.bot === bot ? watch : null;
-  if (view === "details") return (
-    <>
-      <div className="inspector-summary-row">
-        <span className="inspector-summary-row__label">GitHub</span>
-        <select aria-label="GitHub connector access" className="rounded-md bg-[var(--bg-surface)] p-1 text-sm"
-          value={assigned?.access ?? "off"} disabled={!assigned || busy || !!draft?.sending}
-          onChange={e => assigned && void run("github_set_access", { previous: assigned, access: e.target.value })}>
-          <option value="off">Off</option>
-          <option value="read_only">Read only</option>
-          <option value="writes_ask_first">Writes ask first</option>
-        </select>
-      </div>
-      {message && <p className="field__hint px-3" role="status">{message}</p>}
-    </>
-  );
-  if (view === "routines") return assigned && (
-    <section className="field">
-      <span className="field__label">GitHub issue watch</span>
-      <p className="field__hint">{assigned.repo} · {draft ? "Review in chat" : assigned.access === "off" ? "Off" : assigned.notice}</p>
-      <Button type="button" variant="secondary" disabled={busy || !!draft || assigned.access === "off"}
-        onClick={() => run("github_check", {})}>Check now</Button>
-      {message && <p className="field__hint" role="status">{message}</p>}
-    </section>
-  );
-  const botName = bots.find(item => item.id === watch?.bot)?.name ?? watch?.bot;
+  if (!assigned) return null;
+
   return (
-    <section className="settings-group">
-      <div className="settings-group__head">
-        <h4 className="settings-group__heading">{watch ? "Connected" : "Available"}</h4>
-      </div>
-      <div className="settings-card">
-        <div className="settings-row">
-          <div className="settings-row__lead">
-            <span className="settings-row__leading" aria-hidden="true"><SolidPlug size={17} /></span>
-            <div className="settings-row__info">
-              <span className="settings-row__label">GitHub</span>
-              <span className="settings-row__hint">{watch ? `${watch.repo} · ${botName}` : "Watch public issues and draft replies"}</span>
-            </div>
-          </div>
-          {watch && <span className="settings-status-pill is-muted">{watch.access === "off" ? "Off" : watch.access === "read_only" ? "Read only" : "Writes ask first"}</span>}
-          <Button type="button" variant="secondary" disabled={watch === undefined}
-            aria-expanded={managing} onClick={() => { setManaging(!managing); setToken(""); }}>
-            {managing ? "Done" : watch ? "Manage" : "Connect"}
-          </Button>
+    <section className="field">
+      <span className="field__label flex items-center gap-1.5">
+        <ConnectorLogo service="github" size={14} />
+        <span>GitHub issue watch</span>
+      </span>
+      <p className="field__hint">
+        {assigned.repo} ·{" "}
+        {draft ? "Review draft in chat" : assigned.access === "off" ? "Off" : assigned.notice}
+      </p>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        disabled={busy || Boolean(draft) || assigned.access === "off"}
+        loading={busy}
+        onClick={() => void run("github_check", {}, "Checked repository.", "Checking GitHub…", "ok")}
+      >
+        Check now
+      </Button>
+      {message && (
+        <div className="connector-feedback" data-tone={tone} role="status">
+          <span>{message}</span>
         </div>
-        {managing && <div className="field px-4 pb-4">
-        {watch ? <>
-          <p className="field__hint">Change this bot’s access in its Details panel. Every public reply needs approval in chat.</p>
-          <p className="field__hint">Posting uses a fine-grained token for this repo with Issues read and write. Use Forget token to remove it from Windows Credential Manager.</p>
-          <Input type="password" autoComplete="off" aria-label="GitHub token" placeholder="GitHub token"
-            value={token} onChange={e => setToken(e.target.value)} />
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="secondary" disabled={busy}
-              onClick={() => run("github_test", {})}>Test connection</Button>
-            <Button type="button" variant="secondary" disabled={busy || !token.trim()}
-              onClick={() => run("github_token", { repo: watch.repo, token }, "Token saved.")}>Save token</Button>
-            <Button type="button" variant="secondary" disabled={busy}
-              onClick={() => run("github_token", { repo: watch.repo, token: "" }, "Token removed.")}>Forget token</Button>
-            <Button type="button" variant="secondary" disabled={busy || !!draft}
-              onClick={() => run("github_watch", { bot: watch.bot, repo: watch.repo, previous: watch }, "Repository disconnected.")}>Disconnect</Button>
-          </div>
-          {draft && <p className="field__hint">Resolve the pending reply in chat before disconnecting.</p>}
-        </> : <>
-          <p className="field__hint">One public repo and one local bot. Access starts Off. Once enabled, WiskBot checks every five minutes while it’s running. With openrouter/free, issue text goes to OpenRouter.</p>
-          <Input aria-label="Public GitHub repository" placeholder="owner/repo" value={repo}
-            onChange={e => setRepo(e.target.value)} />
-          <select aria-label="Local bot" className="rounded-md bg-[var(--bg-surface)] p-2 text-sm" value={selectedBot}
-            onChange={e => setSelectedBot(e.target.value)}>
-            <option value="">Choose a local bot</option>
-            {bots.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-          <Button type="button" variant="primary" disabled={busy || !repo.trim() || !selectedBot || watch === undefined}
-            onClick={() => run("github_watch", { bot: selectedBot, repo: repo.trim(), previous: null }, "Repository connected.")}>Connect repository</Button>
-        </>}
-        </div>}
-      </div>
-      {message && <p role="status" className="field__hint">{message}</p>}
+      )}
     </section>
   );
 }

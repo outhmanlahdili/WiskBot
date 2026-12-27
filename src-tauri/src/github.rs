@@ -165,6 +165,9 @@ fn config(state: &AppState, bot: &str) -> Result<BotConfig> {
 }
 
 fn model(state: &AppState, cfg: BotConfig) -> Result<ProviderRequestConfig> {
+    let allow_cloud = crate::connectors::load_meta(&state.data_dir)
+        .map(|m| m.allow_cloud_models)
+        .unwrap_or(false);
     let m = cfg.model;
     let (url, key) = match m.provider.as_str() {
         "ollama" | "lmstudio" => {
@@ -183,14 +186,22 @@ fn model(state: &AppState, cfg: BotConfig) -> Result<ProviderRequestConfig> {
             }
             (Some(url), None)
         }
-        "openrouter" if m.model_id == "openrouter/free" => {
+        "openrouter" if m.model_id == "openrouter/free" || allow_cloud => {
             let key = crate::secrets::resolve_provider_secret("openrouter")
                 .map_err(|_| "Check OpenRouter key.")?
                 .0
                 .ok_or("Set your OpenRouter key.")?;
             (None, Some(key))
         }
-        _ => return Err("Choose Ollama, LM Studio or openrouter/free for free drafts.".into()),
+        provider if allow_cloud => {
+            let key = crate::secrets::resolve_provider_secret(provider)
+                .map_err(|_| format!("Check your {provider} API key."))?
+                .0;
+            let url = wiskbot_core::resolve_and_validate_provider_url(provider, m.base_url.as_deref())
+                .map_err(|e| e.to_string())?;
+            (Some(url), key)
+        }
+        _ => return Err("Choose Ollama, LM Studio, or openrouter/free — or enable cloud models in Settings → Connectors.".into()),
     };
     Ok(ProviderRequestConfig {
         provider: m.provider,
@@ -274,9 +285,226 @@ pub fn start(app: AppHandle) {
     });
 }
 
+#[derive(Clone, Serialize)]
+pub struct WatchStatus {
+    #[serde(flatten)]
+    pub watch: Watch,
+    pub has_token: bool,
+}
+
 #[tauri::command]
-pub fn github_status(state: State<'_, AppState>) -> Result<Option<Watch>> {
-    load(&state.data_dir)
+pub fn github_status(state: State<'_, AppState>) -> Result<Option<WatchStatus>> {
+    let Some(watch) = load(&state.data_dir)? else {
+        return Ok(None);
+    };
+    let has_token = entry(&watch.repo)
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .is_some_and(|t| !t.trim().is_empty());
+    Ok(Some(WatchStatus { watch, has_token }))
+}
+
+#[tauri::command]
+pub fn github_update_draft(
+    state: State<'_, AppState>,
+    review: Watch,
+    body: String,
+) -> Result<Watch> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.len() > 8000 {
+        return Err("Draft reply must be between 1 and 8,000 characters.".into());
+    }
+    let current = load(&state.data_dir)?
+        .filter(|w| w == &review)
+        .ok_or("Review changed. Refresh and try again.")?;
+    let draft = current
+        .draft
+        .as_ref()
+        .ok_or("No pending draft to edit.")?;
+    if draft.sending {
+        return Err("Cannot edit a draft while posting or verifying.".into());
+    }
+    let mut next = current.clone();
+    if let Some(d) = next.draft.as_mut() {
+        d.body = trimmed.to_string();
+    }
+    replace(&state.data_dir, Some(&current), Some(&next))?;
+    Ok(next)
+}
+
+pub(crate) fn bot_github_capability(
+    data_dir: &Path,
+    bot_id: &str,
+) -> Option<(String, bool, bool)> {
+    let watch = load(data_dir).ok()??;
+    if watch.bot != bot_id || watch.access == Access::Off {
+        return None;
+    }
+    let has_token = entry(&watch.repo)
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .is_some_and(|t| !t.trim().is_empty());
+    Some((
+        watch.repo,
+        watch.access == Access::WritesAskFirst,
+        has_token,
+    ))
+}
+
+pub(crate) async fn tool_list_issues(
+    state: &AppState,
+    bot_id: &str,
+    state_filter: Option<&str>,
+    max_results: Option<usize>,
+) -> Result<String> {
+    let (repo, _, has_token) = bot_github_capability(&state.data_dir, bot_id)
+        .ok_or("GitHub is not enabled for this bot.")?;
+    let filter = match state_filter.map(str::trim).unwrap_or("open") {
+        "closed" => "closed",
+        "all" => "all",
+        _ => "open",
+    };
+    let limit = max_results.unwrap_or(10).clamp(1, 20);
+    let mut req = client()?.get(format!(
+        "{API}/{repo}/issues?state={filter}&sort=updated&direction=desc&per_page={limit}"
+    ));
+    if has_token {
+        if let Ok(tok) = entry(&repo).and_then(|e| e.get_password().map_err(|_| String::new())) {
+            if !tok.trim().is_empty() {
+                req = req.bearer_auth(tok);
+            }
+        }
+    }
+    let resp = req.send().await.map_err(|_| "Cannot reach GitHub.")?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub returned {}. Check repo access.", resp.status()));
+    }
+    let rows: Vec<Issue> = resp.json().await.map_err(|_| "Unexpected GitHub response.")?;
+    let issues: Vec<String> = rows
+        .into_iter()
+        .filter(|i| i.pull_request.is_none())
+        .map(|i| {
+            let title: String = i.title.chars().take(160).collect();
+            format!("#{} [{}] {title}", i.number, i.state)
+        })
+        .collect();
+    if issues.is_empty() {
+        Ok(format!("No {filter} issues found in {repo}."))
+    } else {
+        Ok(format!("Issues in {repo} ({filter}):\n{}", issues.join("\n")))
+    }
+}
+
+pub(crate) async fn tool_get_issue(
+    state: &AppState,
+    bot_id: &str,
+    number: u64,
+) -> Result<String> {
+    let (repo, _, has_token) = bot_github_capability(&state.data_dir, bot_id)
+        .ok_or("GitHub is not enabled for this bot.")?;
+    let http = client()?;
+    let tok = if has_token {
+        entry(&repo).ok().and_then(|e| e.get_password().ok()).filter(|t| !t.trim().is_empty())
+    } else {
+        None
+    };
+    let mut req = http.get(format!("{API}/{repo}/issues/{number}"));
+    if let Some(t) = tok.as_deref() {
+        req = req.bearer_auth(t);
+    }
+    let resp = req.send().await.map_err(|_| "Cannot reach GitHub.")?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub returned {} for #{number}.", resp.status()));
+    }
+    let issue: Issue = resp.json().await.map_err(|_| "Unexpected GitHub response.")?;
+    let body: String = issue.body.unwrap_or_default().chars().take(4_000).collect();
+    let mut out = format!(
+        "Repository: {repo}\nIssue #{}: {}\nState: {}\n\n{}",
+        issue.number, issue.title, issue.state, body.trim()
+    );
+    let mut creq = http.get(format!("{API}/{repo}/issues/{number}/comments?per_page=10"));
+    if let Some(t) = tok.as_deref() {
+        creq = creq.bearer_auth(t);
+    }
+    if let Ok(cresp) = creq.send().await {
+        if cresp.status().is_success() {
+            #[derive(Deserialize)]
+            struct CommentRow {
+                user: Option<CommentUser>,
+                body: Option<String>,
+            }
+            #[derive(Deserialize)]
+            struct CommentUser {
+                login: Option<String>,
+            }
+            if let Ok(comments) = cresp.json::<Vec<CommentRow>>().await {
+                if !comments.is_empty() {
+                    out.push_str("\n\nRecent comments:");
+                    for c in comments.into_iter().take(10) {
+                        let who = c.user.and_then(|u| u.login).unwrap_or_else(|| "user".into());
+                        let text: String = c.body.unwrap_or_default().chars().take(600).collect();
+                        out.push_str(&format!("\n- @{who}: {}", text.trim()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) async fn tool_comment_issue(
+    state: &AppState,
+    bot_id: &str,
+    number: u64,
+    body: &str,
+) -> Result<String> {
+    let (repo, can_write, has_token) = bot_github_capability(&state.data_dir, bot_id)
+        .ok_or("GitHub is not enabled for this bot.")?;
+    if !can_write {
+        return Err("Enable Writes ask first for GitHub in Right Inspector → Details.".into());
+    }
+    if !has_token {
+        return Err("Save a GitHub token in Settings → Connectors → GitHub first.".into());
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.len() > 8_000 {
+        return Err("Comment body must be 1–8,000 characters.".into());
+    }
+    let token = entry(&repo)?
+        .get_password()
+        .map_err(|_| "Save a GitHub token in Settings → Connectors → GitHub first.")?;
+    let http = client()?;
+    let url = format!("{API}/{repo}/issues/{number}");
+    let issue_resp = http
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| "Cannot reach GitHub.")?;
+    if !issue_resp.status().is_success() {
+        return Err(format!("GitHub returned {} for #{number}.", issue_resp.status()));
+    }
+    let issue: Issue = issue_resp
+        .json()
+        .await
+        .map_err(|_| "Unexpected GitHub response.")?;
+    if issue.pull_request.is_some() || issue.state != "open" {
+        return Err(format!("Issue #{number} is closed or is a pull request."));
+    }
+    let post_resp = http
+        .post(format!("{url}/comments"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "body": trimmed }))
+        .send()
+        .await
+        .map_err(|_| "Posting to GitHub failed. Check GitHub manually before retrying.")?;
+    if post_resp.status() != reqwest::StatusCode::CREATED {
+        return Err(format!(
+            "GitHub returned {} when posting comment. Check token permissions.",
+            post_resp.status()
+        ));
+    }
+    Ok(format!("Posted comment to {repo}#{number}."))
 }
 
 #[tauri::command]
@@ -378,9 +606,10 @@ pub fn github_posting_ready(state: State<'_, AppState>) -> Result<bool> {
 pub fn github_token(repo: String, token: String) -> Result<()> {
     let key = entry(&repo)?;
     if token.is_empty() {
-        return key
-            .delete_credential()
-            .map_err(|_| "No saved token to remove.".into());
+        return match key.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err("Could not remove the saved GitHub token.".into()),
+        };
     }
     let token = token.trim();
     if token.is_empty() {

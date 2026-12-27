@@ -187,6 +187,38 @@ pub enum ToolCall {
         title: Option<String>,
         steps: Vec<PlanStep>,
     },
+    GithubListIssues {
+        #[serde(default)]
+        state: Option<String>,
+        #[serde(default)]
+        max_results: Option<usize>,
+    },
+    GithubGetIssue {
+        number: u64,
+    },
+    GithubCommentIssue {
+        number: u64,
+        body: String,
+    },
+    NotionListPages,
+    NotionReadPage {
+        page: String,
+    },
+    CalendarListEvents {
+        #[serde(default)]
+        days: Option<u32>,
+        #[serde(default)]
+        max_results: Option<usize>,
+    },
+    GmailListMessages {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        max_results: Option<usize>,
+    },
+    GmailReadMessage {
+        message_id: String,
+    },
 }
 
 fn default_memory_mode() -> String {
@@ -316,7 +348,29 @@ impl ToolCall {
             ToolCall::WebBrowse { .. } => "web_browse",
             ToolCall::McpCall { .. } => "mcp_call",
             ToolCall::UpdatePlan { .. } => "update_plan",
+            ToolCall::GithubListIssues { .. } => "github_list_issues",
+            ToolCall::GithubGetIssue { .. } => "github_get_issue",
+            ToolCall::GithubCommentIssue { .. } => "github_comment_issue",
+            ToolCall::NotionListPages => "notion_list_pages",
+            ToolCall::NotionReadPage { .. } => "notion_read_page",
+            ToolCall::CalendarListEvents { .. } => "calendar_list_events",
+            ToolCall::GmailListMessages { .. } => "gmail_list_messages",
+            ToolCall::GmailReadMessage { .. } => "gmail_read_message",
         }
+    }
+
+    pub fn is_connector_tool(&self) -> bool {
+        matches!(
+            self,
+            ToolCall::GithubListIssues { .. }
+                | ToolCall::GithubGetIssue { .. }
+                | ToolCall::GithubCommentIssue { .. }
+                | ToolCall::NotionListPages
+                | ToolCall::NotionReadPage { .. }
+                | ToolCall::CalendarListEvents { .. }
+                | ToolCall::GmailListMessages { .. }
+                | ToolCall::GmailReadMessage { .. }
+        )
     }
 
     pub fn risk_level(&self) -> ToolRiskLevel {
@@ -329,13 +383,21 @@ impl ToolCall {
             | ToolCall::WebSearch { .. }
             | ToolCall::WebFetch { .. }
             | ToolCall::WebBrowse { .. }
-            | ToolCall::UpdatePlan { .. } => ToolRiskLevel::Low,
+            | ToolCall::UpdatePlan { .. }
+            | ToolCall::GithubListIssues { .. }
+            | ToolCall::GithubGetIssue { .. }
+            | ToolCall::NotionListPages
+            | ToolCall::NotionReadPage { .. }
+            | ToolCall::CalendarListEvents { .. }
+            | ToolCall::GmailListMessages { .. }
+            | ToolCall::GmailReadMessage { .. } => ToolRiskLevel::Low,
             ToolCall::UpdateMemory { mode, .. } if mode == "replace" => ToolRiskLevel::High,
             ToolCall::UpdateMemory { .. } => ToolRiskLevel::Medium,
             ToolCall::WriteFile { .. }
             | ToolCall::EditFile { .. }
             | ToolCall::RunCommand { .. }
-            | ToolCall::McpCall { .. } => ToolRiskLevel::High,
+            | ToolCall::McpCall { .. }
+            | ToolCall::GithubCommentIssue { .. } => ToolRiskLevel::High,
         }
     }
 
@@ -348,7 +410,14 @@ impl ToolCall {
             | ToolCall::WebSearch { .. }
             | ToolCall::WebFetch { .. }
             | ToolCall::WebBrowse { .. }
-            | ToolCall::UpdatePlan { .. } => true,
+            | ToolCall::UpdatePlan { .. }
+            | ToolCall::GithubListIssues { .. }
+            | ToolCall::GithubGetIssue { .. }
+            | ToolCall::NotionListPages
+            | ToolCall::NotionReadPage { .. }
+            | ToolCall::CalendarListEvents { .. }
+            | ToolCall::GmailListMessages { .. }
+            | ToolCall::GmailReadMessage { .. } => true,
             _ => false,
         }
     }
@@ -583,6 +652,100 @@ impl ToolCall {
                 }
                 Ok(())
             }
+            ToolCall::GithubListIssues { state, max_results } => {
+                if let Some(s) = state.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !matches!(s, "open" | "closed" | "all") {
+                        return Err(CoreError::Validation(
+                            "github_list_issues state must be 'open', 'closed', or 'all'".into(),
+                        ));
+                    }
+                }
+                if let Some(m) = max_results {
+                    if !(1..=20).contains(m) {
+                        return Err(CoreError::Validation(
+                            "github_list_issues max_results must be between 1 and 20".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            ToolCall::GithubGetIssue { number } => {
+                if *number == 0 {
+                    return Err(CoreError::Validation(
+                        "github_get_issue requires a positive issue number".into(),
+                    ));
+                }
+                Ok(())
+            }
+            ToolCall::GithubCommentIssue { number, body } => {
+                if *number == 0 {
+                    return Err(CoreError::Validation(
+                        "github_comment_issue requires a positive issue number".into(),
+                    ));
+                }
+                let trimmed = body.trim();
+                if trimmed.is_empty() || trimmed.len() > 8_000 {
+                    return Err(CoreError::Validation(
+                        "github_comment_issue body must be 1–8000 characters".into(),
+                    ));
+                }
+                Ok(())
+            }
+            ToolCall::NotionListPages => Ok(()),
+            ToolCall::NotionReadPage { page } => {
+                if page.trim().is_empty() || page.chars().count() > 300 {
+                    return Err(CoreError::Validation(
+                        "notion_read_page requires a page ID, URL, or title".into(),
+                    ));
+                }
+                Ok(())
+            }
+            ToolCall::CalendarListEvents { days, max_results } => {
+                if let Some(d) = days {
+                    if !(1..=90).contains(d) {
+                        return Err(CoreError::Validation(
+                            "calendar_list_events days must be between 1 and 90".into(),
+                        ));
+                    }
+                }
+                if let Some(m) = max_results {
+                    if !(1..=30).contains(m) {
+                        return Err(CoreError::Validation(
+                            "calendar_list_events max_results must be between 1 and 30".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            ToolCall::GmailListMessages { query, max_results } => {
+                if let Some(q) = query {
+                    if q.chars().count() > 200 || q.chars().any(|c| c.is_control()) {
+                        return Err(CoreError::Validation(
+                            "gmail_list_messages query must be at most 200 printable characters".into(),
+                        ));
+                    }
+                }
+                if let Some(m) = max_results {
+                    if !(1..=15).contains(m) {
+                        return Err(CoreError::Validation(
+                            "gmail_list_messages max_results must be between 1 and 15".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            ToolCall::GmailReadMessage { message_id } => {
+                let id = message_id.trim();
+                if id.is_empty()
+                    || id.len() > 128
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return Err(CoreError::Validation("Invalid Gmail message_id".into()));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -694,6 +857,25 @@ impl ToolCall {
                 }
                 lines.join("\n")
             }
+            ToolCall::GithubListIssues { state, .. } => {
+                let filter = state.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("open");
+                format!("State: {filter}")
+            }
+            ToolCall::GithubGetIssue { number } => format!("Issue: #{number}"),
+            ToolCall::GithubCommentIssue { number, body } => {
+                let snip: String = body.chars().take(1200).collect();
+                format!("Issue: #{number}\n\n{snip}")
+            }
+            ToolCall::NotionListPages => "Allowlisted pages".to_string(),
+            ToolCall::NotionReadPage { page } => format!("Page: {}", page.trim()),
+            ToolCall::CalendarListEvents { days, .. } => {
+                format!("Next {} days", days.unwrap_or(14))
+            }
+            ToolCall::GmailListMessages { query, .. } => match query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(q) => format!("Query: {q}"),
+                None => "Recent inbox".to_string(),
+            },
+            ToolCall::GmailReadMessage { message_id } => format!("Message: {message_id}"),
         }
     }
 }
@@ -1010,7 +1192,17 @@ pub fn evaluate_tool_policy_with_task(
         ToolCall::McpCall { .. } => PolicyVerdict::RequireApproval {
             allow_session_option: false,
         },
-        ToolCall::UpdatePlan { .. } => PolicyVerdict::AutoAllow,
+        ToolCall::GithubCommentIssue { .. } => PolicyVerdict::RequireApproval {
+            allow_session_option: false,
+        },
+        ToolCall::UpdatePlan { .. }
+        | ToolCall::GithubListIssues { .. }
+        | ToolCall::GithubGetIssue { .. }
+        | ToolCall::NotionListPages
+        | ToolCall::NotionReadPage { .. }
+        | ToolCall::CalendarListEvents { .. }
+        | ToolCall::GmailListMessages { .. }
+        | ToolCall::GmailReadMessage { .. } => PolicyVerdict::AutoAllow,
     }
 }
 
@@ -1635,7 +1827,15 @@ pub fn execute_sync_tool(
         | ToolCall::WebSearch { .. }
         | ToolCall::WebFetch { .. }
         | ToolCall::WebBrowse { .. }
-        | ToolCall::McpCall { .. } => Err(CoreError::Validation(
+        | ToolCall::McpCall { .. }
+        | ToolCall::GithubListIssues { .. }
+        | ToolCall::GithubGetIssue { .. }
+        | ToolCall::GithubCommentIssue { .. }
+        | ToolCall::NotionListPages
+        | ToolCall::NotionReadPage { .. }
+        | ToolCall::CalendarListEvents { .. }
+        | ToolCall::GmailListMessages { .. }
+        | ToolCall::GmailReadMessage { .. } => Err(CoreError::Validation(
             "Async tool must execute via async tool dispatcher".to_string(),
         )),
     }
@@ -2042,6 +2242,67 @@ pub(crate) async fn kill_process_tree(pid: Option<u32>) {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn connector_tools_parse_and_gate_external_writes() {
+        let perms = ToolPermissions::default();
+
+        let comment = ToolCall::from_native(
+            "github_comment_issue",
+            serde_json::json!({ "number": 42, "body": "Looks good!" }),
+        )
+        .unwrap();
+        assert!(comment.is_connector_tool());
+        assert_eq!(comment.risk_level(), ToolRiskLevel::High);
+        assert!(!comment.is_read_only());
+        assert_eq!(
+            evaluate_tool_policy_with_task(&comment, &perms, true, true),
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false
+            }
+        );
+
+        let gh_list = ToolCall::from_native(
+            "github_list_issues",
+            serde_json::json!({ "state": "open", "max_results": 5 }),
+        )
+        .unwrap();
+        assert!(gh_list.is_connector_tool());
+        assert!(gh_list.is_read_only());
+        assert_eq!(gh_list.risk_level(), ToolRiskLevel::Low);
+
+        let notion = ToolCall::from_native(
+            "notion_read_page",
+            serde_json::json!({ "page": "Roadmap" }),
+        )
+        .unwrap();
+        assert!(notion.is_read_only());
+
+        let cal = ToolCall::from_native(
+            "calendar_list_events",
+            serde_json::json!({ "days": 7 }),
+        )
+        .unwrap();
+        assert!(cal.is_read_only());
+
+        let mail = ToolCall::from_native(
+            "gmail_read_message",
+            serde_json::json!({ "message_id": "abc_123-XYZ" }),
+        )
+        .unwrap();
+        assert!(mail.is_read_only());
+
+        assert!(ToolCall::from_native(
+            "gmail_read_message",
+            serde_json::json!({ "message_id": "../bad" }),
+        )
+        .is_err());
+        assert!(ToolCall::from_native(
+            "github_comment_issue",
+            serde_json::json!({ "number": 0, "body": "hi" }),
+        )
+        .is_err());
+    }
 
     #[tokio::test]
     async fn cancel_running_shell_in_temporary_workspace() {

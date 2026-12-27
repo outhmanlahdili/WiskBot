@@ -1,6 +1,10 @@
 mod oauth;
 
-use crate::{local_inference::local_model, AppState};
+use crate::{
+    connectors::{ensure_private_model_allowed, load_meta, update_meta},
+    local_inference::local_model,
+    AppState,
+};
 use base64::{
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
     Engine,
@@ -15,6 +19,7 @@ use wiskbot_core::{models::ReadConnector, BotConfig, ChatRole, ProviderMessage};
 
 type Result<T> = std::result::Result<T, String>;
 
+const CALENDAR_PRIMARY: &str = "https://www.googleapis.com/calendar/v3/calendars/primary";
 const CALENDAR_EVENTS: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 static CALENDAR_OPERATION: Mutex<()> = Mutex::const_new(());
@@ -60,9 +65,17 @@ impl Service {
 }
 
 #[derive(Serialize)]
+pub struct OAuthAppStatus {
+    configured: bool,
+    client_id_preview: Option<String>,
+}
+
+#[derive(Serialize)]
 pub struct Status {
     connected: bool,
     read_only: bool,
+    email: Option<String>,
+    needs_reconnect: bool,
 }
 
 #[derive(Serialize)]
@@ -78,6 +91,10 @@ pub struct Message {
     from: String,
     subject: String,
     date: String,
+}
+
+pub(crate) fn is_connected(service: Service) -> bool {
+    oauth::connected(service).unwrap_or(false)
 }
 
 fn client() -> Result<Client> {
@@ -125,6 +142,76 @@ async fn read(request: RequestBuilder, token: &str) -> Result<Value> {
         .map_err(|_| "Unexpected Google API response.".into())
 }
 
+async fn fetch_account_email(http: &Client, service: Service, token: &str) -> Option<String> {
+    match service {
+        Service::Gmail => {
+            let data = read(
+                http.get(format!("{GMAIL}/profile"))
+                    .query(&[("fields", "emailAddress")]),
+                token,
+            )
+            .await
+            .ok()?;
+            data["emailAddress"]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        }
+        Service::Calendar => {
+            let data = read(
+                http.get(CALENDAR_PRIMARY).query(&[("fields", "id,summary")]),
+                token,
+            )
+            .await
+            .ok()?;
+            data["id"]
+                .as_str()
+                .or_else(|| data["summary"].as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        }
+    }
+}
+
+#[tauri::command]
+pub fn google_oauth_app_status() -> Result<OAuthAppStatus> {
+    match oauth::load_oauth_app()? {
+        Some(app) => Ok(OAuthAppStatus {
+            configured: true,
+            client_id_preview: Some(oauth::mask_client_id(&app.client_id)),
+        }),
+        None => Ok(OAuthAppStatus {
+            configured: false,
+            client_id_preview: None,
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn google_oauth_app_save(client_id: String, client_secret: String) -> Result<OAuthAppStatus> {
+    let app = oauth::validate_oauth_app(&client_id, &client_secret)?;
+    oauth::save_oauth_app(&app)?;
+    Ok(OAuthAppStatus {
+        configured: true,
+        client_id_preview: Some(oauth::mask_client_id(&app.client_id)),
+    })
+}
+
+#[tauri::command]
+pub fn google_oauth_app_import_json(raw_json: String) -> Result<OAuthAppStatus> {
+    let app = oauth::parse_google_oauth_json(&raw_json)?;
+    oauth::save_oauth_app(&app)?;
+    Ok(OAuthAppStatus {
+        configured: true,
+        client_id_preview: Some(oauth::mask_client_id(&app.client_id)),
+    })
+}
+
+#[tauri::command]
+pub fn google_oauth_app_clear() -> Result<()> {
+    oauth::clear_oauth_app()
+}
+
 #[tauri::command]
 pub fn google_status(
     state: State<'_, AppState>,
@@ -135,26 +222,62 @@ pub fn google_status(
         Some(bot) => service.connector().enabled_for(&bot_config(&state, &bot)?),
         None => false,
     };
+    let meta = load_meta(&state.data_dir).unwrap_or_default();
+    let account_meta = match service {
+        Service::Calendar => meta.google_calendar,
+        Service::Gmail => meta.gmail,
+    };
     Ok(Status {
         connected: oauth::connected(service)?,
         read_only,
+        email: account_meta.email,
+        needs_reconnect: account_meta.needs_reconnect,
     })
 }
 
 #[tauri::command]
 pub async fn google_connect(
+    state: State<'_, AppState>,
     service: Service,
-    client_id: String,
-    client_secret: String,
-) -> Result<()> {
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> Result<Option<String>> {
     let _operation = service.operation()?;
-    oauth::connect(&client()?, service, client_id, client_secret).await
+    let http = client()?;
+    let access_token = oauth::connect(&http, service, client_id, client_secret).await?;
+    let email = fetch_account_email(&http, service, &access_token).await;
+    let _ = update_meta(&state.data_dir, |m| {
+        let target = match service {
+            Service::Calendar => &mut m.google_calendar,
+            Service::Gmail => &mut m.gmail,
+        };
+        target.email = email.clone();
+        target.needs_reconnect = false;
+        Ok(())
+    });
+    Ok(email)
 }
 
 #[tauri::command]
-pub fn google_disconnect(service: Service) -> Result<()> {
+pub fn google_cancel_connect(service: Service) -> Result<()> {
+    oauth::cancel_connect(service);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn google_disconnect(state: State<'_, AppState>, service: Service) -> Result<()> {
     let _operation = service.operation()?;
-    oauth::disconnect(service)
+    oauth::disconnect(service)?;
+    let _ = update_meta(&state.data_dir, |m| {
+        let target = match service {
+            Service::Calendar => &mut m.google_calendar,
+            Service::Gmail => &mut m.gmail,
+        };
+        target.email = None;
+        target.needs_reconnect = false;
+        Ok(())
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -176,10 +299,11 @@ pub fn google_set_access(
 }
 
 #[tauri::command]
-pub async fn google_test(service: Service) -> Result<()> {
+pub async fn google_test(state: State<'_, AppState>, service: Service) -> Result<String> {
     let _operation = service.operation()?;
     let http = client()?;
-    let token = oauth::access_token(&http, service).await?;
+    let token = oauth::access_token(&http, service, &state.data_dir).await?;
+    let email = fetch_account_email(&http, service, &token).await;
     let request = match service {
         Service::Calendar => http
             .get(CALENDAR_EVENTS)
@@ -189,30 +313,55 @@ pub async fn google_test(service: Service) -> Result<()> {
             .query(&[("fields", "emailAddress")]),
     };
     read(request, &token).await?;
-    Ok(())
+    let _ = update_meta(&state.data_dir, |m| {
+        let target = match service {
+            Service::Calendar => &mut m.google_calendar,
+            Service::Gmail => &mut m.gmail,
+        };
+        if email.is_some() {
+            target.email = email.clone();
+        }
+        target.needs_reconnect = false;
+        Ok(())
+    });
+    Ok(match email {
+        Some(addr) => format!("Connected as {addr}."),
+        None => "Read connection verified.".into(),
+    })
 }
 
-#[tauri::command]
-pub async fn google_events(state: State<'_, AppState>, bot: String) -> Result<Vec<Event>> {
+async fn fetch_events(
+    state: &AppState,
+    bot: &str,
+    days: Option<u32>,
+    max_results: Option<usize>,
+) -> Result<Vec<Event>> {
     let service = Service::Calendar;
-    authorized(&state, &bot, service)?;
+    authorized(state, bot, service)?;
     let _operation = service.operation()?;
     let http = client()?;
-    let token = oauth::access_token(&http, service).await?;
-    let now = chrono::Utc::now().to_rfc3339();
-    let request = http.get(CALENDAR_EVENTS).query(&[
-        ("timeMin", now.as_str()),
-        ("maxResults", "20"),
-        ("singleEvents", "true"),
-        ("orderBy", "startTime"),
+    let token = oauth::access_token(&http, service, &state.data_dir).await?;
+    let now = chrono::Utc::now();
+    let time_min = now.to_rfc3339();
+    let limit = max_results.unwrap_or(20).clamp(1, 30).to_string();
+    let mut query = vec![
+        ("timeMin", time_min.clone()),
+        ("maxResults", limit),
+        ("singleEvents", "true".into()),
+        ("orderBy", "startTime".into()),
         (
             "fields",
-            "items(summary,start(date,dateTime),end(date,dateTime))",
+            "items(summary,start(date,dateTime),end(date,dateTime))".into(),
         ),
-    ]);
-    authorized(&state, &bot, service)?;
+    ];
+    if let Some(d) = days {
+        let end = (now + chrono::Duration::days(d.clamp(1, 90) as i64)).to_rfc3339();
+        query.push(("timeMax", end));
+    }
+    let request = http.get(CALENDAR_EVENTS).query(&query);
+    authorized(state, bot, service)?;
     let data = read(request, &token).await?;
-    authorized(&state, &bot, service)?;
+    authorized(state, bot, service)?;
     let timestamp = |event: &Value, field: &str| {
         event[field]["dateTime"]
             .as_str()
@@ -235,6 +384,36 @@ pub async fn google_events(state: State<'_, AppState>, bot: String) -> Result<Ve
             end: timestamp(event, "end"),
         })
         .collect())
+}
+
+#[tauri::command]
+pub async fn google_events(state: State<'_, AppState>, bot: String) -> Result<Vec<Event>> {
+    fetch_events(&state, &bot, None, Some(20)).await
+}
+
+pub(crate) async fn tool_calendar_events(
+    state: &AppState,
+    bot: &str,
+    days: Option<u32>,
+    max_results: Option<usize>,
+) -> Result<String> {
+    let config = authorized(state, bot, Service::Calendar)?;
+    ensure_private_model_allowed(state, &config).await?;
+    let events = fetch_events(state, bot, Some(days.unwrap_or(14)), Some(max_results.unwrap_or(15))).await?;
+    if events.is_empty() {
+        return Ok(format!("No upcoming events in the next {} days.", days.unwrap_or(14).clamp(1, 90)));
+    }
+    let lines: Vec<String> = events
+        .into_iter()
+        .map(|e| {
+            if e.end.is_empty() {
+                format!("- {} ({})", e.title, e.start)
+            } else {
+                format!("- {} ({} → {})", e.title, e.start, e.end)
+            }
+        })
+        .collect();
+    Ok(format!("Upcoming events:\n{}", lines.join("\n")))
 }
 
 fn message_id(id: &str) -> Result<&str> {
@@ -266,22 +445,31 @@ fn header(message: &Value, wanted: &str) -> String {
         .collect()
 }
 
-#[tauri::command]
-pub async fn gmail_messages(state: State<'_, AppState>, bot: String) -> Result<Vec<Message>> {
+async fn fetch_messages(
+    state: &AppState,
+    bot: &str,
+    query: Option<&str>,
+    max_results: usize,
+) -> Result<Vec<Message>> {
     let service = Service::Gmail;
-    authorized(&state, &bot, service)?;
+    authorized(state, bot, service)?;
     let _operation = service.operation()?;
     let http = client()?;
-    let token = oauth::access_token(&http, service).await?;
-    let request = http.get(format!("{GMAIL}/messages")).query(&[
-        ("labelIds", "INBOX"),
-        ("maxResults", "5"),
-        ("fields", "messages(id)"),
-    ]);
-    authorized(&state, &bot, service)?;
+    let token = oauth::access_token(&http, service, &state.data_dir).await?;
+    let limit = max_results.clamp(1, 15);
+    let mut params = vec![
+        ("labelIds", "INBOX".to_string()),
+        ("maxResults", limit.to_string()),
+        ("fields", "messages(id)".to_string()),
+    ];
+    if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(("q", q.to_string()));
+    }
+    let request = http.get(format!("{GMAIL}/messages")).query(&params);
+    authorized(state, bot, service)?;
     let list = read(request, &token).await?;
     let mut messages = Vec::new();
-    for row in list["messages"].as_array().into_iter().flatten().take(5) {
+    for row in list["messages"].as_array().into_iter().flatten().take(limit) {
         let id = message_id(row["id"].as_str().unwrap_or(""))?;
         let request = http.get(format!("{GMAIL}/messages/{id}")).query(&[
             ("format", "metadata"),
@@ -290,7 +478,7 @@ pub async fn gmail_messages(state: State<'_, AppState>, bot: String) -> Result<V
             ("metadataHeaders", "Date"),
             ("fields", "payload(headers(name,value))"),
         ]);
-        authorized(&state, &bot, service)?;
+        authorized(state, bot, service)?;
         let data = read(request, &token).await?;
         messages.push(Message {
             id: id.into(),
@@ -299,8 +487,78 @@ pub async fn gmail_messages(state: State<'_, AppState>, bot: String) -> Result<V
             date: header(&data, "Date"),
         });
     }
-    authorized(&state, &bot, service)?;
+    authorized(state, bot, service)?;
     Ok(messages)
+}
+
+#[tauri::command]
+pub async fn gmail_messages(state: State<'_, AppState>, bot: String) -> Result<Vec<Message>> {
+    fetch_messages(&state, &bot, None, 5).await
+}
+
+pub(crate) async fn tool_gmail_list_messages(
+    state: &AppState,
+    bot: &str,
+    query: Option<&str>,
+    max_results: Option<usize>,
+) -> Result<String> {
+    let config = authorized(state, bot, Service::Gmail)?;
+    ensure_private_model_allowed(state, &config).await?;
+    let msgs = fetch_messages(state, bot, query, max_results.unwrap_or(8)).await?;
+    if msgs.is_empty() {
+        return Ok("No matching messages found in the inbox.".into());
+    }
+    let lines: Vec<String> = msgs
+        .into_iter()
+        .map(|m| {
+            let subj = if m.subject.is_empty() { "(No subject)" } else { &m.subject };
+            format!("- [id: {}] {} — from {} ({})", m.id, subj, m.from, m.date)
+        })
+        .collect();
+    Ok(format!("Inbox messages:\n{}", lines.join("\n")))
+}
+
+pub(crate) async fn tool_gmail_read_message(
+    state: &AppState,
+    bot: &str,
+    raw_id: &str,
+) -> Result<String> {
+    let service = Service::Gmail;
+    let config = authorized(state, bot, service)?;
+    ensure_private_model_allowed(state, &config).await?;
+    let id = message_id(raw_id.trim())?;
+    let _operation = service.operation()?;
+    let http = client()?;
+    let token = oauth::access_token(&http, service, &state.data_dir).await?;
+    let request = http
+        .get(format!("{GMAIL}/messages/{id}"))
+        .query(&[("format", "full"), ("fields", "labelIds,snippet,payload")]);
+    authorized(state, bot, service)?;
+    let mail = read(request, &token).await?;
+    if !mail["labelIds"]
+        .as_array()
+        .is_some_and(|labels| labels.iter().any(|label| label == "INBOX"))
+    {
+        return Err("Only messages in the inbox can be read.".into());
+    }
+    let text = plain_text(&mail["payload"], 0).unwrap_or_else(|| {
+        mail["snippet"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(2_000)
+            .collect()
+    });
+    if text.trim().is_empty() {
+        return Err("This message has no readable plain-text content.".into());
+    }
+    Ok(format!(
+        "From: {}\nSubject: {}\nDate: {}\n\n{}",
+        header(&mail, "From"),
+        header(&mail, "Subject"),
+        header(&mail, "Date"),
+        text.trim()
+    ))
 }
 
 fn plain_text(part: &Value, depth: usize) -> Option<String> {
@@ -323,7 +581,6 @@ fn plain_text(part: &Value, depth: usize) -> Option<String> {
         return None;
     }
     let encoded = part["body"]["data"].as_str()?;
-    // Decode a bounded prefix on a complete base64 group.
     let encoded = if encoded.len() <= 64_000 {
         encoded
     } else {
@@ -352,7 +609,7 @@ pub async fn gmail_draft(
     let operation = service.operation()?;
     let http = client()?;
     let model = local_model(&state, config).await?;
-    let token = oauth::access_token(&http, service).await?;
+    let token = oauth::access_token(&http, service, &state.data_dir).await?;
     let request = http
         .get(format!("{GMAIL}/messages/{id}"))
         .query(&[("format", "full"), ("fields", "labelIds,snippet,payload")]);

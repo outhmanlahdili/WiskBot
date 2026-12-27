@@ -1,28 +1,31 @@
-use crate::{local_inference::local_model, AppState};
-use reqwest::{Client, Url};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::{path::Path, time::Duration};
-use tauri::State;
-use wiskbot_core::{
-    storage::{read_optional_string_bounded, with_file_lock, write_string_safely},
-    BotConfig, ChatRole, ExecutionTarget, ProviderMessage,
+use crate::{
+    connectors::{load_meta, update_meta},
+    local_inference::local_model,
+    AppState,
 };
+use reqwest::{Client, Url};
+use serde::Serialize;
+use serde_json::Value;
+use std::time::Duration;
+use tauri::State;
+use wiskbot_core::{BotConfig, ChatRole, ExecutionTarget, ProviderMessage};
 
 type Result<T> = std::result::Result<T, String>;
 
 const API: &str = "https://api.notion.com/v1";
 const MAX_PAGES: usize = 20;
 
-#[derive(Default, Deserialize, Serialize)]
-struct Connectors {
-    #[serde(default)]
-    notion_pages: Vec<String>,
+#[derive(Clone, Debug, Serialize)]
+pub struct NotionPageItem {
+    pub id: String,
+    pub title: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct Status {
     pages: Vec<String>,
+    page_items: Vec<NotionPageItem>,
+    workspace: Option<String>,
     connected: bool,
     read_only: bool,
 }
@@ -64,13 +67,26 @@ fn allowed(pages: &[String], input: &str) -> Result<String> {
     Ok(id)
 }
 
-fn load(dir: &Path) -> Result<Connectors> {
-    let raw = read_optional_string_bounded(&dir.join("connectors.json"), 32 * 1024)
-        .map_err(|e| e.to_string())?;
-    match raw {
-        Some(raw) => serde_json::from_str(&raw).map_err(|_| "Invalid connectors.json.".into()),
-        None => Ok(Connectors::default()),
+fn resolve_allowed_by_id_or_title(
+    meta: &crate::connectors::ConnectorsMeta,
+    input: &str,
+) -> Result<String> {
+    if let Ok(id) = allowed(&meta.notion_pages, input) {
+        return Ok(id);
     }
+    let needle = input.trim().to_ascii_lowercase();
+    if !needle.is_empty() {
+        for id in &meta.notion_pages {
+            if meta
+                .notion_page_titles
+                .get(id)
+                .is_some_and(|t| t.trim().to_ascii_lowercase() == needle)
+            {
+                return Ok(id.clone());
+            }
+        }
+    }
+    Err("This page is outside the Notion allowlist. Call notion_list_pages to see allowed pages.".into())
 }
 
 fn credential() -> Result<keyring::Entry> {
@@ -86,6 +102,10 @@ fn token() -> Result<Option<String>> {
     }
 }
 
+pub(crate) fn has_token() -> bool {
+    token().ok().flatten().is_some_and(|t| !t.trim().is_empty())
+}
+
 fn bot_config(state: &AppState, bot: &str) -> Result<BotConfig> {
     state
         .store
@@ -99,7 +119,8 @@ fn bot_config(state: &AppState, bot: &str) -> Result<BotConfig> {
 
 fn authorized(state: &AppState, bot: &str, input: &str) -> Result<(BotConfig, String)> {
     let config = bot_config(state, bot)?;
-    let id = authorized_page(&config, &load(&state.data_dir)?.notion_pages, input)?;
+    let meta = load_meta(&state.data_dir)?;
+    let id = authorized_page(&config, &meta.notion_pages, input)?;
     Ok((config, id))
 }
 
@@ -138,9 +159,37 @@ async fn read(client: &Client, endpoint: &str, token: &str) -> Result<Value> {
         .map_err(|_| "Unexpected Notion response.".into())
 }
 
+fn extract_page_title(data: &Value) -> Option<String> {
+    let props = data.get("properties")?.as_object()?;
+    for (_k, v) in props {
+        if v.get("type").and_then(Value::as_str) == Some("title") {
+            let text: String = v
+                .get("title")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.get("plain_text").and_then(Value::as_str))
+                .collect();
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.chars().take(120).collect());
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub fn notion_status(state: State<'_, AppState>, bot: Option<String>) -> Result<Status> {
-    let pages = load(&state.data_dir)?.notion_pages;
+    let meta = load_meta(&state.data_dir)?;
+    let page_items = meta
+        .notion_pages
+        .iter()
+        .map(|id| NotionPageItem {
+            id: id.clone(),
+            title: meta.notion_page_titles.get(id).cloned(),
+        })
+        .collect();
     let read_only = match bot {
         Some(bot) => {
             let config = bot_config(&state, &bot)?;
@@ -149,7 +198,9 @@ pub fn notion_status(state: State<'_, AppState>, bot: Option<String>) -> Result<
         None => false,
     };
     Ok(Status {
-        pages,
+        pages: meta.notion_pages,
+        page_items,
+        workspace: meta.notion_workspace,
         connected: token()?.is_some(),
         read_only,
     })
@@ -168,33 +219,31 @@ pub fn notion_save(state: State<'_, AppState>, pages: Vec<String>, secret: Strin
         }
     }
     let secret = secret.trim();
-    let path = &state.data_dir;
-    with_file_lock(&path.join("connectors.lock"), || {
-        // Read first so invalid existing metadata is never overwritten silently.
-        let mut connectors = load(path).map_err(wiskbot_core::CoreError::Validation)?;
+    update_meta(&state.data_dir, |meta| {
         if !secret.is_empty() {
-            credential()
-                .and_then(|entry| {
-                    entry
-                        .set_password(secret)
-                        .map_err(|_| "Could not save the Notion token.".into())
-                })
-                .map_err(wiskbot_core::CoreError::Validation)?;
+            credential().and_then(|entry| {
+                entry
+                    .set_password(secret)
+                    .map_err(|_| "Could not save the Notion token.".into())
+            })?;
         }
-        connectors.notion_pages = ids;
-        let json = serde_json::to_string_pretty(&connectors)
-            .map_err(|e| wiskbot_core::CoreError::Validation(e.to_string()))?;
-        write_string_safely(&path.join("connectors.json"), &json)
+        meta.notion_page_titles.retain(|id, _| ids.contains(id));
+        meta.notion_pages = ids;
+        Ok(())
     })
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn notion_forget_token() -> Result<()> {
+pub fn notion_forget_token(state: State<'_, AppState>) -> Result<()> {
     match credential()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err("Could not remove the Notion token.".into()),
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(_) => return Err("Could not remove the Notion token.".into()),
     }
+    let _ = update_meta(&state.data_dir, |meta| {
+        meta.notion_workspace = None;
+        Ok(())
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -208,11 +257,57 @@ pub fn notion_set_access(state: State<'_, AppState>, bot: String, enabled: bool)
 }
 
 #[tauri::command]
-pub async fn notion_test(state: State<'_, AppState>, page: String) -> Result<()> {
-    let id = allowed(&load(&state.data_dir)?.notion_pages, &page)?;
+pub async fn notion_test(state: State<'_, AppState>, page: Option<String>) -> Result<String> {
     let token = token()?.ok_or("Save a Notion token first.")?;
-    read(&client()?, &format!("pages/{id}"), &token).await?;
-    Ok(())
+    let http = client()?;
+    let me = read(&http, "users/me", &token).await?;
+    let workspace = me
+        .get("bot")
+        .and_then(|b| b.get("workspace_name"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().chars().take(120).collect::<String>())
+        .filter(|s| !s.is_empty());
+
+    let meta = load_meta(&state.data_dir)?;
+    let target_pages: Vec<String> = match page.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => vec![allowed(&meta.notion_pages, p)?],
+        None => meta.notion_pages.iter().take(5).cloned().collect(),
+    };
+
+    let mut fetched_titles: Vec<(String, String)> = Vec::new();
+    let mut verified_count = 0usize;
+    for id in target_pages {
+        if let Ok(data) = read(&http, &format!("pages/{id}"), &token).await {
+            verified_count += 1;
+            if let Some(title) = extract_page_title(&data) {
+                fetched_titles.push((id, title));
+            }
+        } else if page.is_some() {
+            return Err("Could not read that page. Share it with your Notion integration first.".into());
+        }
+    }
+
+    let _ = update_meta(&state.data_dir, |m| {
+        if workspace.is_some() {
+            m.notion_workspace = workspace.clone();
+        }
+        for (id, title) in fetched_titles {
+            m.notion_page_titles.insert(id, title);
+        }
+        Ok(())
+    });
+
+    if let Some(ws) = workspace {
+        if verified_count > 0 {
+            Ok(format!("Connected to {ws} ({verified_count} page{} verified).", if verified_count == 1 { "" } else { "s" }))
+        } else {
+            Ok(format!("Connected to {ws}. Add a page URL below to let bots read it."))
+        }
+    } else if verified_count > 0 {
+        Ok(format!("{verified_count} saved page{} verified.", if verified_count == 1 { "" } else { "s" }))
+    } else {
+        Ok("Notion token verified. Add a shared page URL below to let bots read it.".into())
+    }
 }
 
 fn page_text(data: &Value) -> String {
@@ -254,6 +349,56 @@ fn page_text(data: &Value) -> String {
         }
     }
     lines.join("\n").chars().take(10_000).collect()
+}
+
+pub(crate) async fn tool_list_pages(state: &AppState, bot: &str) -> Result<String> {
+    let config = bot_config(state, bot)?;
+    if config.execution_target != ExecutionTarget::Local || !config.notion_read_only {
+        return Err("Turn on Notion Read only for this local bot first.".into());
+    }
+    crate::connectors::ensure_private_model_allowed(state, &config).await?;
+    let meta = load_meta(&state.data_dir)?;
+    if meta.notion_pages.is_empty() {
+        return Ok("No Notion pages are allowlisted yet. Add shared page URLs in Settings → Connectors → Notion.".into());
+    }
+    let lines: Vec<String> = meta
+        .notion_pages
+        .iter()
+        .map(|id| match meta.notion_page_titles.get(id) {
+            Some(title) => format!("- {title} (id: {id})"),
+            None => format!("- {id}"),
+        })
+        .collect();
+    Ok(format!("Allowed Notion pages:\n{}", lines.join("\n")))
+}
+
+pub(crate) async fn tool_read_page(state: &AppState, bot: &str, input: &str) -> Result<String> {
+    let config = bot_config(state, bot)?;
+    if config.execution_target != ExecutionTarget::Local || !config.notion_read_only {
+        return Err("Turn on Notion Read only for this local bot first.".into());
+    }
+    crate::connectors::ensure_private_model_allowed(state, &config).await?;
+    let meta = load_meta(&state.data_dir)?;
+    let id = resolve_allowed_by_id_or_title(&meta, input)?;
+    let token = token()?.ok_or("Save a Notion token in Settings → Connectors → Notion first.")?;
+    let http = client()?;
+    let page_meta = read(&http, &format!("pages/{id}"), &token).await?;
+    let title = extract_page_title(&page_meta);
+    if let Some(ref t) = title {
+        let id_clone = id.clone();
+        let t_clone = t.clone();
+        let _ = update_meta(&state.data_dir, |m| {
+            m.notion_page_titles.insert(id_clone, t_clone);
+            Ok(())
+        });
+    }
+    let data = read(&http, &format!("blocks/{id}/children?page_size=100"), &token).await?;
+    let text = page_text(&data);
+    if text.trim().is_empty() {
+        return Err("No supported text was found on this Notion page.".into());
+    }
+    let header = title.unwrap_or_else(|| id.clone());
+    Ok(format!("Page: {header}\n\n{text}"))
 }
 
 #[tauri::command]
