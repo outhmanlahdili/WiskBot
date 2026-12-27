@@ -3638,18 +3638,20 @@ fn interrupted_reactions_keep_only_the_received_answer() {
 }
 
 fn split_reaction(text: &str) -> (Option<Reaction>, &str) {
-    let (first, rest) = text.trim_start().split_once('\n').unwrap_or((text.trim(), ""));
-    let Some(inner) = first
-        .trim_end()
-        .strip_prefix("[[react:")
-        .and_then(|s| s.strip_suffix("]]"))
-        .map(str::trim)
-    else {
+    let trimmed_start = text.trim_start();
+    let Some(after_prefix) = trimmed_start.strip_prefix("[[react:") else {
         return (None, text);
     };
+    let Some((raw_inner, rest)) = after_prefix.split_once("]]") else {
+        return (None, text);
+    };
+    let inner = raw_inner.trim();
+    if inner.contains('\n') || inner.contains('\r') {
+        return (None, text);
+    }
     let emoji: Option<Reaction> = serde_json::from_value(serde_json::Value::String(inner.into())).ok();
     if emoji.is_some() || is_reaction_symbol(inner) {
-        (emoji, rest.trim_start_matches(['\r', '\n']))
+        (emoji, rest.trim_start_matches([' ', '\t', '\r', '\n']))
     } else {
         (None, text)
     }
@@ -3665,7 +3667,8 @@ fn only_accept_one_leading_reaction_line() {
         (None, "Wa alaykum assalam!")
     );
     assert_eq!(split_reaction("[[react: 👋]]"), (None, ""));
-    for text in ["[[react:tool]]", "Example\n[[react:👍]]", "[[react:👍]] text"] {
+    assert_eq!(split_reaction("[[react: 👍 ]] Sa7bi!"), (Some(Reaction::Like), "Sa7bi!"));
+    for text in ["[[react:tool]]", "Example\n[[react:👍]]"] {
         assert_eq!(split_reaction(text), (None, text));
     }
 }

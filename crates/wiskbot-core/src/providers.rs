@@ -198,7 +198,33 @@ const BUILTIN_PROVIDER_SPECS: &[BuiltinProviderSpec] = &[
 const MAX_STREAM_LINE_BYTES: usize = 256 * 1024;
 const MAX_HEALTH_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 32 * 1024;
-const STREAM_IDLE_TIMEOUT_SECS: u64 = 120;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamTimeouts {
+    header_secs: u64,
+    idle_secs: u64,
+    max_thinking_secs: u64,
+}
+
+fn stream_timeouts_for_effort(effort: ReasoningEffort) -> StreamTimeouts {
+    match effort {
+        ReasoningEffort::Off | ReasoningEffort::Low => StreamTimeouts {
+            header_secs: 35,
+            idle_secs: 35,
+            max_thinking_secs: 45,
+        },
+        ReasoningEffort::Medium => StreamTimeouts {
+            header_secs: 60,
+            idle_secs: 60,
+            max_thinking_secs: 90,
+        },
+        ReasoningEffort::High => StreamTimeouts {
+            header_secs: 90,
+            idle_secs: 90,
+            max_thinking_secs: 150,
+        },
+    }
+}
 
 static SHARED_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
@@ -334,6 +360,10 @@ impl ToolCallAccumulator {
             });
         }
         out
+    }
+
+    fn has_any(&self) -> bool {
+        !self.complete.is_empty() || !self.by_index.is_empty()
     }
 }
 
@@ -1484,20 +1514,34 @@ where
         body["tools"] = json!(openai_tools_json(tools));
     }
 
-    let response = match send_cancellable(client.post(&url).json(&body), &cfg.provider, &cancel).await
+    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort);
+    let response = match send_cancellable(
+        client.post(&url).json(&body),
+        &cfg.provider,
+        &cancel,
+        timeouts.header_secs,
+    )
+    .await
     {
         Ok(resp) => resp,
         Err(err) if !tools.is_empty() && is_tools_unsupported_400(&err) => {
             if let Some(obj) = body.as_object_mut() {
                 obj.remove("tools");
             }
-            send_cancellable(client.post(&url).json(&body), &cfg.provider, &cancel).await?
+            send_cancellable(
+                client.post(&url).json(&body),
+                &cfg.provider,
+                &cancel,
+                timeouts.header_secs,
+            )
+            .await?
         }
         Err(err) => return Err(err),
     };
     stream_lines_from_response_with_tools(
         response,
         &cfg.provider,
+        timeouts,
         cancel,
         parse_ollama_ndjson_line_with_tools,
         on_delta,
@@ -1541,21 +1585,26 @@ where
         req
     };
 
-    let response = match send_cancellable(make_req(&body), &cfg.provider, &cancel).await {
-        Ok(resp) => resp,
-        Err(err) if !tools.is_empty() && is_tools_unsupported_400(&err) => {
-            if let Some(obj) = body.as_object_mut() {
-                obj.remove("tools");
-                obj.remove("tool_choice");
+    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort);
+    let response =
+        match send_cancellable(make_req(&body), &cfg.provider, &cancel, timeouts.header_secs).await
+        {
+            Ok(resp) => resp,
+            Err(err) if !tools.is_empty() && is_tools_unsupported_400(&err) => {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.remove("tools");
+                    obj.remove("tool_choice");
+                }
+                send_cancellable(make_req(&body), &cfg.provider, &cancel, timeouts.header_secs)
+                    .await?
             }
-            send_cancellable(make_req(&body), &cfg.provider, &cancel).await?
-        }
-        Err(err) => return Err(err),
-    };
+            Err(err) => return Err(err),
+        };
     let provider_name = cfg.provider.clone();
     stream_lines_from_response_with_tools(
         response,
         &cfg.provider,
+        timeouts,
         cancel,
         move |line, acc| parse_openai_sse_line_with_tools(line, &provider_name, acc),
         on_delta,
@@ -1697,29 +1746,36 @@ where
             .json(payload)
     };
 
-    let response = match send_cancellable(make_req(&body), &cfg.provider, &cancel).await {
-        Ok(resp) => resp,
-        Err(CoreError::Provider { message, .. })
-            if thinking_cfg.is_some()
-                && message.contains("HTTP 400")
-                && message.to_ascii_lowercase().contains("thinking") =>
+    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort);
+    let response =
+        match send_cancellable(make_req(&body), &cfg.provider, &cancel, timeouts.header_secs).await
         {
-            if let Some(obj) = body.get_mut("generationConfig").and_then(|v| v.as_object_mut()) {
-                obj.remove("thinkingConfig");
+            Ok(resp) => resp,
+            Err(CoreError::Provider { message, .. })
+                if thinking_cfg.is_some()
+                    && message.contains("HTTP 400")
+                    && message.to_ascii_lowercase().contains("thinking") =>
+            {
+                if let Some(obj) = body.get_mut("generationConfig").and_then(|v| v.as_object_mut())
+                {
+                    obj.remove("thinkingConfig");
+                }
+                send_cancellable(make_req(&body), &cfg.provider, &cancel, timeouts.header_secs)
+                    .await?
             }
-            send_cancellable(make_req(&body), &cfg.provider, &cancel).await?
-        }
-        Err(err) if !tools.is_empty() && is_tools_unsupported_400(&err) => {
-            if let Some(obj) = body.as_object_mut() {
-                obj.remove("tools");
+            Err(err) if !tools.is_empty() && is_tools_unsupported_400(&err) => {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.remove("tools");
+                }
+                send_cancellable(make_req(&body), &cfg.provider, &cancel, timeouts.header_secs)
+                    .await?
             }
-            send_cancellable(make_req(&body), &cfg.provider, &cancel).await?
-        }
-        Err(err) => return Err(err),
-    };
+            Err(err) => return Err(err),
+        };
     stream_lines_from_response_with_tools(
         response,
         &cfg.provider,
+        timeouts,
         cancel,
         parse_gemini_sse_line_with_tools,
         on_delta,
@@ -1849,11 +1905,13 @@ where
         req = req.header("x-api-key", key);
     }
 
-    let response = send_cancellable(req, &cfg.provider, &cancel).await?;
+    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort);
+    let response = send_cancellable(req, &cfg.provider, &cancel, timeouts.header_secs).await?;
     let provider_name = cfg.provider.clone();
     stream_lines_from_response_with_tools(
         response,
         &cfg.provider,
+        timeouts,
         cancel,
         move |line, acc| parse_anthropic_sse_line_with_tools(line, &provider_name, acc),
         on_delta,
@@ -1865,6 +1923,7 @@ where
 async fn stream_lines_from_response_with_tools<P, F>(
     response: reqwest::Response,
     provider: &str,
+    timeouts: StreamTimeouts,
     cancel: CancellationToken,
     mut parse_line: P,
     on_delta: &mut F,
@@ -1877,12 +1936,13 @@ where
     let mut raw_buf: Vec<u8> = Vec::new();
     let mut full_text = String::new();
     let mut tool_acc = ToolCallAccumulator::default();
+    let started_at = tokio::time::Instant::now();
 
     loop {
         let next_item = tokio::select! {
             _ = cancel.cancelled() => return Err(CoreError::Cancelled),
             timed = tokio::time::timeout(
-                Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS),
+                Duration::from_secs(timeouts.idle_secs),
                 byte_stream.next()
             ) => match timed {
                 Ok(item) => item,
@@ -1890,7 +1950,8 @@ where
                     return Err(CoreError::Provider {
                         provider: provider.to_string(),
                         message: format!(
-                            "Timed out after {STREAM_IDLE_TIMEOUT_SECS}s waiting for next token"
+                            "Timed out after {}s waiting for next token. Try again, lower thinking effort to Off, or switch models.",
+                            timeouts.idle_secs
                         ),
                     });
                 }
@@ -1924,6 +1985,19 @@ where
             for delta in parse_line(trimmed, &mut tool_acc)? {
                 emit_stream_delta(&mut full_text, delta, provider, on_delta)?;
             }
+        }
+
+        if full_text.is_empty()
+            && !tool_acc.has_any()
+            && started_at.elapsed() >= Duration::from_secs(timeouts.max_thinking_secs)
+        {
+            return Err(CoreError::Provider {
+                provider: provider.to_string(),
+                message: format!(
+                    "Model spent over {}s thinking without answering. Lower thinking effort to Off or switch models.",
+                    timeouts.max_thinking_secs
+                ),
+            });
         }
     }
 
@@ -2040,6 +2114,7 @@ async fn send_cancellable(
     req: reqwest::RequestBuilder,
     provider: &str,
     cancel: &CancellationToken,
+    header_timeout_secs: u64,
 ) -> Result<reqwest::Response, CoreError> {
     const RETRY_DELAYS_MS: [u64; 2] = [1500, 3000];
     let mut attempt = 0usize;
@@ -2058,10 +2133,23 @@ async fn send_cancellable(
 
         let resp = tokio::select! {
             _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-            res = current.send() => res.map_err(|e| CoreError::Provider {
-                provider: provider.to_string(),
-                message: format!("Could not connect to {provider}: {}", e.without_url()),
-            })?,
+            timed = tokio::time::timeout(
+                Duration::from_secs(header_timeout_secs),
+                current.send()
+            ) => match timed {
+                Ok(res) => res.map_err(|e| CoreError::Provider {
+                    provider: provider.to_string(),
+                    message: format!("Could not connect to {provider}: {}", e.without_url()),
+                })?,
+                Err(_) => {
+                    return Err(CoreError::Provider {
+                        provider: provider.to_string(),
+                        message: format!(
+                            "Timed out after {header_timeout_secs}s waiting for {provider} to start responding. Try again, lower thinking effort to Off, or switch models."
+                        ),
+                    });
+                }
+            },
         };
 
         if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
@@ -2710,6 +2798,13 @@ mod tests {
             gemini_thinking_config("gemini-2.0-flash", ReasoningEffort::Low),
             None
         );
+
+        let low_t = stream_timeouts_for_effort(ReasoningEffort::Low);
+        assert_eq!((low_t.header_secs, low_t.idle_secs, low_t.max_thinking_secs), (35, 35, 45));
+        let med_t = stream_timeouts_for_effort(ReasoningEffort::Medium);
+        assert_eq!((med_t.header_secs, med_t.idle_secs, med_t.max_thinking_secs), (60, 60, 90));
+        let high_t = stream_timeouts_for_effort(ReasoningEffort::High);
+        assert_eq!((high_t.header_secs, high_t.idle_secs, high_t.max_thinking_secs), (90, 90, 150));
 
         let openai_reasoning = ProviderRequestConfig {
             provider: "openai".into(),

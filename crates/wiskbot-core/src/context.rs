@@ -62,6 +62,10 @@ pub fn build_system_prompt(bot: &BotDetails) -> String {
     if !description.is_empty() {
         identity.push_str(&format!("\nDescription: {description}"));
     }
+    if bot.config.is_some() {
+        let today = chrono::Local::now().format("%Y-%m-%d (%A)");
+        identity.push_str(&format!("\nCurrent local date: {today}."));
+    }
     sections.push(identity);
 
     if bot.config.is_some() {
