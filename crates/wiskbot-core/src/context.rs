@@ -112,6 +112,7 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
     if perms.network {
         available.push(r#"- `web_search`: {"tool":"web_search","arguments":{"query":"search terms","max_results":5}}"#);
         available.push(r#"- `web_fetch`: {"tool":"web_fetch","arguments":{"url":"https://example.com"}}"#);
+        available.push(r#"- `web_browse` (renders JS pages in headless browser): {"tool":"web_browse","arguments":{"url":"https://example.com","wait_ms":6000}}"#);
     }
     if perms.update_memory != crate::models::PermissionMode::Deny {
         available.push(

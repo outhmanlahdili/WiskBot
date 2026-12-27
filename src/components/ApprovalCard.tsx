@@ -45,9 +45,17 @@ function toolMeta(tool: string): { label: string; icon: typeof Terminal } {
       return { label: "Web search", icon: Search };
     case "web_fetch":
       return { label: "Fetch webpage", icon: FileText };
+    case "web_browse":
+      return { label: "Browse webpage", icon: Search };
     case "update_memory":
       return { label: "Update MEMORY.md", icon: Brain };
     default:
+      if (tool.startsWith("mcp:")) {
+        const rest = tool.slice(4);
+        const slash = rest.indexOf("/");
+        const mcpName = slash >= 0 ? rest.slice(slash + 1) : rest;
+        return { label: `Run MCP tool · ${mcpName}`, icon: Terminal };
+      }
       return { label: tool, icon: ShieldAlert };
   }
 }
@@ -100,6 +108,20 @@ function parseApprovalPreview(
   if (tool === "run_command") {
     const match = trimmed.match(/^Command:\s*([\s\S]+)$/i);
     if (match) return { subtitle: null, body: match[1].trim() };
+  }
+
+  if (tool === "web_browse" || tool === "web_fetch") {
+    const match = trimmed.match(/^URL:\s*(.+)$/i);
+    if (match) return { subtitle: null, body: match[1].trim() };
+  }
+
+  if (tool.startsWith("mcp:") && sep >= 0) {
+    const header = trimmed.slice(0, sep).trim();
+    const serverMatch = header.match(/^Server:\s*(.+)$/im);
+    return {
+      subtitle: serverMatch?.[1]?.trim() ? `Server: ${serverMatch[1].trim()}` : null,
+      body: trimmed.slice(sep + 2).trim(),
+    };
   }
 
   return { subtitle: null, body: trimmed };

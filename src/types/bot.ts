@@ -358,6 +358,58 @@ export interface DaemonBotStatus {
   pending_approvals: number;
 }
 
+export interface LocalBrowserInfo {
+  available: boolean;
+  name: string | null;
+  path: string | null;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled: boolean;
+  auto_approve_read_only: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface McpToolInfo {
+  server_id: string;
+  server_name: string;
+  name: string;
+  qualified_name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  read_only_hint: boolean;
+}
+
+export interface McpServerSummary {
+  config: McpServerConfig;
+  discovered_tools: McpToolInfo[];
+  running: boolean;
+}
+
+export interface UpsertMcpServerRequest {
+  id?: string | null;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled: boolean;
+  auto_approve_read_only: boolean;
+}
+
+export interface McpServerTestResult {
+  ok: boolean;
+  server_id: string;
+  tool_count: number;
+  tools: McpToolInfo[];
+  message: string;
+}
+
 export interface DaemonStatusResponse {
   online: boolean;
   uptime_secs: number;

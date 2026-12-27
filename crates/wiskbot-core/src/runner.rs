@@ -349,6 +349,14 @@ pub(crate) async fn execute_headless_run(
                             crate::ToolCall::WebFetch { url, max_chars } => {
                                 crate::execute_web_fetch(url, *max_chars, cancel.clone()).await
                             }
+                            crate::ToolCall::WebBrowse {
+                                url,
+                                wait_ms,
+                                max_chars,
+                            } => {
+                                crate::execute_web_browse(url, *wait_ms, *max_chars, cancel.clone())
+                                    .await
+                            }
                             _ => {
                                 let call_clone = parsed.call.clone();
                                 let bot_exec = bot_id.clone();
@@ -653,6 +661,11 @@ pub(crate) async fn resolve_and_execute_queued_approval(
         crate::ToolCall::WebFetch { url, max_chars } => {
             crate::execute_web_fetch(url, *max_chars, cancel.clone()).await
         }
+        crate::ToolCall::WebBrowse {
+            url,
+            wait_ms,
+            max_chars,
+        } => crate::execute_web_browse(url, *wait_ms, *max_chars, cancel.clone()).await,
         _ => {
             let call_clone = claimed.tool_call.clone();
             let bot_exec = bot_id.clone();

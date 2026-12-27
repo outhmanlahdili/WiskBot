@@ -129,7 +129,7 @@ pub fn validate_public_web_url(raw: &str) -> Result<Url, CoreError> {
     Ok(url)
 }
 
-async fn verify_dns_public(url: &Url, cancel: &CancellationToken) -> Result<(), CoreError> {
+pub(crate) async fn verify_dns_public(url: &Url, cancel: &CancellationToken) -> Result<(), CoreError> {
     let host = url.host_str().unwrap_or_default();
     let port = url.port_or_known_default().unwrap_or(80);
     let lookup = tokio::select! {

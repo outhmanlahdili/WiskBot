@@ -257,6 +257,19 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         notice,
       };
     }
+    case "web_browse": {
+      const url = parseFirstLine(record.arguments_preview, /^URL:\s*(.+)$/i);
+      return {
+        verb: errorText ? "Couldn't browse" : "Browsed page",
+        target: url,
+        body: tone === "ok" ? record.output || "(empty)" : undefined,
+        icon: Search,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    }
     case "run_command": {
       const command = parseFirstLine(record.arguments_preview, /^Command:\s*(.+)$/i);
       return {
@@ -285,6 +298,23 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
       };
     }
     default: {
+      if (record.tool.startsWith("mcp:")) {
+        const rest = record.tool.slice(4);
+        const slash = rest.indexOf("/");
+        const serverId = slash >= 0 ? rest.slice(0, slash) : "mcp";
+        const mcpName = slash >= 0 ? rest.slice(slash + 1) : rest;
+        const body = tone === "ok" ? record.output || "(ok)" : undefined;
+        return {
+          verb: errorText ? `Couldn't run ${mcpName}` : `Ran ${mcpName}`,
+          target: serverId,
+          body,
+          icon: tone === "error" ? AlertTriangle : tone === "warn" ? Clock : Terminal,
+          statusTail,
+          tone,
+          errorText,
+          notice,
+        };
+      }
       const firstLine = record.arguments_preview.split(/\r?\n/)[0]?.trim() || undefined;
       return {
         verb: record.tool.replace(/[_-]+/g, " "),

@@ -147,6 +147,19 @@ pub enum ToolCall {
         #[serde(default)]
         max_chars: Option<usize>,
     },
+    WebBrowse {
+        url: String,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        max_chars: Option<usize>,
+    },
+    McpCall {
+        server_id: String,
+        tool_name: String,
+        #[serde(default)]
+        arguments: serde_json::Value,
+    },
 }
 
 fn default_memory_mode() -> String {
@@ -241,6 +254,15 @@ impl ToolCall {
             }
             other => other,
         };
+        if let Some((server_id, tool_name)) = crate::mcp::parse_mcp_qualified_name(name.trim()) {
+            let call = ToolCall::McpCall {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                arguments: normalized_args,
+            };
+            call.validate()?;
+            return Ok(call);
+        }
         let payload = serde_json::json!({
             "tool": name.trim(),
             "arguments": normalized_args,
@@ -264,6 +286,8 @@ impl ToolCall {
             ToolCall::UpdateMemory { .. } => "update_memory",
             ToolCall::WebSearch { .. } => "web_search",
             ToolCall::WebFetch { .. } => "web_fetch",
+            ToolCall::WebBrowse { .. } => "web_browse",
+            ToolCall::McpCall { .. } => "mcp_call",
         }
     }
 
@@ -275,12 +299,14 @@ impl ToolCall {
             | ToolCall::FindFiles { .. }
             | ToolCall::SearchFiles { .. }
             | ToolCall::WebSearch { .. }
-            | ToolCall::WebFetch { .. } => ToolRiskLevel::Low,
+            | ToolCall::WebFetch { .. }
+            | ToolCall::WebBrowse { .. } => ToolRiskLevel::Low,
             ToolCall::UpdateMemory { mode, .. } if mode == "replace" => ToolRiskLevel::High,
             ToolCall::UpdateMemory { .. } => ToolRiskLevel::Medium,
-            ToolCall::WriteFile { .. } | ToolCall::EditFile { .. } | ToolCall::RunCommand { .. } => {
-                ToolRiskLevel::High
-            }
+            ToolCall::WriteFile { .. }
+            | ToolCall::EditFile { .. }
+            | ToolCall::RunCommand { .. }
+            | ToolCall::McpCall { .. } => ToolRiskLevel::High,
         }
     }
 
@@ -291,7 +317,8 @@ impl ToolCall {
             | ToolCall::FindFiles { .. }
             | ToolCall::SearchFiles { .. }
             | ToolCall::WebSearch { .. }
-            | ToolCall::WebFetch { .. } => true,
+            | ToolCall::WebFetch { .. }
+            | ToolCall::WebBrowse { .. } => true,
             _ => false,
         }
     }
@@ -462,6 +489,47 @@ impl ToolCall {
                 crate::web::validate_public_web_url(url)?;
                 Ok(())
             }
+            ToolCall::WebBrowse {
+                url,
+                wait_ms,
+                max_chars,
+            } => {
+                crate::web::validate_public_web_url(url)?;
+                if let Some(w) = wait_ms {
+                    if !(1_000..=15_000).contains(w) {
+                        return Err(CoreError::Validation(
+                            "web_browse wait_ms must be between 1000 and 15000".to_string(),
+                        ));
+                    }
+                }
+                if let Some(m) = max_chars {
+                    if !(100..=32_000).contains(m) {
+                        return Err(CoreError::Validation(
+                            "web_browse max_chars must be between 100 and 32000".to_string(),
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            ToolCall::McpCall {
+                server_id,
+                tool_name,
+                arguments,
+            } => {
+                crate::mcp::validate_mcp_server_id(server_id)?;
+                let t = tool_name.trim();
+                if t.is_empty() || t.chars().count() > 128 || t.chars().any(|c| c.is_control()) {
+                    return Err(CoreError::Validation(
+                        "Invalid MCP tool name".to_string(),
+                    ));
+                }
+                if !arguments.is_object() && !arguments.is_null() {
+                    return Err(CoreError::Validation(
+                        "MCP tool arguments must be a JSON object".to_string(),
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -547,6 +615,16 @@ impl ToolCall {
             }
             ToolCall::WebSearch { query, .. } => format!("Query: {query}"),
             ToolCall::WebFetch { url, .. } => format!("URL: {url}"),
+            ToolCall::WebBrowse { url, .. } => format!("URL: {url}"),
+            ToolCall::McpCall {
+                server_id,
+                tool_name,
+                arguments,
+            } => {
+                let pretty = serde_json::to_string_pretty(arguments).unwrap_or_default();
+                let snippet: String = pretty.chars().take(1200).collect();
+                format!("Server: {server_id}\nTool: {tool_name}\n\n{snippet}")
+            }
         }
     }
 }
@@ -690,6 +768,19 @@ pub fn builtin_tool_specs(perms: &ToolPermissions) -> Vec<ToolSpec> {
                 "required": ["url"]
             }),
         });
+        specs.push(ToolSpec {
+            name: "web_browse".to_string(),
+            description: "Open and render a JavaScript-heavy public webpage in a real headless browser (Microsoft Edge/Chrome, 0 DH) and extract readable text + links. Use web_fetch for fast static pages and web_browse for SPAs, booking sites, or dynamic pages.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Public http:// or https:// URL to browse" },
+                    "wait_ms": { "type": "integer", "description": "JS render budget in ms (1000-15000, default 6000)" },
+                    "max_chars": { "type": "integer", "description": "Optional max characters to return (default 14000)" }
+                },
+                "required": ["url"]
+            }),
+        });
     }
     specs
 }
@@ -798,7 +889,9 @@ pub fn evaluate_tool_policy_with_task(
                 allow_session_option: false,
             },
         },
-        ToolCall::WebSearch { .. } | ToolCall::WebFetch { .. } => {
+        ToolCall::WebSearch { .. }
+        | ToolCall::WebFetch { .. }
+        | ToolCall::WebBrowse { .. } => {
             if permissions.network {
                 PolicyVerdict::AutoAllow
             } else {
@@ -807,6 +900,9 @@ pub fn evaluate_tool_policy_with_task(
                 }
             }
         }
+        ToolCall::McpCall { .. } => PolicyVerdict::RequireApproval {
+            allow_session_option: false,
+        },
     }
 }
 
@@ -1415,7 +1511,9 @@ pub fn execute_sync_tool(
         }
         ToolCall::RunCommand { .. }
         | ToolCall::WebSearch { .. }
-        | ToolCall::WebFetch { .. } => Err(CoreError::Validation(
+        | ToolCall::WebFetch { .. }
+        | ToolCall::WebBrowse { .. }
+        | ToolCall::McpCall { .. } => Err(CoreError::Validation(
             "Async tool must execute via async tool dispatcher".to_string(),
         )),
     }
@@ -1619,6 +1717,14 @@ pub async fn execute_tool(
         ToolCall::WebFetch { url, max_chars } => {
             crate::web::execute_web_fetch(url, *max_chars, cancel).await
         }
+        ToolCall::WebBrowse {
+            url,
+            wait_ms,
+            max_chars,
+        } => crate::browser::execute_web_browse(url, *wait_ms, *max_chars, cancel).await,
+        ToolCall::McpCall { .. } => Err(CoreError::Validation(
+            "MCP tools execute via the desktop McpManager runtime".to_string(),
+        )),
         _ => execute_sync_tool(call, allowed_root, None, bot_id, store, &cancel),
     }
 }
@@ -1778,7 +1884,7 @@ async fn run_scoped_command(
     Ok(combined.trim_end().to_string())
 }
 
-async fn kill_process_tree(pid: Option<u32>) {
+pub(crate) async fn kill_process_tree(pid: Option<u32>) {
     let Some(pid) = pid else {
         return;
     };
@@ -2466,5 +2572,54 @@ mod tests {
         let net_specs = builtin_tool_specs(&net_perms);
         assert!(net_specs.iter().any(|s| s.name == "web_search"));
         assert!(net_specs.iter().any(|s| s.name == "web_fetch"));
+        assert!(net_specs.iter().any(|s| s.name == "web_browse"));
+
+        // WebBrowse policy & SSRF guard
+        assert!(matches!(
+            evaluate_tool_policy(
+                &ToolCall::WebBrowse {
+                    url: "https://example.com".into(),
+                    wait_ms: Some(4000),
+                    max_chars: None,
+                },
+                &perms,
+                false,
+            ),
+            PolicyVerdict::Deny { .. }
+        ));
+        assert_eq!(
+            evaluate_tool_policy(
+                &ToolCall::WebBrowse {
+                    url: "https://example.com".into(),
+                    wait_ms: Some(4000),
+                    max_chars: None,
+                },
+                &net_perms,
+                false,
+            ),
+            PolicyVerdict::AutoAllow
+        );
+        assert!(ToolCall::WebBrowse {
+            url: "http://127.0.0.1:8080/".into(),
+            wait_ms: Some(4000),
+            max_chars: None,
+        }
+        .validate()
+        .is_err());
+
+        // McpCall parsing, approval gate & workspace-edit exclusion
+        let mcp_call = ToolCall::from_native(
+            "mcp__playwright__navigate",
+            serde_json::json!({"url": "https://example.com"}),
+        )
+        .unwrap();
+        assert_eq!(mcp_call.name(), "mcp_call");
+        assert!(!mcp_call.is_workspace_edit());
+        assert_eq!(
+            evaluate_tool_policy_with_task(&mcp_call, &net_perms, true, true),
+            PolicyVerdict::RequireApproval {
+                allow_session_option: false
+            }
+        );
     }
 }

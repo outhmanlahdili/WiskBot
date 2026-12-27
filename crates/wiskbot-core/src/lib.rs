@@ -4,10 +4,12 @@ pub mod scheduler;
 mod runner;
 pub mod approvals;
 pub mod audit;
+pub mod browser;
 pub mod context;
 pub mod daemon;
 pub mod error;
 pub mod history;
+pub mod mcp;
 mod memory;
 pub mod models;
 pub mod presets;
@@ -23,6 +25,7 @@ pub use approvals::{
     validate_request_id, QueuedApproval, QueuedApprovalStatus, PENDING_APPROVALS_FILE,
 };
 pub use audit::{AuditEntry, AUDIT_FILE};
+pub use browser::{detect_local_browser, execute_web_browse, LocalBrowserInfo};
 pub use context::{
     build_system_prompt, compute_context_budget, estimate_tokens, prepare_chat, prepare_context_messages,
     ContextBudget, PreparedContext,
@@ -45,6 +48,11 @@ pub use daemon::{
 };
 pub use error::{CoreError, ErrorPayload};
 pub use history::{ChatMessage, ChatRole, HISTORY_FILE};
+pub use mcp::{
+    mcp_qualified_tool_name, parse_mcp_qualified_name, validate_mcp_server_id, McpManager,
+    McpServerConfig, McpServerTestResult, McpServersFile, McpStore, McpToolInfo,
+    UpsertMcpServerRequest, MCP_SERVERS_FILE,
+};
 pub use models::{
     now_rfc3339, BotConfig, BotDetails, BotLoadStatus, BotSummary, CreateBotRequest,
     ExecutionTarget, ModelSettings, PermissionMode, ReasoningEffort, RoutineConfig,

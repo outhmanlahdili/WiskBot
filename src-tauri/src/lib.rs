@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use wiskbot_core::{ApprovalDecision, BotStore, ProviderStore};
+use wiskbot_core::{ApprovalDecision, BotStore, McpManager, McpStore, ProviderStore};
 
 pub struct ActiveStream {
     pub stream_id: String,
@@ -35,6 +35,10 @@ pub struct AppState {
     pub store: Arc<Mutex<BotStore>>,
     /// Persisted local runner endpoints and custom provider definitions (`providers.json`).
     pub provider_store: Arc<ProviderStore>,
+    /// Persisted local stdio MCP servers (`mcp_servers.json`).
+    pub mcp_store: Arc<McpStore>,
+    /// Long-lived stdio MCP server sessions and cached tool metadata.
+    pub mcp_manager: Arc<McpManager>,
     /// Active streaming requests keyed by private bot ID or room:<id>.
     pub active_streams: Arc<Mutex<HashMap<String, ActiveStream>>>,
     /// Pending user approval requests keyed by `request_id`.
@@ -74,6 +78,8 @@ pub fn run() {
                 .map_err(|e| format!("Failed to initialize WiskBot workspace: {e}"))?;
 
             let provider_store = ProviderStore::new(data_dir.clone());
+            let mcp_store = McpStore::new(data_dir.clone());
+            let mcp_manager = McpManager::new();
 
             let store = Arc::new(Mutex::new(store));
             let started_at = chrono::Utc::now();
@@ -87,6 +93,8 @@ pub fn run() {
                 data_dir,
                 store,
                 provider_store: Arc::new(provider_store),
+                mcp_store: Arc::new(mcp_store),
+                mcp_manager: Arc::new(mcp_manager),
                 active_streams: Arc::new(Mutex::new(HashMap::new())),
                 pending_approvals: Arc::new(Mutex::new(HashMap::new())),
                 session_allowed_reads: Arc::new(Mutex::new(HashSet::new())),
@@ -127,6 +135,12 @@ pub fn run() {
             commands::load_audit_log,
             commands::verify_directory_path,
             commands::open_workspace_path,
+            commands::get_browser_status,
+            commands::list_mcp_servers,
+            commands::upsert_mcp_server,
+            commands::delete_mcp_server,
+            commands::set_mcp_server_enabled,
+            commands::test_mcp_server,
             commands::get_daemon_status,
             commands::start_daemon,
             commands::stop_daemon,
@@ -151,6 +165,8 @@ pub fn run() {
                 let scheduler = &app.state::<AppState>().scheduler;
                 scheduler.shutdown.cancel();
                 tauri::async_runtime::block_on(scheduler.drain(std::time::Duration::from_secs(3)));
+                let mcp_manager = &app.state::<AppState>().mcp_manager;
+                tauri::async_runtime::block_on(mcp_manager.stop_all());
             }
         });
 }

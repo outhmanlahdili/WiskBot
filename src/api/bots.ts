@@ -13,6 +13,10 @@ import type {
   DaemonConnectionSummary,
   DaemonHealthResponse,
   DaemonStatusResponse,
+  LocalBrowserInfo,
+  McpServerConfig,
+  McpServerSummary,
+  McpServerTestResult,
   SyncReport,
   DirectoryCheckResult,
   ErrorPayload,
@@ -26,6 +30,7 @@ import type {
   TriggerRunResponse,
   UpdateBotConfigRequest,
   UpsertCustomProviderRequest,
+  UpsertMcpServerRequest,
   WorkspaceInfo,
 } from "../types/bot";
 
@@ -321,4 +326,33 @@ export async function validateScheduleExpression(
   expr: string,
 ): Promise<ScheduleValidationResult> {
   return invoke<ScheduleValidationResult>("validate_schedule_expression", { expr });
+}
+
+export async function getBrowserStatus(): Promise<LocalBrowserInfo> {
+  return invoke<LocalBrowserInfo>("get_browser_status");
+}
+
+export async function listMcpServers(): Promise<McpServerSummary[]> {
+  return invoke<McpServerSummary[]>("list_mcp_servers");
+}
+
+export async function upsertMcpServer(
+  request: UpsertMcpServerRequest,
+): Promise<McpServerConfig> {
+  return invoke<McpServerConfig>("upsert_mcp_server", { request });
+}
+
+export async function deleteMcpServer(serverId: string): Promise<boolean> {
+  return invoke<boolean>("delete_mcp_server", { serverId });
+}
+
+export async function setMcpServerEnabled(
+  serverId: string,
+  enabled: boolean,
+): Promise<McpServerConfig> {
+  return invoke<McpServerConfig>("set_mcp_server_enabled", { serverId, enabled });
+}
+
+export async function testMcpServer(serverId: string): Promise<McpServerTestResult> {
+  return invoke<McpServerTestResult>("test_mcp_server", { serverId });
 }

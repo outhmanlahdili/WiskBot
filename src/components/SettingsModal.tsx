@@ -43,6 +43,7 @@ import type {
 } from "../types/bot";
 import { ProviderLogo } from "./ProviderLogo";
 import { CustomProviderForm } from "./settings/CustomProviderForm";
+import { McpServersSection } from "./settings/McpServersSection";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import {
   Dialog,
@@ -61,6 +62,7 @@ export type SettingsSection =
   | "general"
   | "appearance"
   | "providers"
+  | "mcp"
   | "daemon"
   | "workspace"
   | "shortcuts"
@@ -168,6 +170,14 @@ export const NAV_ITEMS: Array<{
       "ollama lm studio openrouter groq gemini google ai studio openai anthropic deepseek mistral xai together custom api key credential url models",
     group: "bots",
     icon: SolidPlug,
+  },
+  {
+    id: "mcp",
+    label: "MCP & Browser",
+    keywords:
+      "mcp model context protocol playwright browser edge chrome stdio tools servers web_browse",
+    group: "bots",
+    icon: SolidServer,
   },
   {
     id: "daemon",
@@ -309,6 +319,7 @@ export function SettingsModal({
     general: null,
     appearance: null,
     providers: null,
+    mcp: null,
     daemon: null,
     workspace: null,
     shortcuts: null,
@@ -1369,6 +1380,23 @@ export function SettingsModal({
                         </div>
                       </>
                     )}
+                  </section>
+                )}
+
+                {section === "mcp" && (
+                  <section
+                    id="settings-panel-mcp"
+                    role="tabpanel"
+                    aria-labelledby="settings-tab-mcp"
+                    className="settings-pane"
+                  >
+                    <header className="settings-pane__header">
+                      <h3 className="settings-pane__title">MCP &amp; Browser</h3>
+                      <p className="settings-pane__desc">
+                        Connect local MCP servers and render JavaScript pages with your installed browser
+                      </p>
+                    </header>
+                    <McpServersSection active={open && section === "mcp"} />
                   </section>
                 )}
 

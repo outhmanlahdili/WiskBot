@@ -14,20 +14,22 @@ use wiskbot_core::{
     api_format_for_provider, builtin_tool_specs, category_for_provider,
     check_provider_health_with_options as core_check_provider_health_with_options,
     compute_context_budget, curated_models_for_provider, default_base_url_for_provider,
-    default_model_for_provider, describe_schedule, display_name_for_provider,
-    evaluate_tool_policy, evaluate_tool_policy_with_task, execute_command_tool, execute_sync_tool,
-    execute_web_fetch, execute_web_search, is_builtin_provider, next_run_after, parse_schedule_expr, parse_tool_call_from_response,
-    prepare_chat, provider_requires_api_key, resolve_and_validate_provider_url,
-    resolve_scoped_path, stream_chat_turn, strip_verbatim_prefix, validate_bot_id,
-    validate_model_id, validate_request_id, verify_workspace_root_with_data_dir, ApprovalDecision,
-    ApprovalOutcome, AuditEntry, BotDetails, BotLoadStatus, BotStore, BotSummary, ChatMessage,
-    ChatRole, ContextBudget, CoreError, CreateBotRequest, CustomProviderConfig, DaemonBotStatus,
-    DaemonRoutineStatus, DaemonStatusResponse, ErrorPayload, ExecutionTarget, NativeToolCall,
-    PolicyVerdict, ProviderApiFormat, ProviderCategory, ProviderHealth, ProviderMessage,
-    ProviderRequestConfig, ProviderStore, QueuedApproval, ResolveQueuedApprovalResponse,
-    ScheduleValidationResult, StreamDelta, ToolCall, ToolCallRecord, ToolRiskLevel, ToolSpec,
-    TriggerRunResponse, UpdateBotConfigRequest, UpsertCustomProviderRequest, WorkspaceInfo,
-    KNOWN_PROVIDERS,
+    default_model_for_provider, describe_schedule, detect_local_browser,
+    display_name_for_provider, evaluate_tool_policy, evaluate_tool_policy_with_task,
+    execute_command_tool, execute_sync_tool, execute_web_browse, execute_web_fetch,
+    execute_web_search, is_builtin_provider, next_run_after, parse_schedule_expr,
+    parse_tool_call_from_response, prepare_chat, provider_requires_api_key,
+    resolve_and_validate_provider_url, resolve_scoped_path, stream_chat_turn,
+    strip_verbatim_prefix, validate_bot_id, validate_model_id, validate_request_id,
+    verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, AuditEntry, BotDetails,
+    BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
+    CreateBotRequest, CustomProviderConfig, DaemonBotStatus, DaemonRoutineStatus,
+    DaemonStatusResponse, ErrorPayload, ExecutionTarget, LocalBrowserInfo, McpServerConfig,
+    McpServerTestResult, McpToolInfo, NativeToolCall, PolicyVerdict, ProviderApiFormat,
+    ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, ProviderStore,
+    QueuedApproval, ResolveQueuedApprovalResponse, ScheduleValidationResult, StreamDelta, ToolCall,
+    ToolCallRecord, ToolRiskLevel, ToolSpec, TriggerRunResponse, UpdateBotConfigRequest,
+    UpsertCustomProviderRequest, UpsertMcpServerRequest, WorkspaceInfo, KNOWN_PROVIDERS,
 };
 
 use crate::daemon_client::{
@@ -1170,6 +1172,8 @@ pub async fn send_chat_message(
 
     let data_dir_bg = state.data_dir.clone();
     let store_bg = Arc::clone(&state.store);
+    let mcp_store_bg = Arc::clone(&state.mcp_store);
+    let mcp_manager_bg = Arc::clone(&state.mcp_manager);
     let streams_bg = Arc::clone(&state.active_streams);
     let approvals_bg = Arc::clone(&state.pending_approvals);
     let session_reads_bg = Arc::clone(&state.session_allowed_reads);
@@ -1204,7 +1208,7 @@ pub async fn send_chat_message(
 
             let bot_id_specs = bot_id_bg.clone();
             let in_room = room_turn.is_some();
-            let tool_specs: Vec<ToolSpec> = match with_store(Arc::clone(&store_bg), move |store| {
+            let mut tool_specs: Vec<ToolSpec> = match with_store(Arc::clone(&store_bg), move |store| {
                 let details = store.get_bot(&bot_id_specs).map_err(ErrorPayload::from)?;
                 Ok::<_, ErrorPayload>(
                     details
@@ -1224,6 +1228,23 @@ pub async fn send_chat_message(
                 Ok(specs) => specs,
                 Err(_) => Vec::new(),
             };
+
+            let mcp_tools = mcp_manager_bg
+                .active_tool_specs(&mcp_store_bg, cancel_token.clone())
+                .await;
+            for mt in mcp_tools {
+                if !tool_specs.iter().any(|s| s.name == mt.qualified_name) {
+                    tool_specs.push(ToolSpec {
+                        name: mt.qualified_name,
+                        description: if mt.description.is_empty() {
+                            format!("MCP tool '{}' from server '{}'", mt.name, mt.server_name)
+                        } else {
+                            format!("[MCP: {}] {}", mt.server_name, mt.description)
+                        },
+                        parameters: mt.input_schema,
+                    });
+                }
+            }
 
             let mut turn_accumulated = String::new();
             let bot_chunks = bot_id_bg.clone();
@@ -1390,7 +1411,15 @@ pub async fn send_chat_message(
                             }
                         };
 
-                        let tool_name = call.name().to_string();
+                        let tool_name = match &call {
+                            ToolCall::McpCall {
+                                server_id,
+                                tool_name,
+                                ..
+                            } => format!("mcp:{server_id}/{tool_name}"),
+                            _ => call.name().to_string(),
+                        };
+                        let result_tool_name = native.name.clone();
                         let args_preview = call.arguments_preview();
                         let risk_level = call.risk_level();
 
@@ -1427,10 +1456,36 @@ pub async fn send_chat_message(
                             session_reads_allowed,
                             task_edits_allowed && room_turn.is_none(),
                         );
-                        let verdict = if room_turn.is_some() {
-                            room_policy(&call, verdict)
+                        let verdict = if room_turn.is_none() {
+                            if let ToolCall::McpCall {
+                                server_id,
+                                tool_name: mcp_tool_key,
+                                ..
+                            } = &call
+                            {
+                                let srv_allows = mcp_store_bg
+                                    .get_server(server_id)
+                                    .ok()
+                                    .flatten()
+                                    .is_some_and(|s| s.enabled && s.auto_approve_read_only);
+                                let tool_ro = if srv_allows {
+                                    mcp_manager_bg
+                                        .resolve_tool(server_id, mcp_tool_key)
+                                        .await
+                                        .is_some_and(|t| t.read_only_hint)
+                                } else {
+                                    false
+                                };
+                                if srv_allows && tool_ro {
+                                    PolicyVerdict::AutoAllow
+                                } else {
+                                    verdict
+                                }
+                            } else {
+                                verdict
+                            }
                         } else {
-                            verdict
+                            room_policy(&call, verdict)
                         };
 
                         let outcome = match verdict {
@@ -1472,7 +1527,7 @@ pub async fn send_chat_message(
                                 );
                                 conversation_messages.push(ProviderMessage::tool_result(
                                     native.id,
-                                    tool_name,
+                                    result_tool_name.clone(),
                                     format!("[Tool Blocked] {reason}"),
                                 ));
                                 continue;
@@ -1623,7 +1678,7 @@ pub async fn send_chat_message(
                             );
                             conversation_messages.push(ProviderMessage::tool_result(
                                 native.id,
-                                tool_name,
+                                result_tool_name.clone(),
                                 "[Tool Denied] The user denied permission. Respect their decision and continue without executing this action.".to_string(),
                             ));
                             continue;
@@ -1692,7 +1747,7 @@ pub async fn send_chat_message(
                             );
                             conversation_messages.push(ProviderMessage::tool_result(
                                 native.id,
-                                tool_name,
+                                result_tool_name.clone(),
                                 format!("[Tool Blocked] {reason}"),
                             ));
                             continue;
@@ -1732,6 +1787,29 @@ pub async fn send_chat_message(
                             }
                             ToolCall::WebFetch { url, max_chars } => {
                                 execute_web_fetch(url, *max_chars, cancel_token.clone()).await
+                            }
+                            ToolCall::WebBrowse {
+                                url,
+                                wait_ms,
+                                max_chars,
+                            } => {
+                                execute_web_browse(url, *wait_ms, *max_chars, cancel_token.clone())
+                                    .await
+                            }
+                            ToolCall::McpCall {
+                                server_id,
+                                tool_name: mcp_tool_key,
+                                arguments,
+                            } => {
+                                mcp_manager_bg
+                                    .call_tool(
+                                        &mcp_store_bg,
+                                        server_id,
+                                        mcp_tool_key,
+                                        arguments.clone(),
+                                        cancel_token.clone(),
+                                    )
+                                    .await
                             }
                             _ => {
                                 let call_clone = call.clone();
@@ -1838,7 +1916,7 @@ pub async fn send_chat_message(
 
                         conversation_messages.push(ProviderMessage::tool_result(
                             native.id,
-                            tool_name,
+                            result_tool_name,
                             format!(
                                 "[{}] {raw_output_text}",
                                 if ok { "success" } else { "error" }
@@ -1851,7 +1929,14 @@ pub async fn send_chat_message(
                     }
                 }
                 TurnAction::FencedSingle(parsed) => {
-                    let tool_name = parsed.call.name().to_string();
+                    let tool_name = match &parsed.call {
+                        ToolCall::McpCall {
+                            server_id,
+                            tool_name,
+                            ..
+                        } => format!("mcp:{server_id}/{tool_name}"),
+                        _ => parsed.call.name().to_string(),
+                    };
                     let args_preview = parsed.call.arguments_preview();
                     let risk_level = parsed.call.risk_level();
 
@@ -1888,10 +1973,36 @@ pub async fn send_chat_message(
                         task_edits_allowed && room_turn.is_none(),
                     );
 
-                    let verdict = if room_turn.is_some() {
-                        room_policy(&parsed.call, verdict)
+                    let verdict = if room_turn.is_none() {
+                        if let ToolCall::McpCall {
+                            server_id,
+                            tool_name: mcp_tool_key,
+                            ..
+                        } = &parsed.call
+                        {
+                            let srv_allows = mcp_store_bg
+                                .get_server(server_id)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|s| s.enabled && s.auto_approve_read_only);
+                            let tool_ro = if srv_allows {
+                                mcp_manager_bg
+                                    .resolve_tool(server_id, mcp_tool_key)
+                                    .await
+                                    .is_some_and(|t| t.read_only_hint)
+                            } else {
+                                false
+                            };
+                            if srv_allows && tool_ro {
+                                PolicyVerdict::AutoAllow
+                            } else {
+                                verdict
+                            }
+                        } else {
+                            verdict
+                        }
                     } else {
-                        verdict
+                        room_policy(&parsed.call, verdict)
                     };
                     let outcome = match verdict {
                         PolicyVerdict::AutoAllow => {
@@ -2187,6 +2298,29 @@ pub async fn send_chat_message(
                         }
                         ToolCall::WebFetch { url, max_chars } => {
                             execute_web_fetch(url, *max_chars, cancel_token.clone()).await
+                        }
+                        ToolCall::WebBrowse {
+                            url,
+                            wait_ms,
+                            max_chars,
+                        } => {
+                            execute_web_browse(url, *wait_ms, *max_chars, cancel_token.clone())
+                                .await
+                        }
+                        ToolCall::McpCall {
+                            server_id,
+                            tool_name: mcp_tool_key,
+                            arguments,
+                        } => {
+                            mcp_manager_bg
+                                .call_tool(
+                                    &mcp_store_bg,
+                                    server_id,
+                                    mcp_tool_key,
+                                    arguments.clone(),
+                                    cancel_token.clone(),
+                                )
+                                .await
                         }
                         _ => {
                             let call_clone = parsed.call.clone();
@@ -3267,6 +3401,100 @@ pub async fn sync_remote_daemon(
         audit_entries_merged,
         conflicts,
     })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpServerSummary {
+    pub config: McpServerConfig,
+    pub discovered_tools: Vec<McpToolInfo>,
+    pub running: bool,
+}
+
+#[tauri::command]
+pub fn get_browser_status() -> LocalBrowserInfo {
+    detect_local_browser()
+}
+
+#[tauri::command]
+pub async fn list_mcp_servers(
+    state: State<'_, AppState>,
+) -> Result<Vec<McpServerSummary>, ErrorPayload> {
+    let servers = state
+        .mcp_store
+        .list_servers()
+        .map_err(ErrorPayload::from)?;
+    let (cached_tools, running) = state.mcp_manager.cached_snapshot().await;
+    Ok(servers
+        .into_iter()
+        .map(|config| {
+            let discovered_tools = cached_tools.get(&config.id).cloned().unwrap_or_default();
+            let is_running = running.contains(&config.id);
+            McpServerSummary {
+                config,
+                discovered_tools,
+                running: is_running,
+            }
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn upsert_mcp_server(
+    request: UpsertMcpServerRequest,
+    state: State<'_, AppState>,
+) -> Result<McpServerConfig, ErrorPayload> {
+    let saved = state
+        .mcp_store
+        .upsert_server(request)
+        .map_err(ErrorPayload::from)?;
+    state.mcp_manager.stop_server(&saved.id).await;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn delete_mcp_server(
+    server_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, ErrorPayload> {
+    state.mcp_manager.stop_server(&server_id).await;
+    state
+        .mcp_store
+        .delete_server(&server_id)
+        .map_err(ErrorPayload::from)
+}
+
+#[tauri::command]
+pub async fn set_mcp_server_enabled(
+    server_id: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<McpServerConfig, ErrorPayload> {
+    let saved = state
+        .mcp_store
+        .set_enabled(&server_id, enabled)
+        .map_err(ErrorPayload::from)?;
+    if !enabled {
+        state.mcp_manager.stop_server(&saved.id).await;
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn test_mcp_server(
+    server_id: String,
+    state: State<'_, AppState>,
+) -> Result<McpServerTestResult, ErrorPayload> {
+    let server = state
+        .mcp_store
+        .get_server(&server_id)
+        .map_err(ErrorPayload::from)?
+        .ok_or_else(|| ErrorPayload {
+            code: "NOT_FOUND".to_string(),
+            message: format!("MCP server '{server_id}' not found"),
+            details: None,
+        })?;
+    let cancel = CancellationToken::new();
+    Ok(state.mcp_manager.test_server(&server, cancel).await)
 }
 
 #[tauri::command]
