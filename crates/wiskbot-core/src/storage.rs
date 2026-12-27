@@ -801,7 +801,7 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<(), CoreError> {
 }
 
 /// Reads a UTF-8 file safely with symlink/junction rejection and an upper byte cap.
-pub(crate) fn read_optional_string_bounded(
+pub fn read_optional_string_bounded(
     path: &Path,
     max_bytes: usize,
 ) -> Result<Option<String>, CoreError> {
@@ -929,7 +929,7 @@ fn pick_newer_timestamp(a: Option<String>, b: Option<String>) -> Option<String> 
 /// Acquires a cross-process OS advisory exclusive lock (`flock`/`LockFileEx`) on `lock_path`
 /// for the duration of `op`, protecting multi-process read-modify-write cycles between
 /// `wiskbot-desktop` and `wiskbot-daemon`.
-pub(crate) fn with_file_lock<T, F>(lock_path: &Path, op: F) -> Result<T, CoreError>
+pub fn with_file_lock<T, F>(lock_path: &Path, op: F) -> Result<T, CoreError>
 where
     F: FnOnce() -> Result<T, CoreError>,
 {
@@ -957,7 +957,7 @@ where
 }
 
 /// Atomically writes UTF-8 text via a unique temp file + bounded Windows rename retries.
-pub(crate) fn write_string_safely(path: &Path, content: &str) -> Result<(), CoreError> {
+pub fn write_string_safely(path: &Path, content: &str) -> Result<(), CoreError> {
     write_string_safely_inner(path, content, false)
 }
 

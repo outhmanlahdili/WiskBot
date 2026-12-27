@@ -443,6 +443,14 @@ pub async fn save_memory(
 
 #[tauri::command]
 pub async fn delete_bot(bot_id: String, state: State<'_, AppState>) -> Result<(), ErrorPayload> {
+    if crate::github::github_status(state.clone())
+        .map_err(CoreError::Validation)?
+        .is_some_and(|watch| watch.bot == bot_id)
+    {
+        return Err(CoreError::Validation(
+            "Stop watching GitHub in Routines before deleting this bot.".into(),
+        ).into());
+    }
     let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
     if let Ok(mut guard) = state.session_allowed_reads.lock() {
         guard.remove(&bot_id);

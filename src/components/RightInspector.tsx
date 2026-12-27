@@ -43,6 +43,7 @@ import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
+import { GitHubWorkflow } from "./GitHubWorkflow";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import {
   Select,
@@ -1267,6 +1268,7 @@ export function RightInspector({
           onSubmit={handleSaveDetails}
           onKeyDown={handleFormKeyDown}
         >
+          <GitHubWorkflow key={bot.id} bot={bot.id} settings />
           {!bot.config ? (
             <p className="field__hint">
               Repair <code>config.json</code> in the Files tab before managing routines.

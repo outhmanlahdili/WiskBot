@@ -1,4 +1,5 @@
 mod commands;
+mod github;
 mod daemon_client;
 mod local_scheduler;
 mod secrets;
@@ -101,10 +102,16 @@ pub fn run() {
                 daemon_child: Arc::new(Mutex::new(None)),
                 daemon_lifecycle_lock: Arc::new(tokio::sync::Mutex::new(())),
             });
+            github::start(app.handle().clone());
             Ok(())
         })
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
+            github::github_status,
+            github::github_watch,
+            github::github_check,
+            github::github_decide,
+            github::github_token,
             tray::desktop_settings,
             tray::set_desktop_setting,
             commands::get_workspace_info,
