@@ -287,6 +287,10 @@ pub struct BotConfig {
     pub model: ModelSettings,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notion_read_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub google_calendar_read_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gmail_read_only: bool,
     #[serde(default)]
     pub permissions: ToolPermissions,
     #[serde(default)]
@@ -302,6 +306,31 @@ pub struct BotConfig {
 pub enum BotLoadStatus {
     Ok,
     InvalidConfig { message: String },
+}
+
+#[derive(Clone, Copy)]
+pub enum ReadConnector {
+    Notion,
+    GoogleCalendar,
+    Gmail,
+}
+
+impl ReadConnector {
+    pub fn config_field(self) -> &'static str {
+        match self {
+            Self::Notion => "notion_read_only",
+            Self::GoogleCalendar => "google_calendar_read_only",
+            Self::Gmail => "gmail_read_only",
+        }
+    }
+
+    pub fn enabled_for(self, config: &BotConfig) -> bool {
+        config.execution_target == ExecutionTarget::Local && match self {
+            Self::Notion => config.notion_read_only,
+            Self::GoogleCalendar => config.google_calendar_read_only,
+            Self::Gmail => config.gmail_read_only,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

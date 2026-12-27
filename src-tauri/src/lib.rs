@@ -1,7 +1,9 @@
 mod commands;
 mod github;
+mod google;
 mod daemon_client;
 mod local_scheduler;
+mod local_inference;
 mod notion;
 mod secrets;
 mod tray;
@@ -115,6 +117,14 @@ pub fn run() {
             notion::notion_set_access,
             notion::notion_test,
             notion::notion_summarize,
+            google::google_status,
+            google::google_connect,
+            google::google_disconnect,
+            google::google_set_access,
+            google::google_test,
+            google::google_events,
+            google::gmail_messages,
+            google::gmail_draft,
             github::github_posting_ready,
             github::github_watch,
             github::github_set_access,

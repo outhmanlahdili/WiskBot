@@ -287,6 +287,8 @@ impl BotStore {
             execution_target,
             model: ModelSettings::default(),
             notion_read_only: false,
+            google_calendar_read_only: false,
+            gmail_read_only: false,
             permissions: ToolPermissions::default(),
             schedule: ScheduleConfig::default(),
             created_at: now.clone(),
@@ -384,6 +386,8 @@ impl BotStore {
                 execution_target: update.execution_target,
                 model: update.model,
                 notion_read_only: existing_cfg.notion_read_only,
+                google_calendar_read_only: existing_cfg.google_calendar_read_only,
+                gmail_read_only: existing_cfg.gmail_read_only,
                 permissions: update.permissions,
                 schedule: merged_schedule,
                 created_at: existing_cfg.created_at.clone(),
@@ -406,7 +410,12 @@ impl BotStore {
     }
 
     /// Update the connector grant without overwriting other bot settings.
-    pub fn set_notion_read_only(&self, bot_id: &str, enabled: bool) -> Result<(), CoreError> {
+    pub fn set_connector_read_only(
+        &self,
+        bot_id: &str,
+        connector: crate::models::ReadConnector,
+        enabled: bool,
+    ) -> Result<(), CoreError> {
         let dir = safe_bot_dir(&self.bots_dir, bot_id)?;
         ensure_contained_bot_dir(&self.bots_dir, &dir, bot_id)?;
         with_file_lock(&dir.join(".wiskbot.lock"), || {
@@ -420,11 +429,11 @@ impl BotStore {
                 ));
             }
             if enabled && config.execution_target != ExecutionTarget::Local {
-                return Err(CoreError::Validation("Notion requires a local bot.".into()));
+                return Err(CoreError::Validation("This connector requires a local bot.".into()));
             }
             let mut json: serde_json::Value = serde_json::from_str(&bot.raw_config)
                 .map_err(|e| CoreError::Validation(e.to_string()))?;
-            json["notion_read_only"] = enabled.into();
+            json[connector.config_field()] = enabled.into();
             let json = serde_json::to_string_pretty(&json)
                 .map_err(|e| CoreError::Validation(e.to_string()))?;
             write_string_safely(&dir.join(CONFIG_FILE), &format!("{json}\n"))

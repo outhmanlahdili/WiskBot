@@ -335,6 +335,8 @@ mod tests {
             status: BotLoadStatus::Ok,
             config: Some(BotConfig {
                 notion_read_only: false,
+                google_calendar_read_only: false,
+                gmail_read_only: false,
                 schema_version: 1,
                 id: "code".to_string(),
                 name: "Code".to_string(),

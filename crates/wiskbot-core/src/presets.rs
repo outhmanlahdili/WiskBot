@@ -18,6 +18,8 @@ pub fn starter_bot_templates() -> Vec<StarterBotTemplate> {
             id: "wisk",
             config: BotConfig {
                 notion_read_only: false,
+                google_calendar_read_only: false,
+                gmail_read_only: false,
                 schema_version: CURRENT_SCHEMA_VERSION,
                 id: "wisk".to_string(),
                 name: "Wisk".to_string(),
@@ -70,6 +72,8 @@ pub fn starter_bot_templates() -> Vec<StarterBotTemplate> {
             id: "code",
             config: BotConfig {
                 notion_read_only: false,
+                google_calendar_read_only: false,
+                gmail_read_only: false,
                 schema_version: CURRENT_SCHEMA_VERSION,
                 id: "code".to_string(),
                 name: "Code".to_string(),
@@ -128,6 +132,8 @@ pub fn starter_bot_templates() -> Vec<StarterBotTemplate> {
             id: "research",
             config: BotConfig {
                 notion_read_only: false,
+                google_calendar_read_only: false,
+                gmail_read_only: false,
                 schema_version: CURRENT_SCHEMA_VERSION,
                 id: "research".to_string(),
                 name: "Research".to_string(),

@@ -227,6 +227,7 @@ fn stream_timeouts_for_effort(effort: ReasoningEffort) -> StreamTimeouts {
 }
 
 static SHARED_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+static LOOPBACK_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderMessage {
@@ -638,21 +639,35 @@ fn merge_models(
     merged
 }
 
-fn shared_http_client() -> Result<&'static Client, CoreError> {
-    if let Some(existing) = SHARED_HTTP_CLIENT.get() {
+fn shared_http_client(base_url: &str) -> Result<&'static Client, CoreError> {
+    let loopback = Url::parse(base_url).ok().is_some_and(|url| {
+        matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    });
+    let cache = if loopback {
+        &LOOPBACK_HTTP_CLIENT
+    } else {
+        &SHARED_HTTP_CLIENT
+    };
+    if let Some(existing) = cache.get() {
         return Ok(existing);
     }
-    let client = Client::builder()
+    let builder = Client::builder()
         .connect_timeout(Duration::from_secs(6))
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_nodelay(true)
-        .redirect(Policy::none())
+        .redirect(Policy::none());
+    let builder = if loopback {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    let client = builder
         .build()
         .map_err(|e| CoreError::Provider {
             provider: "http".to_string(),
             message: format!("Failed to initialize HTTP client: {e}"),
         })?;
-    Ok(SHARED_HTTP_CLIENT.get_or_init(|| client))
+    Ok(cache.get_or_init(|| client))
 }
 
 /// Resolves and validates `base_url` AND enforces host-pinning for hosted BYOK providers
@@ -756,7 +771,7 @@ pub async fn check_provider_health_with_options(
         });
     }
 
-    let client = shared_http_client()?;
+    let client = shared_http_client(&base_url)?;
 
     match api_format {
         ProviderApiFormat::Ollama => {
@@ -1186,7 +1201,7 @@ where
     let format = cfg
         .api_format
         .unwrap_or_else(|| api_format_for_provider(&cfg.provider));
-    let client = shared_http_client()?;
+    let client = shared_http_client(&base_url)?;
 
     match format {
         ProviderApiFormat::Ollama => {
