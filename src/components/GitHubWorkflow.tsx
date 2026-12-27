@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { isTauriRuntime } from "../api/bots";
+import { formatBackendError, isTauriRuntime } from "../api/bots";
 import { Button } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { SolidPlug } from "./icons";
@@ -22,10 +22,12 @@ export function GitHubWorkflow({
   bot = "",
   view = "chat",
   bots = [],
+  onOpenConnectors,
 }: {
   bot?: string;
   view?: "chat" | "details" | "routines" | "settings";
   bots?: { id: string; name: string }[];
+  onOpenConnectors?: () => void;
 }) {
   const [watch, setWatch] = useState<Watch | null>();
   const [repo, setRepo] = useState("");
@@ -34,6 +36,7 @@ export function GitHubWorkflow({
   const [message, setMessage] = useState("");
   const [selectedBot, setSelectedBot] = useState("");
   const [managing, setManaging] = useState(false);
+  const [postingReady, setPostingReady] = useState<boolean>();
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -42,9 +45,20 @@ export function GitHubWorkflow({
     function refresh() {
       if (!mounted) return;
       const id = ++version;
-      void invoke<Watch | null>("github_status").then(value => {
-        if (version === id) setWatch(value);
-      }).catch(error => { if (mounted && version === id) setMessage(String(error)); });
+      void invoke<Watch | null>("github_status").then(async value => {
+        if (!mounted || version !== id) return;
+        setWatch(value);
+        if (view === "chat" && value?.bot === bot && value.draft &&
+            !value.draft.sending && value.access === "writes_ask_first") {
+          const ready = await invoke<boolean>("github_posting_ready");
+          if (mounted && version === id) setPostingReady(ready);
+        }
+      }).catch(error => {
+        if (mounted && version === id) {
+          setPostingReady(false);
+          setMessage(formatBackendError(error));
+        }
+      });
     }
     const off = listen("github-changed", refresh);
     window.addEventListener("github-refresh", refresh);
@@ -54,17 +68,17 @@ export function GitHubWorkflow({
       window.removeEventListener("github-refresh", refresh);
       void off.then(unlisten => unlisten());
     };
-  }, []);
+  }, [bot, view]);
 
-  async function run(command: string, args: Record<string, unknown>, success = "") {
+  async function run(command: string, args: Record<string, unknown>, success = "", pending = "") {
     setBusy(true);
-    setMessage("");
+    setMessage(pending);
     try {
       const result = await invoke<string | null>(command, args);
       setMessage(typeof result === "string" ? result : success);
       if (command === "github_token" || command === "github_watch") setToken("");
     } catch (error) {
-      setMessage(String(error));
+      setMessage(formatBackendError(error));
     } finally {
       window.dispatchEvent(new Event("github-refresh"));
       setBusy(false);
@@ -74,23 +88,49 @@ export function GitHubWorkflow({
   if (!isTauriRuntime()) return view === "settings" ? <p>Connectors require the WiskBot desktop app.</p> : null;
   const draft = watch?.draft;
   if (view === "chat") {
-    if (!watch || watch.bot !== bot || !draft) return null;
-    const decide = (approve: boolean) => run("github_decide", { review: watch, approve });
+    if (!watch || watch.bot !== bot) return null;
+    if (!draft) return message ? (
+      <p className="github-review-result" role="status">{message}</p>
+    ) : null;
+    const needsToken = !draft.sending && watch.access === "writes_ask_first" && postingReady === false;
+    const status = message || (draft.sending ? watch.notice
+      : watch.access !== "writes_ask_first" ? "Enable Writes ask first in this bot’s Details to approve posting."
+      : needsToken ? "Save a GitHub token under Settings → Connectors → GitHub to publish this reply."
+      : watch.notice.startsWith("GitHub ") ? watch.notice : "");
+    const decide = (approve: boolean) => run("github_decide", { review: watch, approve },
+      approve ? (draft.sending ? "Matching reply found on GitHub." : `Reply posted to ${watch.repo}#${draft.number}.`)
+        : (draft.sending ? "Unconfirmed result dismissed." : "GitHub draft rejected."),
+      approve ? (draft.sending ? "Checking GitHub…" : "Posting reply…") : "Updating the draft…");
     return (
-      <section className="approval-card mx-auto mb-3 max-h-[40vh] max-w-[760px] overflow-auto" aria-label="GitHub comment review">
-        <strong className="approval-card__title">Public reply · {watch.repo}#{draft.number}</strong>
-        <p className="approval-card__context" dir="auto">{draft.title}</p>
-        <pre className="approval-card__preview" dir="auto">{draft.body}</pre>
-        {(message || draft.sending || watch.access !== "writes_ask_first" || watch.notice.startsWith("GitHub ")) &&
-          <p role="status" className="field__hint">{message || (draft.sending || watch.access === "writes_ask_first"
-            ? watch.notice : "Enable Writes ask first in this bot’s Details to approve posting.")}</p>}
+      <section className="approval-card github-review" aria-label="GitHub comment review" aria-busy={busy}>
+        <header className="approval-card__head">
+          <div className="approval-card__identity">
+            <SolidPlug size={15} className="approval-card__icon" aria-hidden="true" />
+            <strong className="approval-card__title">GitHub reply draft</strong>
+          </div>
+          <span className="approval-card__risk">Public comment</span>
+        </header>
+        <div className="approval-card__preview-wrap">
+          <p className="github-review__issue">
+            <strong dir="auto">{draft.title}</strong>
+            <span>{watch.repo}#{draft.number}</span>
+          </p>
+          <pre className="approval-card__preview" dir="auto">{draft.body}</pre>
+          {status && <p role="status" className="github-review__status">{status}</p>}
+        </div>
         <div className="approval-card__footer">
           <Button type="button" variant="secondary" disabled={busy} onClick={() => decide(false)}>
             {draft.sending ? "Dismiss" : "Reject"}
           </Button>
-          <Button type="button" variant="primary" disabled={busy || (!draft.sending && watch.access !== "writes_ask_first")} onClick={() => decide(true)}>
-            {draft.sending ? "Verify on GitHub" : "Approve once"}
-          </Button>
+          {needsToken && onOpenConnectors ? (
+            <Button type="button" variant="primary" disabled={busy} onClick={onOpenConnectors}>Open Connectors</Button>
+          ) : (
+            <Button type="button" variant="primary"
+              disabled={busy || (!draft.sending && (watch.access !== "writes_ask_first" || !postingReady))}
+              onClick={() => decide(true)}>
+              {draft.sending ? "Verify on GitHub" : "Approve once"}
+            </Button>
+          )}
         </div>
       </section>
     );

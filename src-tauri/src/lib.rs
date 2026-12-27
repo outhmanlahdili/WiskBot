@@ -108,6 +108,7 @@ pub fn run() {
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
             github::github_status,
+            github::github_posting_ready,
             github::github_watch,
             github::github_set_access,
             github::github_test,

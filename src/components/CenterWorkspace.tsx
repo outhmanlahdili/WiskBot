@@ -522,6 +522,7 @@ interface CenterWorkspaceProps {
   onToggleInspector: () => void;
   onOpenNewBot: () => void;
   onOpenProviderSettings: () => void;
+  onOpenConnectors: () => void;
   onOpenInspectorTab: (tab: InspectorTab) => void;
   onOpenWorkspaceSettings: () => void;
   onReact: ReactToMessage;
@@ -580,6 +581,7 @@ export function CenterWorkspace({
   onToggleInspector,
   onOpenNewBot,
   onOpenProviderSettings,
+  onOpenConnectors,
   onOpenInspectorTab,
   onOpenWorkspaceSettings,
   onReact,
@@ -1739,7 +1741,7 @@ export function CenterWorkspace({
       </div>
 
       <div className="composer-wrap">
-        {!room && bot && <GitHubWorkflow key={bot.id} bot={bot.id} />}
+        {!room && bot && <GitHubWorkflow key={bot.id} bot={bot.id} onOpenConnectors={onOpenConnectors} />}
         {room && (
           <div className="room-members" role="group" aria-label="Address a room member">
             {room.members.map((id) => {

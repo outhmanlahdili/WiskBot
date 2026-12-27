@@ -7888,6 +7888,41 @@ textarea.composer-pill__input:focus-visible {
   padding: 8px 16px 14px;
 }
 
+.github-review,
+.github-review-result {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto 12px;
+}
+
+.github-review__issue {
+  display: grid;
+  gap: 3px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.github-review__issue span,
+.github-review__status,
+.github-review-result {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.github-review__status {
+  margin: 10px 0 0;
+}
+
+.github-review .approval-card__preview {
+  max-height: min(224px, 24vh);
+}
+
+.github-review .approval-card__footer {
+  padding-top: 0;
+}
+
 .inline-error-card {
   width: 100%;
   max-width: 560px;

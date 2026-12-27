@@ -1782,6 +1782,7 @@ export function App() {
       )}
 
       <CenterWorkspace
+        onOpenConnectors={() => openSettings("connectors")}
         moodFor={moodFor}
         room={activeRoom}
         members={members}

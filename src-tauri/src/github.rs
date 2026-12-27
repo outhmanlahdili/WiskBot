@@ -363,6 +363,18 @@ fn entry(repo: &str) -> Result<keyring::Entry> {
 }
 
 #[tauri::command]
+pub fn github_posting_ready(state: State<'_, AppState>) -> Result<bool> {
+    let Some(watch) = load(&state.data_dir)? else {
+        return Ok(false);
+    };
+    match entry(&watch.repo)?.get_password() {
+        Ok(token) => Ok(!token.trim().is_empty()),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(_) => Err("Could not read the GitHub token from Windows Credential Manager.".into()),
+    }
+}
+
+#[tauri::command]
 pub fn github_token(repo: String, token: String) -> Result<()> {
     let key = entry(&repo)?;
     if token.is_empty() {
@@ -370,7 +382,11 @@ pub fn github_token(repo: String, token: String) -> Result<()> {
             .delete_credential()
             .map_err(|_| "No saved token to remove.".into());
     }
-    key.set_password(token.trim())
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Enter a GitHub token.".into());
+    }
+    key.set_password(token)
         .map_err(|_| "Cannot save token in Windows Credential Manager.".into())
 }
 
