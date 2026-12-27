@@ -450,11 +450,17 @@ export function App() {
       void refreshDaemonState();
     }, 10000);
     const unlisten = listen<string>("routine-state-changed", () => void refreshDaemonState());
+    const unwatch = listen<string>("folder-watch-finished", ({ payload: id }) => {
+      if (selectedBotIdRef.current === id && !streamingByBotRef.current[id]) {
+        void loadBotChatState(id);
+      }
+    });
     return () => {
       window.clearInterval(timer);
       void unlisten.then((stop) => stop());
+      void unwatch.then((stop) => stop());
     };
-  }, [refreshDaemonState]);
+  }, [refreshDaemonState, loadBotChatState]);
 
   // Listen for streamed chat tokens & completion events from Tauri backend (StrictMode leak-safe).
   useEffect(() => {

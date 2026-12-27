@@ -33,6 +33,7 @@ where
 }
 
 type Secret = fn(&str) -> Result<Option<String>, CoreError>;
+type ClaimEvent = Box<dyn FnOnce(&BotStore) -> Result<(), CoreError> + Send>;
 
 pub struct Scheduler {
     pub store: Arc<Mutex<BotStore>>,
@@ -262,7 +263,7 @@ impl Scheduler {
                         if host.shutdown.is_cancelled() {
                             return;
                         }
-                        if let Err(e) = host.run(&id, Some(rid), None, Some(slot)).await {
+                        if let Err(e) = host.run(&id, Some(rid), None, Some(slot), None).await {
                             eprintln!("Routine for {id}: {e}");
                         }
                     }
@@ -278,7 +279,25 @@ impl Scheduler {
         rid: Option<String>,
         prompt: Option<String>,
     ) -> Result<TriggerRunResponse, CoreError> {
-        self.run(bot, rid, prompt, None).await
+        self.run(bot, rid, prompt, None, None).await
+    }
+
+    /// Claim a local event under the bot run lock so a busy bot never loses a batch.
+    pub async fn local_event(
+        &self,
+        bot: &str,
+        prompt: String,
+        claim: impl FnOnce(&BotStore) -> Result<(), CoreError> + Send + 'static,
+    ) -> Result<TriggerRunResponse, CoreError> {
+        if self.target != ExecutionTarget::Local {
+            return Err(invalid("Folder events require local execution"));
+        }
+        let _slot = tokio::select! {
+            _ = self.shutdown.cancelled() => return Err(CoreError::Cancelled),
+            slot = self.slots.acquire() => slot.map_err(|_| CoreError::Cancelled)?,
+        };
+        self.run(bot, None, Some(prompt), None, Some(Box::new(claim)))
+            .await
     }
 
     async fn run(
@@ -287,6 +306,7 @@ impl Scheduler {
         rid: Option<String>,
         prompt: Option<String>,
         slot: Option<DateTime<Utc>>,
+        claim: Option<ClaimEvent>,
     ) -> Result<TriggerRunResponse, CoreError> {
         let id = bot.to_owned();
         let target = self.target;
@@ -301,6 +321,12 @@ impl Scheduler {
                 return Err(invalid("Execution target changed. Refresh this bot."));
             }
             let Some(rid) = rid else {
+                if let Some(claim) = claim {
+                    if !s.load_pending_approvals(Some(&id))?.is_empty() {
+                        return Err(invalid("Waiting for approval before processing files"));
+                    }
+                    claim(s)?;
+                }
                 let r = RoutineConfig {
                     id: String::new(),
                     name: String::new(),

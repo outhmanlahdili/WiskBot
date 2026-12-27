@@ -4,6 +4,7 @@ mod github;
 mod google;
 mod daemon_client;
 mod local_scheduler;
+mod folder_watcher;
 mod local_inference;
 mod notion;
 mod secrets;
@@ -196,6 +197,10 @@ pub fn run() {
             commands::sync_remote_daemon,
             commands::trigger_bot_routine,
             local_scheduler::get_routine_status,
+            folder_watcher::folder_watch_status,
+            folder_watcher::folder_watch_save,
+            folder_watcher::folder_watch_check,
+            folder_watcher::pick_watch_folder,
             local_scheduler::activate_local_schedules,
             local_scheduler::cancel_routine_run,
             commands::list_queued_approvals,

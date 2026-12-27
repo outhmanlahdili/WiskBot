@@ -46,6 +46,7 @@ pub fn start(
             if let Err(e) = host.tick().await {
                 eprintln!("Local schedule check failed: {e}");
             }
+            crate::folder_watcher::poll(&app, &host).await;
         }
     });
     scheduler

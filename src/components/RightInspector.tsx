@@ -44,6 +44,7 @@ import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { GitHubWorkflow } from "./GitHubWorkflow";
+import { FolderWatcher } from "./FolderWatcher";
 import { BotConnectorsList } from "./BotConnectorsList";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import {
@@ -1281,6 +1282,9 @@ export function RightInspector({
           onKeyDown={handleFormKeyDown}
         >
           <GitHubWorkflow key={bot.id} bot={bot.id} view="routines" />
+          {bot.config?.execution_target === "local" && executionTarget === "local" && (
+            <FolderWatcher key={`folder-${bot.id}`} bot={bot.id} />
+          )}
           {!bot.config ? (
             <p className="field__hint">
               Repair <code>config.json</code> in the Files tab before managing routines.
