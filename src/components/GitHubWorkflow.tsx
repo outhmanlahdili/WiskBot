@@ -179,37 +179,41 @@ export function GitHubWorkflow({
         aria-label="GitHub comment review"
         aria-busy={busy}
       >
-        <div className="approval-card__head">
-          <span className="approval-card__identity">
-            <ConnectorLogo service="github" size={15} className="approval-card__icon" />
-            <span className="approval-card__title">GitHub reply</span>
-            <span className="approval-card__risk approval-card__risk--medium">
-              <span className="approval-card__risk-dot" aria-hidden="true" />
-              <span>Public comment</span>
+        <header className="approval-card__head">
+          <div className="approval-card__lead">
+            <span className="approval-card__icon-tile" aria-hidden="true">
+              <ConnectorLogo service="github" size={17} />
             </span>
-          </span>
-          {!draft.sending && !editing && (
-            <button
-              type="button"
-              className="github-review__edit-btn"
-              disabled={busy}
-              onClick={() => {
-                setDraftText(draft.body);
-                setEditing(true);
-              }}
-            >
-              <PencilEdit size={13} strokeWidth={1.5} aria-hidden="true" />
-              <span>Edit</span>
-            </button>
-          )}
-        </div>
+            <div className="approval-card__heading">
+              <span className="approval-card__title">GitHub reply</span>
+              <span className="approval-card__subtitle" dir="auto">
+                {watch.repo}#{draft.number} · {draft.title}
+              </span>
+            </div>
+          </div>
+          <div className="approval-card__head-actions">
+            <span className="approval-card__risk approval-card__risk--medium">
+              Public comment
+            </span>
+            {!draft.sending && !editing && (
+              <button
+                type="button"
+                className="github-review__edit-btn"
+                disabled={busy}
+                onClick={() => {
+                  setDraftText(draft.body);
+                  setEditing(true);
+                }}
+              >
+                <PencilEdit size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>Edit</span>
+              </button>
+            )}
+          </div>
+        </header>
 
-        <p className="approval-card__context" dir="auto">
-          {watch.repo}#{draft.number} · {draft.title}
-        </p>
-
-        <div className="approval-card__preview-wrap">
-          {editing ? (
+        {editing ? (
+          <div className="approval-card__code-wrap">
             <div className="github-review__editor">
               <textarea
                 aria-label="Edit GitHub reply draft"
@@ -252,12 +256,12 @@ export function GitHubWorkflow({
                 </Button>
               </div>
             </div>
-          ) : (
-            <pre className="approval-card__preview" dir="auto">
-              {draft.body}
-            </pre>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="approval-card__prose" dir="auto">
+            {draft.body}
+          </div>
+        )}
 
         {status && (
           <p className="github-review__notice" data-tone={statusTone} role="status">
@@ -271,31 +275,36 @@ export function GitHubWorkflow({
           </p>
         )}
 
-        <div className="approval-card__footer">
-          <Button type="button" size="md" variant="secondary" disabled={busy} onClick={() => decide(false)}>
-            {draft.sending ? "Dismiss" : "Reject"}
-          </Button>
-          {needsToken && onOpenConnectors ? (
-            <Button type="button" size="md" variant="primary" disabled={busy} onClick={onOpenConnectors}>
-              Open Connectors
+        <footer className="approval-card__footer">
+          <div className="approval-card__footer-left">
+            <span className="approval-card__scope-note">Once only · public reply</span>
+          </div>
+          <div className="approval-card__footer-actions">
+            <Button type="button" size="md" variant="secondary" disabled={busy} onClick={() => decide(false)}>
+              {draft.sending ? "Dismiss" : "Reject"}
             </Button>
-          ) : (
-            <Button
-              type="button"
-              size="md"
-              variant="primary"
-              loading={busy}
-              disabled={
-                busy ||
-                editing ||
-                (!draft.sending && (watch.access !== "writes_ask_first" || !postingReady))
-              }
-              onClick={() => decide(true)}
-            >
-              {draft.sending ? "Verify on GitHub" : "Approve once"}
-            </Button>
-          )}
-        </div>
+            {needsToken && onOpenConnectors ? (
+              <Button type="button" size="md" variant="primary" disabled={busy} onClick={onOpenConnectors}>
+                Open Connectors
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="md"
+                variant="primary"
+                loading={busy}
+                disabled={
+                  busy ||
+                  editing ||
+                  (!draft.sending && (watch.access !== "writes_ask_first" || !postingReady))
+                }
+                onClick={() => decide(true)}
+              >
+                {draft.sending ? "Verify on GitHub" : "Approve & post"}
+              </Button>
+            )}
+          </div>
+        </footer>
       </section>
     );
   }

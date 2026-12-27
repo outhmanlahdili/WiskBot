@@ -1637,6 +1637,7 @@ export function CenterWorkspace({
                             reasoning={smoothedStreamReasoning}
                             reasoningActive={streamReasoningActive}
                             answerStarted={smoothedStreamAnswer.length > 0}
+                            paused={Boolean(pendingApproval)}
                             botId={bot?.id}
                             onOpenMemory={room ? undefined : handleOpenMemory}
                             onOpenWorkspace={room ? undefined : handleOpenWorkspace}

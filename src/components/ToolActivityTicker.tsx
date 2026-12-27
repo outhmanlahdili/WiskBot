@@ -41,6 +41,7 @@ interface ToolActivityTickerProps {
   reasoning?: string;
   reasoningActive?: boolean;
   answerStarted?: boolean;
+  paused?: boolean;
   botId?: string;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
@@ -59,6 +60,7 @@ export function ToolActivityTicker({
   reasoning = "",
   reasoningActive = false,
   answerStarted = false,
+  paused = false,
   botId,
   onOpenMemory,
   onOpenWorkspace,
@@ -70,7 +72,7 @@ export function ToolActivityTicker({
 
   const hasReasoning = reasoning.trim().length > 0;
   const isWorking =
-    mode === "live" && (!answerStarted || reasoningActive || Boolean(activeTool));
+    mode === "live" && !paused && (!answerStarted || reasoningActive || Boolean(activeTool));
 
   useEffect(() => {
     if (mode !== "live") return;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   Brain,
   Check,
@@ -9,9 +9,9 @@ import {
   Search,
   ShieldAlert,
   Terminal,
-  X,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button-clean";
+import { ConnectorLogo, type ConnectorId } from "./ConnectorLogo";
 import type { ApprovalDecision, ToolApprovalRequest } from "../types/bot";
 
 interface ApprovalCardProps {
@@ -25,133 +25,270 @@ interface ApprovalCardProps {
   ) => Promise<void>;
 }
 
-function toolMeta(tool: string): { label: string; icon: typeof Terminal } {
+interface ToolMeta {
+  label: string;
+  approveLabel: string;
+  submittingLabel: string;
+  icon: typeof Terminal;
+  connector?: ConnectorId;
+  contentKind: "prose" | "code" | "command" | "none";
+  scopeNote: string;
+}
+
+interface PreviewField {
+  label: string;
+  value: string;
+}
+
+function toolMeta(tool: string): ToolMeta {
   switch (tool) {
-    case "write_file":
-      return { label: "Write file", icon: FileEdit };
-    case "edit_file":
-      return { label: "Edit file", icon: FileEdit };
-    case "run_command":
-      return { label: "Run command", icon: Terminal };
-    case "read_file":
-      return { label: "Read file", icon: FileText };
-    case "list_dir":
-      return { label: "List folder", icon: FolderOpen };
-    case "find_files":
-      return { label: "Find files", icon: Search };
-    case "search_files":
-      return { label: "Search files", icon: Search };
-    case "web_search":
-      return { label: "Web search", icon: Search };
-    case "web_fetch":
-      return { label: "Fetch webpage", icon: FileText };
-    case "web_browse":
-      return { label: "Browse webpage", icon: Search };
-    case "update_memory":
-      return { label: "Update MEMORY.md", icon: Brain };
-    case "github_comment_issue":
-      return { label: "Post GitHub comment", icon: FileEdit };
     case "gmail_send_message":
-      return { label: "Send email", icon: FileEdit };
+      return {
+        label: "Send email",
+        approveLabel: "Approve & send",
+        submittingLabel: "Sending…",
+        icon: FileEdit,
+        connector: "gmail",
+        contentKind: "prose",
+        scopeNote: "Once only · sends externally",
+      };
+    case "github_comment_issue":
+      return {
+        label: "Post GitHub comment",
+        approveLabel: "Approve & post",
+        submittingLabel: "Posting…",
+        icon: FileEdit,
+        connector: "github",
+        contentKind: "prose",
+        scopeNote: "Once only · public comment",
+      };
+    case "write_file":
+      return {
+        label: "Write file",
+        approveLabel: "Approve write",
+        submittingLabel: "Writing…",
+        icon: FileEdit,
+        contentKind: "code",
+        scopeNote: "Once only",
+      };
+    case "edit_file":
+      return {
+        label: "Edit file",
+        approveLabel: "Approve edit",
+        submittingLabel: "Editing…",
+        icon: FileEdit,
+        contentKind: "code",
+        scopeNote: "Once only",
+      };
+    case "run_command":
+      return {
+        label: "Run command",
+        approveLabel: "Approve & run",
+        submittingLabel: "Running…",
+        icon: Terminal,
+        contentKind: "command",
+        scopeNote: "Once only · local shell",
+      };
+    case "read_file":
+      return {
+        label: "Read file",
+        approveLabel: "Approve once",
+        submittingLabel: "Reading…",
+        icon: FileText,
+        contentKind: "none",
+        scopeNote: "Read-only access",
+      };
+    case "list_dir":
+      return {
+        label: "List folder",
+        approveLabel: "Approve once",
+        submittingLabel: "Listing…",
+        icon: FolderOpen,
+        contentKind: "none",
+        scopeNote: "Read-only access",
+      };
+    case "find_files":
+      return {
+        label: "Find files",
+        approveLabel: "Approve once",
+        submittingLabel: "Searching…",
+        icon: Search,
+        contentKind: "none",
+        scopeNote: "Read-only access",
+      };
+    case "search_files":
+      return {
+        label: "Search files",
+        approveLabel: "Approve once",
+        submittingLabel: "Searching…",
+        icon: Search,
+        contentKind: "none",
+        scopeNote: "Read-only access",
+      };
+    case "web_search":
+      return {
+        label: "Web search",
+        approveLabel: "Approve once",
+        submittingLabel: "Searching…",
+        icon: Search,
+        contentKind: "none",
+        scopeNote: "Public web query",
+      };
+    case "web_fetch":
+      return {
+        label: "Fetch webpage",
+        approveLabel: "Approve once",
+        submittingLabel: "Fetching…",
+        icon: FileText,
+        contentKind: "none",
+        scopeNote: "Read-only fetch",
+      };
+    case "web_browse":
+      return {
+        label: "Browse webpage",
+        approveLabel: "Approve once",
+        submittingLabel: "Loading…",
+        icon: Search,
+        contentKind: "none",
+        scopeNote: "Read-only browser",
+      };
+    case "update_memory":
+      return {
+        label: "Update memory",
+        approveLabel: "Approve & save",
+        submittingLabel: "Saving…",
+        icon: Brain,
+        contentKind: "prose",
+        scopeNote: "Once only · MEMORY.md",
+      };
     default:
       if (tool.startsWith("mcp:")) {
         const rest = tool.slice(4);
         const slash = rest.indexOf("/");
         const mcpName = slash >= 0 ? rest.slice(slash + 1) : rest;
-        return { label: `Run MCP tool · ${mcpName}`, icon: Terminal };
+        return {
+          label: `Run ${mcpName}`,
+          approveLabel: "Approve & run",
+          submittingLabel: "Running…",
+          icon: Terminal,
+          contentKind: "code",
+          scopeNote: "Once only · MCP tool",
+        };
       }
-      return { label: tool, icon: ShieldAlert };
+      return {
+        label: tool,
+        approveLabel: "Approve once",
+        submittingLabel: "Running…",
+        icon: ShieldAlert,
+        contentKind: "code",
+        scopeNote: "Once only",
+      };
   }
 }
 
-/** Splits structured header metadata from body so target/mode is never repeated in the preview. */
+/** Extracts aligned key-value header fields and body without duplicating metadata. */
 function parseApprovalPreview(
   tool: string,
   rawPreview: string,
-): { subtitle: string | null; body: string } {
+): { fields: PreviewField[]; body: string } {
   const trimmed = rawPreview.trim();
-  if (!trimmed) return { subtitle: null, body: "" };
+  if (!trimmed) return { fields: [], body: "" };
 
   const sep = trimmed.indexOf("\n\n");
+
+  if (tool === "gmail_send_message") {
+    const header = (sep >= 0 ? trimmed.slice(0, sep) : trimmed).trim();
+    const to = header.match(/^To:\s*(.+)$/im)?.[1]?.trim();
+    const subject = header.match(/^Subject:\s*(.+)$/im)?.[1]?.trim();
+    const fields: PreviewField[] = [];
+    if (to) fields.push({ label: "To", value: to });
+    if (subject) fields.push({ label: "Subject", value: subject });
+    return {
+      fields,
+      body: sep >= 0 ? trimmed.slice(sep + 2).trim() : "",
+    };
+  }
+
+  if (tool === "github_comment_issue") {
+    const header = (sep >= 0 ? trimmed.slice(0, sep) : trimmed).trim();
+    const issue = header.match(/^Issue:\s*(.+)$/im)?.[1]?.trim();
+    const fields: PreviewField[] = issue ? [{ label: "Issue", value: issue }] : [];
+    return {
+      fields,
+      body: sep >= 0 ? trimmed.slice(sep + 2).trim() : "",
+    };
+  }
+
   if (tool === "update_memory") {
     const header = (sep >= 0 ? trimmed.slice(0, sep) : trimmed).trim();
     const isReplace = /mode:\s*replace/i.test(header);
-    const modeText = /mode:\s*(append|replace)/i.test(header)
-      ? isReplace
-        ? "Replace MEMORY.md"
-        : "Append to MEMORY.md"
-      : null;
+    const hasMode = /mode:\s*(append|replace)/i.test(header);
     if (sep >= 0) {
-      return { subtitle: modeText, body: trimmed.slice(sep + 2).trim() };
+      return {
+        fields: hasMode
+          ? [{ label: "Mode", value: isReplace ? "Replace MEMORY.md" : "Append to MEMORY.md" }]
+          : [],
+        body: trimmed.slice(sep + 2).trim(),
+      };
     }
-    return { subtitle: null, body: trimmed };
+    return { fields: [], body: trimmed };
   }
 
   if (tool === "write_file" || tool === "edit_file") {
     if (sep >= 0) {
       const header = trimmed.slice(0, sep).trim();
-      const match = header.match(/^Path:\s*(.+)$/i);
-      return { subtitle: match?.[1]?.trim() || header, body: trimmed.slice(sep + 2) };
+      const pathVal = header.match(/^Path:\s*(.+)$/im)?.[1]?.trim() || header;
+      return {
+        fields: [{ label: "File", value: pathVal }],
+        body: trimmed.slice(sep + 2),
+      };
     }
     const pathMatch = trimmed.match(/^Path:\s*(.+)$/i);
     if (pathMatch) {
-      return { subtitle: null, body: pathMatch[1].trim() };
+      return { fields: [{ label: "File", value: pathMatch[1].trim() }], body: "" };
     }
   }
 
   if (tool === "read_file") {
     const match = trimmed.match(/^Path(?:\s*\([^)]*\))?:\s*(.+)$/i);
-    if (match) return { subtitle: null, body: match[1].trim() };
+    if (match) return { fields: [{ label: "File", value: match[1].trim() }], body: "" };
   }
 
   if (tool === "list_dir") {
     const match = trimmed.match(/^Directory:\s*(.+)$/i);
-    if (match) return { subtitle: null, body: match[1].trim() };
+    if (match) return { fields: [{ label: "Folder", value: match[1].trim() }], body: "" };
   }
 
   if (tool === "run_command") {
     const match = trimmed.match(/^Command:\s*([\s\S]+)$/i);
-    if (match) return { subtitle: null, body: match[1].trim() };
+    if (match) return { fields: [], body: match[1].trim() };
   }
 
   if (tool === "web_browse" || tool === "web_fetch") {
     const match = trimmed.match(/^URL:\s*(.+)$/i);
-    if (match) return { subtitle: null, body: match[1].trim() };
+    if (match) return { fields: [{ label: "URL", value: match[1].trim() }], body: "" };
   }
 
-  if (tool === "github_comment_issue" && sep >= 0) {
-    const header = trimmed.slice(0, sep).trim();
-    const match = header.match(/^Issue:\s*(.+)$/i);
-    return {
-      subtitle: match?.[1]?.trim() ? `Issue ${match[1].trim()}` : header,
-      body: trimmed.slice(sep + 2).trim(),
-    };
-  }
-
-  if (tool === "gmail_send_message" && sep >= 0) {
-    const header = trimmed.slice(0, sep).trim();
-    const toMatch = header.match(/^To:\s*(.+)$/im);
-    const subjectMatch = header.match(/^Subject:\s*(.+)$/im);
-    const parts = [
-      toMatch?.[1]?.trim() ? `To ${toMatch[1].trim()}` : null,
-      subjectMatch?.[1]?.trim() || null,
-    ].filter(Boolean);
-    return {
-      subtitle: parts.length > 0 ? parts.join(" · ") : header,
-      body: trimmed.slice(sep + 2).trim(),
-    };
+  if (tool === "web_search") {
+    const match = trimmed.match(/^Query:\s*(.+)$/i);
+    if (match) return { fields: [{ label: "Query", value: match[1].trim() }], body: "" };
   }
 
   if (tool.startsWith("mcp:") && sep >= 0) {
     const header = trimmed.slice(0, sep).trim();
-    const serverMatch = header.match(/^Server:\s*(.+)$/im);
+    const server = header.match(/^Server:\s*(.+)$/im)?.[1]?.trim();
     return {
-      subtitle: serverMatch?.[1]?.trim() ? `Server: ${serverMatch[1].trim()}` : null,
+      fields: server ? [{ label: "Server", value: server }] : [],
       body: trimmed.slice(sep + 2).trim(),
     };
   }
 
-  return { subtitle: null, body: trimmed };
+  return { fields: [], body: trimmed };
+}
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /mac/i.test(navigator.platform || navigator.userAgent);
 }
 
 export function ApprovalCard({
@@ -169,17 +306,21 @@ export function ApprovalCard({
     };
   }, []);
 
-  const { label, icon: Icon } = toolMeta(request.tool);
-  const { subtitle, body } = parseApprovalPreview(request.tool, request.arguments_preview);
+  const meta = toolMeta(request.tool);
+  const Icon = meta.icon;
+  const { fields, body } = parseApprovalPreview(request.tool, request.arguments_preview);
   const isHigh = request.risk_level === "high";
   const isMedium = request.risk_level === "medium";
-  const isCommand = request.tool === "run_command";
   const riskLabel = isHigh ? "High impact" : isMedium ? "Medium impact" : "Read only";
   const riskTone = isHigh ? "high" : isMedium ? "medium" : "low";
-  const contextText = [sourceLabel, subtitle].filter(Boolean).join(" · ");
   const sessionLabel =
     request.tool === "list_dir" ? "Allow listing (session)" : "Allow reads (session)";
+  const hasSessionAction =
+    request.allow_session_option || request.allow_task_edits_option;
   const copyValue = body || request.arguments_preview;
+  const modKey = isMacPlatform() ? "⌘" : "Ctrl";
+  const effectiveContentKind =
+    body && meta.contentKind === "none" ? "code" : meta.contentKind;
 
   function handleCopy() {
     if (!copyValue) return;
@@ -193,99 +334,173 @@ export function ApprovalCard({
       .catch(() => {});
   }
 
+  function handleKeyDown(e: KeyboardEvent<HTMLElement>) {
+    if (submitting) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      void onDecide(request.request_id, request.bot_id, "deny");
+    } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      void onDecide(request.request_id, request.bot_id, "approve_once");
+    }
+  }
+
   return (
     <section
-      role="region"
-      aria-label={`${label} approval request`}
+      role="group"
+      aria-label={`${meta.label} approval request`}
+      aria-busy={submitting}
       className="approval-card"
       data-risk={riskTone}
+      onKeyDown={handleKeyDown}
     >
-      <div className="approval-card__head">
-        <span className="approval-card__identity">
-          <Icon size={15} strokeWidth={1.5} className="approval-card__icon" aria-hidden="true" />
-          <span className="approval-card__title">{label}</span>
-          <span className={`approval-card__risk approval-card__risk--${riskTone}`}>
-            <span className="approval-card__risk-dot" aria-hidden="true" />
-            <span>{riskLabel}</span>
+      <header className="approval-card__head">
+        <div className="approval-card__lead">
+          <span className="approval-card__icon-tile" aria-hidden="true">
+            {meta.connector ? (
+              <ConnectorLogo service={meta.connector} size={17} />
+            ) : (
+              <Icon size={16} strokeWidth={1.5} className="approval-card__icon" />
+            )}
           </span>
-        </span>
-        <button
-          type="button"
-          className="approval-card__copy-btn"
-          onClick={handleCopy}
-          aria-label={copied ? "Copied" : "Copy action preview"}
-          title={copied ? "Copied" : "Copy"}
-        >
-          {copied ? (
-            <Check size={14} strokeWidth={1.5} aria-hidden="true" />
-          ) : (
-            <Copy size={14} strokeWidth={1.5} aria-hidden="true" />
+          <div className="approval-card__heading">
+            <span className="approval-card__title">{meta.label}</span>
+            {sourceLabel && (
+              <span className="approval-card__subtitle" title={sourceLabel}>
+                {sourceLabel}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="approval-card__head-actions">
+          <span className={`approval-card__risk approval-card__risk--${riskTone}`}>
+            {riskLabel}
+          </span>
+          {copyValue && (
+            <button
+              type="button"
+              className="approval-card__copy-btn"
+              onClick={handleCopy}
+              aria-label={copied ? "Copied" : "Copy action preview"}
+              title={copied ? "Copied" : "Copy preview"}
+            >
+              {copied ? (
+                <Check size={14} strokeWidth={1.6} aria-hidden="true" />
+              ) : (
+                <Copy size={14} strokeWidth={1.5} aria-hidden="true" />
+              )}
+            </button>
           )}
-        </button>
-      </div>
+        </div>
+      </header>
 
-      {contextText && <p className="approval-card__context">{contextText}</p>}
+      {fields.length > 0 && (
+        <dl className="approval-card__fields">
+          {fields.map((field) => (
+            <div key={field.label} className="approval-card__field">
+              <dt className="approval-card__field-label">{field.label}</dt>
+              <dd className="approval-card__field-value" dir="auto">
+                {field.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
 
-      {body && (
-        <div className="approval-card__preview-wrap">
-          <pre className="approval-card__preview">
+      {body && effectiveContentKind === "prose" && (
+        <div className="approval-card__prose" dir="auto">
+          {body}
+        </div>
+      )}
+
+      {body && effectiveContentKind !== "prose" && (
+        <div className="approval-card__code-wrap">
+          <pre className="approval-card__code">
             <code>
-              {isCommand && <span className="approval-card__prompt">$ </span>}
+              {effectiveContentKind === "command" && (
+                <span className="approval-card__prompt">$ </span>
+              )}
               {body}
             </code>
           </pre>
         </div>
       )}
 
-      <div className="approval-card__footer">
-        {request.allow_session_option && (
+      <footer className="approval-card__footer">
+        <div className="approval-card__footer-left">
+          {request.allow_session_option ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={submitting}
+              onClick={() =>
+                void onDecide(request.request_id, request.bot_id, "allow_session")
+              }
+            >
+              {sessionLabel}
+            </Button>
+          ) : request.allow_task_edits_option ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={submitting}
+              onClick={() =>
+                void onDecide(request.request_id, request.bot_id, "allow_task_edits")
+              }
+            >
+              Allow edits (this task)
+            </Button>
+          ) : (
+            <span className="approval-card__scope-note">{meta.scopeNote}</span>
+          )}
+        </div>
+
+        <div
+          className={`approval-card__footer-actions${
+            hasSessionAction ? " approval-card__footer-actions--compact" : ""
+          }`}
+        >
           <Button
             type="button"
             size="md"
-            variant="ghost"
+            variant="secondary"
             disabled={submitting}
-            className="mr-auto"
-            onClick={() => void onDecide(request.request_id, request.bot_id, "allow_session")}
+            aria-keyshortcuts="Escape"
+            onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
           >
-            {sessionLabel}
+            <span>Deny</span>
+            <kbd className="approval-card__kbd" aria-hidden="true">
+              Esc
+            </kbd>
           </Button>
-        )}
 
-        {!request.allow_session_option && request.allow_task_edits_option && (
           <Button
             type="button"
             size="md"
-            variant="ghost"
-            disabled={submitting}
-            className="mr-auto"
-            onClick={() => void onDecide(request.request_id, request.bot_id, "allow_task_edits")}
+            variant="primary"
+            loading={submitting}
+            aria-keyshortcuts="Control+Enter Meta+Enter"
+            onClick={() =>
+              void onDecide(request.request_id, request.bot_id, "approve_once")
+            }
           >
-            Allow edits (this task)
+            <span>{submitting ? meta.submittingLabel : meta.approveLabel}</span>
+            {!submitting && (
+              <kbd
+                className="approval-card__kbd approval-card__kbd--primary"
+                aria-hidden="true"
+              >
+                {modKey}&thinsp;↵
+              </kbd>
+            )}
           </Button>
-        )}
-
-        <Button
-          type="button"
-          size="md"
-          variant="secondary"
-          disabled={submitting}
-          icon={<X size={14} strokeWidth={1.5} />}
-          onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
-        >
-          Deny
-        </Button>
-
-        <Button
-          type="button"
-          size="md"
-          variant="primary"
-          loading={submitting}
-          icon={<Check size={14} strokeWidth={1.5} />}
-          onClick={() => void onDecide(request.request_id, request.bot_id, "approve_once")}
-        >
-          {submitting ? "Running" : "Approve once"}
-        </Button>
-      </div>
+        </div>
+      </footer>
     </section>
   );
 }
