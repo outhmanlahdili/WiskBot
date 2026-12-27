@@ -259,18 +259,27 @@ function compactModelLabel(modelId: string): string {
 
 const LEGACY_REACTION_LINE_RE = /^\s*\[\[react:\s*[^A-Za-z0-9\r\n\]]{1,16}\]\][ \t]*(?:\r?\n\s*|$)/;
 
-/** Strips raw fenced `wiskbot_tool` blocks and leading `[[react: ...]]` tags from live streaming preview. */
-function cleanStreamingPreview(text: string, hideToolBlock: boolean): string {
+/** Strips raw fenced `wiskbot_tool` blocks (even while streaming) and leading `[[react: ...]]` tags. */
+function cleanStreamingPreview(text: string): string {
   const start = text.trimStart();
   if (start && !start.includes("\n")) {
     if ("[[react:".startsWith(start)) return "";
     if (/^\[\[react:\s*[^A-Za-z0-9\r\n\]]{0,18}\]?\]?$/.test(start)) return "";
   }
   text = text.replace(LEGACY_REACTION_LINE_RE, "");
-  if (!hideToolBlock) return text;
   const idx = text.indexOf("```wiskbot_tool");
-  if (idx === -1) return text;
-  return text.slice(0, idx).trim();
+  if (idx !== -1) {
+    return text.slice(0, idx).trim();
+  }
+  // Hide partial trailing fence prefix while streaming (e.g. "```wiskbot_")
+  const partialIdx = text.lastIndexOf("```");
+  if (partialIdx !== -1) {
+    const tail = text.slice(partialIdx);
+    if (!tail.includes("\n") && "```wiskbot_tool".startsWith(tail)) {
+      return text.slice(0, partialIdx).trim();
+    }
+  }
+  return text;
 }
 
 // Two empty lines are an optional pause. Keep one history entry and one copy/retry menu.
@@ -309,6 +318,7 @@ interface ChatMessageItemProps {
   retryPrompt: string | null;
   retryDisabled: boolean;
   onRetry: (prompt: string) => void;
+  botId?: string;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
 }
@@ -324,6 +334,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   retryPrompt,
   retryDisabled,
   onRetry,
+  botId,
   onOpenMemory,
   onOpenWorkspace,
 }: ChatMessageItemProps) {
@@ -380,6 +391,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                     <ToolCallBlock
                       key={tc.id}
                       record={tc}
+                      botId={msg.room_bot_id ?? botId}
                       onOpenMemory={onOpenMemory}
                       onOpenWorkspace={onOpenWorkspace}
                     />
@@ -580,9 +592,7 @@ export function CenterWorkspace({
   const draft = currentBotId ? draftByBot[currentBotId] ?? "" : "";
 
   const visibleStreamTextRaw =
-    streamingText !== null
-      ? cleanStreamingPreview(streamingText, Boolean(pendingApproval))
-      : "";
+    streamingText !== null ? cleanStreamingPreview(streamingText) : "";
   const rawStreamParsed = useMemo(
     () => extractReasoning(visibleStreamTextRaw),
     [visibleStreamTextRaw],
@@ -1478,6 +1488,7 @@ export function CenterWorkspace({
                 return <ChatMessageItem
                   key={msg.id}
                   msg={msg}
+                  botId={bot?.id}
                   onReact={onReact}
                   showDivider={shouldShowTimeDivider(messages, idx)}
                   avatarId={author?.avatar_id ?? avatarId}
@@ -1531,6 +1542,7 @@ export function CenterWorkspace({
                               <ToolCallBlock
                                 key={tc.id}
                                 record={tc}
+                                botId={bot?.id}
                                 onOpenMemory={room ? undefined : handleOpenMemory}
                                 onOpenWorkspace={room ? undefined : handleOpenWorkspace}
                               />

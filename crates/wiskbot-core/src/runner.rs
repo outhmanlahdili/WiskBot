@@ -5,17 +5,18 @@ use std::sync::{Arc, Mutex};
 use crate::run_state::Progress;
 use crate::scheduler::{with_store, Scheduler};
 use crate::{
-    evaluate_tool_policy, execute_command_tool, execute_sync_tool, is_builtin_provider,
-    now_rfc3339, parse_tool_call_from_response, prepare_context_messages,
-    provider_requires_api_key, resolve_and_validate_provider_url, stream_chat, validate_bot_id,
-    validate_request_id, ApprovalDecision, ApprovalOutcome, AuditEntry, BotStore, ChatMessage,
-    ChatRole, CoreError, PolicyVerdict, ProviderApiFormat, ProviderMessage, ProviderRequestConfig,
-    ProviderStore, QueuedApproval, QueuedApprovalStatus, ResolveQueuedApprovalResponse,
-    RoutineConfig, ToolCallRecord, ToolRiskLevel, TriggerRunResponse,
+    builtin_tool_specs, evaluate_tool_policy, execute_command_tool, execute_sync_tool,
+    is_builtin_provider, now_rfc3339, parse_tool_call_from_response, prepare_context_messages,
+    provider_requires_api_key, resolve_and_validate_provider_url, stream_chat_turn,
+    validate_bot_id, validate_request_id, ApprovalDecision, ApprovalOutcome, AuditEntry, BotStore,
+    ChatMessage, ChatRole, CoreError, PolicyVerdict, ProviderApiFormat, ProviderMessage,
+    ProviderRequestConfig, ProviderStore, QueuedApproval, QueuedApprovalStatus,
+    ResolveQueuedApprovalResponse, RoutineConfig, ToolCall, ToolCallRecord, ToolRiskLevel,
+    TriggerRunResponse,
 };
 use tokio_util::sync::CancellationToken;
 
-pub(crate) const MAX_HEADLESS_TOOL_TURNS: usize = 6;
+pub(crate) const MAX_HEADLESS_TOOL_TURNS: usize = 12;
 const MAX_HISTORY_OUTPUT_CHARS: usize = 16_384;
 
 static DAEMON_TOOL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -226,11 +227,13 @@ pub(crate) async fn execute_headless_run(
     let mut user_msg_persisted = resume.is_some();
     if let Some(result) = resume {
         let instruction = "Continue the original routine. Do not repeat the action.";
-        conversation_messages.push(ProviderMessage {
-            role: ChatRole::User,
-            content: format!("[Approved Tool Result] {result}\n{instruction}"),
-        });
+        conversation_messages.push(ProviderMessage::text(
+            ChatRole::User,
+            format!("[Approved Tool Result] {result}\n{instruction}"),
+        ));
     }
+
+    let tool_specs = builtin_tool_specs(&cfg.permissions);
 
     for turn in MAX_HEADLESS_TOOL_TURNS - progress.remaining_tool_turns..MAX_HEADLESS_TOOL_TURNS {
         progress.remaining_tool_turns = MAX_HEADLESS_TOOL_TURNS - turn - 1;
@@ -238,8 +241,16 @@ pub(crate) async fn execute_headless_run(
             return Err(CoreError::Cancelled);
         }
 
-        let turn_output =
-            stream_chat(&req_cfg, &conversation_messages, cancel.clone(), |_| {}).await?;
+        let stream_res = stream_chat_turn(
+            &req_cfg,
+            &conversation_messages,
+            &tool_specs,
+            cancel.clone(),
+            |_| {},
+        )
+        .await?;
+        let turn_output = stream_res.text;
+        let native_first = stream_res.tool_calls.into_iter().next();
 
         // Persist the routine trigger message once the provider has actually responded.
         if !user_msg_persisted {
@@ -252,7 +263,18 @@ pub(crate) async fn execute_headless_run(
             user_msg_persisted = true;
         }
 
-        match parse_tool_call_from_response(&turn_output) {
+        let parsed_res = if let Some(native) = native_first {
+            ToolCall::from_native(&native.name, native.arguments).map(|call| {
+                Some(crate::ParsedToolResponse {
+                    preamble: turn_output.clone(),
+                    call,
+                })
+            })
+        } else {
+            parse_tool_call_from_response(&turn_output)
+        };
+
+        match parsed_res {
             Ok(None) => {
                 status_label = "completed".into();
                 final_text = turn_output;
@@ -271,16 +293,13 @@ pub(crate) async fn execute_headless_run(
                 log_audit_async(&store, &bot_id, &record, "blocked").await?;
                 collected_tools.push(record);
 
-                conversation_messages.push(ProviderMessage {
-                    role: ChatRole::Assistant,
-                    content: turn_output,
-                });
-                conversation_messages.push(ProviderMessage {
-                    role: ChatRole::User,
-                    content: format!(
+                conversation_messages.push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                conversation_messages.push(ProviderMessage::text(
+                    ChatRole::User,
+                    format!(
                         "[Tool Error] {validation_err}. Please fix the tool call or answer directly."
                     ),
-                });
+                ));
 
                 if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
                     final_text = format!(
@@ -354,17 +373,15 @@ pub(crate) async fn execute_headless_run(
                         .await?;
                         collected_tools.push(record);
 
-                        conversation_messages.push(ProviderMessage {
-                            role: ChatRole::Assistant,
-                            content: turn_output,
-                        });
-                        conversation_messages.push(ProviderMessage {
-                            role: ChatRole::User,
-                            content: format!(
+                        conversation_messages
+                            .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::User,
+                            format!(
                                 "[Tool Result: {tool_name} ({})]\n{raw_output}",
                                 if ok { "success" } else { "error" }
                             ),
-                        });
+                        ));
 
                         if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
                             final_text = format!(
@@ -385,14 +402,12 @@ pub(crate) async fn execute_headless_run(
                         log_audit_async(&store, &bot_id, &record, "blocked").await?;
                         collected_tools.push(record);
 
-                        conversation_messages.push(ProviderMessage {
-                            role: ChatRole::Assistant,
-                            content: turn_output,
-                        });
-                        conversation_messages.push(ProviderMessage {
-                            role: ChatRole::User,
-                            content: format!("[Tool Blocked: {tool_name}] {reason}"),
-                        });
+                        conversation_messages
+                            .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::User,
+                            format!("[Tool Blocked: {tool_name}] {reason}"),
+                        ));
 
                         if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
                             final_text = format!(

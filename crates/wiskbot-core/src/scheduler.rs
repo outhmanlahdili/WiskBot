@@ -495,7 +495,10 @@ impl Scheduler {
         request: &str,
         decision: ApprovalDecision,
     ) -> Result<ResolveQueuedApprovalResponse, CoreError> {
-        if decision == ApprovalDecision::AllowSession {
+        if matches!(
+            decision,
+            ApprovalDecision::AllowSession | ApprovalDecision::AllowTaskEdits
+        ) {
             return Err(invalid("Background actions require a one-time decision"));
         }
         let id = bot.to_owned();

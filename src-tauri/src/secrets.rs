@@ -125,14 +125,14 @@ mod tests {
                     reasoning_effort: wiskbot_core::ReasoningEffort::Low,
                 };
                 let messages = vec![
-                    wiskbot_core::ProviderMessage {
-                        role: wiskbot_core::ChatRole::System,
-                        content: "You are Wisk, a concise local-first assistant.".to_string(),
-                    },
-                    wiskbot_core::ProviderMessage {
-                        role: wiskbot_core::ChatRole::User,
-                        content: "Reply with exactly: WISKBOT_OK".to_string(),
-                    },
+                    wiskbot_core::ProviderMessage::text(
+                        wiskbot_core::ChatRole::System,
+                        "You are Wisk, a concise local-first assistant.".to_string(),
+                    ),
+                    wiskbot_core::ProviderMessage::text(
+                        wiskbot_core::ChatRole::User,
+                        "Reply with exactly: WISKBOT_OK".to_string(),
+                    ),
                 ];
                 let cancel = tokio_util::sync::CancellationToken::new();
                 let mut chunks = 0usize;
@@ -237,14 +237,14 @@ mod tests {
                     reasoning_effort: wiskbot_core::ReasoningEffort::Low,
                 };
                 let msgs = vec![
-                    wiskbot_core::ProviderMessage {
-                        role: wiskbot_core::ChatRole::System,
-                        content: system_prompt.clone(),
-                    },
-                    wiskbot_core::ProviderMessage {
-                        role: wiskbot_core::ChatRole::User,
-                        content: user_prompt.to_string(),
-                    },
+                    wiskbot_core::ProviderMessage::text(
+                        wiskbot_core::ChatRole::System,
+                        system_prompt.clone(),
+                    ),
+                    wiskbot_core::ProviderMessage::text(
+                        wiskbot_core::ChatRole::User,
+                        user_prompt.to_string(),
+                    ),
                 ];
                 let cancel = tokio_util::sync::CancellationToken::new();
                 match wiskbot_core::stream_chat(&req_cfg, &msgs, cancel, |_| {}).await {
@@ -336,22 +336,22 @@ mod tests {
                 reasoning_effort: wiskbot_core::ReasoningEffort::Low,
             };
             let turn2_msgs = vec![
-                wiskbot_core::ProviderMessage {
-                    role: wiskbot_core::ChatRole::System,
-                    content: system_prompt,
-                },
-                wiskbot_core::ProviderMessage {
-                    role: wiskbot_core::ChatRole::User,
-                    content: user_prompt.to_string(),
-                },
-                wiskbot_core::ProviderMessage {
-                    role: wiskbot_core::ChatRole::Assistant,
-                    content: first_reply,
-                },
-                wiskbot_core::ProviderMessage {
-                    role: wiskbot_core::ChatRole::User,
-                    content: format!("[Tool Result: {}]\n{}", parsed.call.name(), tool_out),
-                },
+                wiskbot_core::ProviderMessage::text(
+                    wiskbot_core::ChatRole::System,
+                    system_prompt,
+                ),
+                wiskbot_core::ProviderMessage::text(
+                    wiskbot_core::ChatRole::User,
+                    user_prompt.to_string(),
+                ),
+                wiskbot_core::ProviderMessage::text(
+                    wiskbot_core::ChatRole::Assistant,
+                    first_reply,
+                ),
+                wiskbot_core::ProviderMessage::text(
+                    wiskbot_core::ChatRole::User,
+                    format!("[Tool Result: {}]\n{}", parsed.call.name(), tool_out),
+                ),
             ];
             let final_reply = wiskbot_core::stream_chat(&req_cfg, &turn2_msgs, cancel, |_| {})
                 .await

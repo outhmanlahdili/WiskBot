@@ -9,13 +9,16 @@ import {
   FileEdit,
   FileText,
   FolderOpen,
+  Search,
   ShieldAlert,
   Terminal,
 } from "@/components/icons";
+import { isTauriRuntime, openWorkspacePath } from "../api/bots";
 import type { ToolCallRecord } from "../types/bot";
 
 interface ToolCallBlockProps {
   record: ToolCallRecord;
+  botId?: string;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
 }
@@ -186,6 +189,48 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         notice,
       };
     }
+    case "edit_file": {
+      const sep = record.arguments_preview.indexOf("\n\n");
+      const header = (sep >= 0 ? record.arguments_preview.slice(0, sep) : record.arguments_preview).trim();
+      const body = sep >= 0 ? record.arguments_preview.slice(sep + 2) : record.output;
+      const match = header.match(/^Path:\s*(.+?)(?:\s*\(replace all\))?$/i);
+      return {
+        verb: errorText ? "Couldn't edit" : "Edited",
+        target: match?.[1]?.trim() || header || undefined,
+        body: body || undefined,
+        icon: FileEdit,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    }
+    case "find_files": {
+      const pat = parseFirstLine(record.arguments_preview, /^Pattern:\s*(.+)$/i);
+      return {
+        verb: errorText ? "Couldn't find" : "Found files",
+        target: pat,
+        body: tone === "ok" ? record.output || "(no matches)" : undefined,
+        icon: Search,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    }
+    case "search_files": {
+      const q = parseFirstLine(record.arguments_preview, /^Search:\s*(.+)$/i);
+      return {
+        verb: errorText ? "Couldn't search" : "Searched",
+        target: q,
+        body: tone === "ok" ? record.output || "(no matches)" : undefined,
+        icon: Search,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    }
     case "run_command": {
       const command = parseFirstLine(record.arguments_preview, /^Command:\s*(.+)$/i);
       return {
@@ -235,6 +280,7 @@ function describeTool(record: ToolCallRecord): ToolDisplayMeta {
  */
 export function ToolCallBlock({
   record,
+  botId,
   onOpenMemory,
   onOpenWorkspace,
 }: ToolCallBlockProps) {
@@ -389,21 +435,48 @@ export function ToolCallBlock({
               <div className="tool-event__output-card">
                 <div className="tool-event__output-head">
                   <span className="tool-event__body-target">{meta.target || record.tool}</span>
-                  {copyValue && (
-                    <button
-                      type="button"
-                      className="tool-event__icon-btn"
-                      onClick={handleCopy}
-                      aria-label={copied ? "Copied" : "Copy output"}
-                      title={copied ? "Copied" : "Copy"}
-                    >
-                      {copied ? (
-                        <Check size={13} strokeWidth={1.5} aria-hidden="true" />
-                      ) : (
-                        <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    {botId &&
+                      isTauriRuntime() &&
+                      meta.tone === "ok" &&
+                      meta.target &&
+                      (record.tool === "write_file" || record.tool === "edit_file") && (
+                        <>
+                          <button
+                            type="button"
+                            className="tool-event__inline-btn"
+                            onClick={() => void openWorkspacePath(botId, meta.target!, false)}
+                            title="Open file with default app"
+                          >
+                            <span>Open</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="tool-event__inline-btn"
+                            onClick={() => void openWorkspacePath(botId, meta.target!, true)}
+                            title="Show in folder"
+                          >
+                            <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
+                            <span>Folder</span>
+                          </button>
+                        </>
                       )}
-                    </button>
-                  )}
+                    {copyValue && (
+                      <button
+                        type="button"
+                        className="tool-event__icon-btn"
+                        onClick={handleCopy}
+                        aria-label={copied ? "Copied" : "Copy output"}
+                        title={copied ? "Copied" : "Copy"}
+                      >
+                        {copied ? (
+                          <Check size={13} strokeWidth={1.5} aria-hidden="true" />
+                        ) : (
+                          <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <pre className="tool-event__pre">
                   <code>{meta.body}</code>

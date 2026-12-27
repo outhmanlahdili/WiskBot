@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -11,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::CoreError;
 use crate::history::{ChatRole, MAX_MESSAGE_BYTES};
 use crate::models::ReasoningEffort;
+use crate::tools::{NativeToolCall, ToolSpec};
 use crate::validation::{validate_base_url, validate_model_id};
 
 pub const KNOWN_PROVIDERS: &[&str] = &[
@@ -28,7 +30,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
 ];
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 4096;
+const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -205,6 +207,135 @@ static SHARED_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 pub struct ProviderMessage {
     pub role: ChatRole,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<NativeToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+}
+
+impl ProviderMessage {
+    pub fn text(role: ChatRole, content: String) -> Self {
+        Self {
+            role,
+            content,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+        }
+    }
+
+    pub fn assistant_tool_calls(content: String, tool_calls: Vec<NativeToolCall>) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content,
+            tool_calls,
+            tool_call_id: None,
+            tool_name: None,
+        }
+    }
+
+    pub fn tool_result(tool_call_id: String, tool_name: String, content: String) -> Self {
+        Self {
+            role: ChatRole::User,
+            content,
+            tool_calls: Vec::new(),
+            tool_call_id: Some(tool_call_id),
+            tool_name: Some(tool_name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StreamResult {
+    pub text: String,
+    pub tool_calls: Vec<NativeToolCall>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PartialToolCall {
+    id: String,
+    name: String,
+    arguments_raw: String,
+    arguments_value: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ToolCallAccumulator {
+    by_index: BTreeMap<usize, PartialToolCall>,
+    complete: Vec<NativeToolCall>,
+    next_seq: usize,
+}
+
+impl ToolCallAccumulator {
+    fn next_id(&mut self) -> String {
+        self.next_seq += 1;
+        format!("call_{}", self.next_seq)
+    }
+
+    fn push_complete(&mut self, id: Option<String>, name: String, arguments: serde_json::Value) {
+        if name.trim().is_empty() {
+            return;
+        }
+        let final_id = id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.next_id());
+        self.complete.push(NativeToolCall {
+            id: final_id,
+            name,
+            arguments,
+        });
+    }
+
+    fn upsert_fragment(
+        &mut self,
+        index: usize,
+        id: Option<&str>,
+        name: Option<&str>,
+        args_chunk: Option<&str>,
+    ) {
+        let entry = self.by_index.entry(index).or_default();
+        if let Some(id_val) = id.filter(|s| !s.trim().is_empty()) {
+            entry.id = id_val.to_string();
+        }
+        if let Some(name_val) = name.filter(|s| !s.trim().is_empty()) {
+            entry.name.push_str(name_val);
+        }
+        if let Some(chunk) = args_chunk {
+            entry.arguments_raw.push_str(chunk);
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Vec<NativeToolCall> {
+        let mut out = self.complete;
+        let entries: Vec<PartialToolCall> = self.by_index.into_values().collect();
+        for partial in entries {
+            if partial.name.trim().is_empty() {
+                continue;
+            }
+            let id = if partial.id.trim().is_empty() {
+                self.next_seq += 1;
+                format!("call_{}", self.next_seq)
+            } else {
+                partial.id
+            };
+            let arguments = if let Some(val) = partial.arguments_value {
+                val
+            } else if partial.arguments_raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&partial.arguments_raw)
+                    .unwrap_or_else(|_| serde_json::Value::String(partial.arguments_raw))
+            };
+            out.push(NativeToolCall {
+                id,
+                name: partial.name,
+                arguments,
+            });
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -968,8 +1099,25 @@ pub async fn stream_chat_with_events<F>(
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
     cancel: CancellationToken,
-    mut on_delta: F,
+    on_delta: F,
 ) -> Result<String, CoreError>
+where
+    F: FnMut(StreamDelta),
+{
+    stream_chat_turn(cfg, messages, &[], cancel, on_delta)
+        .await
+        .map(|res| res.text)
+}
+
+/// Streams a chat completion turn with optional provider-native tool definitions (`tools`).
+/// Returns both accumulated assistant text and any provider-native `tool_calls`.
+pub async fn stream_chat_turn<F>(
+    cfg: &ProviderRequestConfig,
+    messages: &[ProviderMessage],
+    tools: &[ToolSpec],
+    cancel: CancellationToken,
+    mut on_delta: F,
+) -> Result<StreamResult, CoreError>
 where
     F: FnMut(StreamDelta),
 {
@@ -1001,7 +1149,7 @@ where
 
     match format {
         ProviderApiFormat::Ollama => {
-            stream_ollama(client, &base_url, cfg, messages, cancel, &mut on_delta).await
+            stream_ollama(client, &base_url, cfg, messages, tools, cancel, &mut on_delta).await
         }
         ProviderApiFormat::Gemini => {
             stream_gemini(
@@ -1010,6 +1158,7 @@ where
                 api_key.unwrap_or_default(),
                 cfg,
                 messages,
+                tools,
                 cancel,
                 &mut on_delta,
             )
@@ -1022,6 +1171,7 @@ where
                 api_key,
                 cfg,
                 messages,
+                tools,
                 cancel,
                 &mut on_delta,
             )
@@ -1034,6 +1184,7 @@ where
                 api_key,
                 cfg,
                 messages,
+                tools,
                 cancel,
                 &mut on_delta,
             )
@@ -1188,22 +1339,138 @@ fn build_openai_compat_body(
     body
 }
 
+fn openai_tools_json(tools: &[ToolSpec]) -> Vec<serde_json::Value> {
+    tools
+        .iter()
+        .map(|t| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                }
+            })
+        })
+        .collect()
+}
+
+fn gemini_tools_json(tools: &[ToolSpec]) -> Vec<serde_json::Value> {
+    tools
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.parameters,
+            })
+        })
+        .collect()
+}
+
+fn anthropic_tools_json(tools: &[ToolSpec]) -> Vec<serde_json::Value> {
+    tools
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "input_schema": t.parameters,
+            })
+        })
+        .collect()
+}
+
+fn is_tools_unsupported_400(err: &CoreError) -> bool {
+    if let CoreError::Provider { message, .. } = err {
+        let lower = message.to_ascii_lowercase();
+        lower.contains("http 400")
+            && (lower.contains("tool") || lower.contains("function"))
+    } else {
+        false
+    }
+}
+
+fn serialize_openai_message(m: &ProviderMessage) -> serde_json::Value {
+    if let Some(call_id) = m.tool_call_id.as_deref() {
+        return json!({
+            "role": "tool",
+            "tool_call_id": call_id,
+            "content": m.content,
+        });
+    }
+    if m.role == ChatRole::Assistant && !m.tool_calls.is_empty() {
+        let calls: Vec<serde_json::Value> = m
+            .tool_calls
+            .iter()
+            .map(|c| {
+                let args_str = match &c.arguments {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => serde_json::to_string(other).unwrap_or_else(|_| "{}".to_string()),
+                };
+                json!({
+                    "id": c.id,
+                    "type": "function",
+                    "function": {
+                        "name": c.name,
+                        "arguments": args_str,
+                    }
+                })
+            })
+            .collect();
+        return json!({
+            "role": "assistant",
+            "content": if m.content.is_empty() { serde_json::Value::Null } else { json!(m.content) },
+            "tool_calls": calls,
+        });
+    }
+    json!({ "role": role_str(m.role), "content": m.content })
+}
+
+fn serialize_ollama_message(m: &ProviderMessage) -> serde_json::Value {
+    if m.tool_call_id.is_some() {
+        return json!({
+            "role": "tool",
+            "content": m.content,
+        });
+    }
+    if m.role == ChatRole::Assistant && !m.tool_calls.is_empty() {
+        let calls: Vec<serde_json::Value> = m
+            .tool_calls
+            .iter()
+            .map(|c| {
+                json!({
+                    "function": {
+                        "name": c.name,
+                        "arguments": c.arguments,
+                    }
+                })
+            })
+            .collect();
+        return json!({
+            "role": "assistant",
+            "content": m.content,
+            "tool_calls": calls,
+        });
+    }
+    json!({ "role": role_str(m.role), "content": m.content })
+}
+
 async fn stream_ollama<F>(
     client: &Client,
     base_url: &str,
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
+    tools: &[ToolSpec],
     cancel: CancellationToken,
     on_delta: &mut F,
-) -> Result<String, CoreError>
+) -> Result<StreamResult, CoreError>
 where
     F: FnMut(StreamDelta),
 {
     let url = format!("{base_url}/api/chat");
-    let payload_messages: Vec<serde_json::Value> = messages
-        .iter()
-        .map(|m| json!({ "role": role_str(m.role), "content": m.content }))
-        .collect();
+    let payload_messages: Vec<serde_json::Value> =
+        messages.iter().map(serialize_ollama_message).collect();
 
     let mut body = json!({
         "model": cfg.model_id,
@@ -1214,13 +1481,26 @@ where
     if is_ollama_thinking_model(&cfg.model_id) {
         body["think"] = json!(cfg.reasoning_effort != ReasoningEffort::Off);
     }
+    if !tools.is_empty() {
+        body["tools"] = json!(openai_tools_json(tools));
+    }
 
-    let response = send_cancellable(client.post(&url).json(&body), &cfg.provider, &cancel).await?;
-    stream_lines_from_response(
+    let response = match send_cancellable(client.post(&url).json(&body), &cfg.provider, &cancel).await
+    {
+        Ok(resp) => resp,
+        Err(err) if !tools.is_empty() && is_tools_unsupported_400(&err) => {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("tools");
+            }
+            send_cancellable(client.post(&url).json(&body), &cfg.provider, &cancel).await?
+        }
+        Err(err) => return Err(err),
+    };
+    stream_lines_from_response_with_tools(
         response,
         &cfg.provider,
         cancel,
-        parse_ollama_ndjson_line,
+        parse_ollama_ndjson_line_with_tools,
         on_delta,
     )
     .await
@@ -1232,37 +1512,53 @@ async fn stream_openai_compat<F>(
     api_key: Option<&str>,
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
+    tools: &[ToolSpec],
     cancel: CancellationToken,
     on_delta: &mut F,
-) -> Result<String, CoreError>
+) -> Result<StreamResult, CoreError>
 where
     F: FnMut(StreamDelta),
 {
     let url = format!("{base_url}/chat/completions");
-    let payload_messages: Vec<serde_json::Value> = messages
-        .iter()
-        .map(|m| json!({ "role": role_str(m.role), "content": m.content }))
-        .collect();
+    let payload_messages: Vec<serde_json::Value> =
+        messages.iter().map(serialize_openai_message).collect();
 
-    let body = build_openai_compat_body(cfg, payload_messages);
-
-    let mut req = client.post(&url).json(&body);
-    if let Some(key) = api_key {
-        req = req.bearer_auth(key);
-    }
-    if cfg.provider == "openrouter" {
-        req = req
-            .header("HTTP-Referer", "https://wiskbot.com")
-            .header("X-Title", "WiskBot");
+    let mut body = build_openai_compat_body(cfg, payload_messages);
+    if !tools.is_empty() {
+        body["tools"] = json!(openai_tools_json(tools));
+        body["tool_choice"] = json!("auto");
     }
 
-    let response = send_cancellable(req, &cfg.provider, &cancel).await?;
+    let make_req = |payload: &serde_json::Value| {
+        let mut req = client.post(&url).json(payload);
+        if let Some(key) = api_key {
+            req = req.bearer_auth(key);
+        }
+        if cfg.provider == "openrouter" {
+            req = req
+                .header("HTTP-Referer", "https://wiskbot.com")
+                .header("X-Title", "WiskBot");
+        }
+        req
+    };
+
+    let response = match send_cancellable(make_req(&body), &cfg.provider, &cancel).await {
+        Ok(resp) => resp,
+        Err(err) if !tools.is_empty() && is_tools_unsupported_400(&err) => {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("tools");
+                obj.remove("tool_choice");
+            }
+            send_cancellable(make_req(&body), &cfg.provider, &cancel).await?
+        }
+        Err(err) => return Err(err),
+    };
     let provider_name = cfg.provider.clone();
-    stream_lines_from_response(
+    stream_lines_from_response_with_tools(
         response,
         &cfg.provider,
         cancel,
-        move |line| parse_openai_sse_line(line, &provider_name),
+        move |line, acc| parse_openai_sse_line_with_tools(line, &provider_name, acc),
         on_delta,
     )
     .await
@@ -1274,9 +1570,10 @@ async fn stream_gemini<F>(
     api_key: &str,
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
+    tools: &[ToolSpec],
     cancel: CancellationToken,
     on_delta: &mut F,
-) -> Result<String, CoreError>
+) -> Result<StreamResult, CoreError>
 where
     F: FnMut(StreamDelta),
 {
@@ -1301,7 +1598,7 @@ where
     parsed_url.set_query(Some("alt=sse"));
 
     let mut system_parts = Vec::new();
-    let mut coalesced: Vec<(&'static str, String)> = Vec::new();
+    let mut coalesced: Vec<(&'static str, Vec<serde_json::Value>)> = Vec::new();
 
     for msg in messages {
         match msg.role {
@@ -1311,33 +1608,61 @@ where
                 }
             }
             ChatRole::User | ChatRole::Assistant => {
-                let role = if msg.role == ChatRole::User {
-                    "user"
+                let (role, mut parts) = if msg.tool_call_id.is_some() {
+                    let fname = msg.tool_name.as_deref().unwrap_or("tool");
+                    (
+                        "user",
+                        vec![json!({
+                            "functionResponse": {
+                                "name": fname,
+                                "response": { "result": msg.content }
+                            }
+                        })],
+                    )
+                } else if msg.role == ChatRole::Assistant && !msg.tool_calls.is_empty() {
+                    let mut p = Vec::new();
+                    if !msg.content.is_empty() {
+                        p.push(json!({ "text": msg.content }));
+                    }
+                    for tc in &msg.tool_calls {
+                        p.push(json!({
+                            "functionCall": {
+                                "name": tc.name,
+                                "args": tc.arguments,
+                            }
+                        }));
+                    }
+                    ("model", p)
                 } else {
-                    "model"
+                    let r = if msg.role == ChatRole::User {
+                        "user"
+                    } else {
+                        "model"
+                    };
+                    (r, vec![json!({ "text": msg.content })])
                 };
+
                 // Gemini requires alternating turns starting with `user`.
                 if coalesced.is_empty() && role == "model" {
                     continue;
                 }
-                if let Some((last_role, last_text)) = coalesced.last_mut() {
+                if let Some((last_role, last_parts)) = coalesced.last_mut() {
                     if *last_role == role {
-                        last_text.push_str("\n\n");
-                        last_text.push_str(&msg.content);
+                        last_parts.append(&mut parts);
                         continue;
                     }
                 }
-                coalesced.push((role, msg.content.clone()));
+                coalesced.push((role, parts));
             }
         }
     }
 
     let contents: Vec<serde_json::Value> = coalesced
         .into_iter()
-        .map(|(role, text)| {
+        .map(|(role, parts)| {
             json!({
                 "role": role,
-                "parts": [{ "text": text }],
+                "parts": parts,
             })
         })
         .collect();
@@ -1360,13 +1685,20 @@ where
             "parts": [{ "text": system_parts.join("\n\n") }]
         });
     }
+    if !tools.is_empty() {
+        body["tools"] = json!([{
+            "functionDeclarations": gemini_tools_json(tools)
+        }]);
+    }
 
-    let req = client
-        .post(parsed_url.clone())
-        .header("x-goog-api-key", api_key)
-        .json(&body);
+    let make_req = |payload: &serde_json::Value| {
+        client
+            .post(parsed_url.clone())
+            .header("x-goog-api-key", api_key)
+            .json(payload)
+    };
 
-    let response = match send_cancellable(req, &cfg.provider, &cancel).await {
+    let response = match send_cancellable(make_req(&body), &cfg.provider, &cancel).await {
         Ok(resp) => resp,
         Err(CoreError::Provider { message, .. })
             if thinking_cfg.is_some()
@@ -1376,19 +1708,21 @@ where
             if let Some(obj) = body.get_mut("generationConfig").and_then(|v| v.as_object_mut()) {
                 obj.remove("thinkingConfig");
             }
-            let fallback_req = client
-                .post(parsed_url)
-                .header("x-goog-api-key", api_key)
-                .json(&body);
-            send_cancellable(fallback_req, &cfg.provider, &cancel).await?
+            send_cancellable(make_req(&body), &cfg.provider, &cancel).await?
+        }
+        Err(err) if !tools.is_empty() && is_tools_unsupported_400(&err) => {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("tools");
+            }
+            send_cancellable(make_req(&body), &cfg.provider, &cancel).await?
         }
         Err(err) => return Err(err),
     };
-    stream_lines_from_response(
+    stream_lines_from_response_with_tools(
         response,
         &cfg.provider,
         cancel,
-        parse_gemini_sse_line,
+        parse_gemini_sse_line_with_tools,
         on_delta,
     )
     .await
@@ -1400,16 +1734,17 @@ async fn stream_anthropic<F>(
     api_key: Option<&str>,
     cfg: &ProviderRequestConfig,
     messages: &[ProviderMessage],
+    tools: &[ToolSpec],
     cancel: CancellationToken,
     on_delta: &mut F,
-) -> Result<String, CoreError>
+) -> Result<StreamResult, CoreError>
 where
     F: FnMut(StreamDelta),
 {
     let url = format!("{base_url}/messages");
 
     let mut system_parts = Vec::new();
-    let mut coalesced: Vec<(&'static str, String)> = Vec::new();
+    let mut coalesced: Vec<(&'static str, Vec<serde_json::Value>)> = Vec::new();
 
     for msg in messages {
         match msg.role {
@@ -1419,28 +1754,54 @@ where
                 }
             }
             ChatRole::User | ChatRole::Assistant => {
-                let role = if msg.role == ChatRole::User {
-                    "user"
+                let (role, mut blocks) = if let Some(call_id) = msg.tool_call_id.as_deref() {
+                    (
+                        "user",
+                        vec![json!({
+                            "type": "tool_result",
+                            "tool_use_id": call_id,
+                            "content": msg.content,
+                        })],
+                    )
+                } else if msg.role == ChatRole::Assistant && !msg.tool_calls.is_empty() {
+                    let mut b = Vec::new();
+                    if !msg.content.is_empty() {
+                        b.push(json!({ "type": "text", "text": msg.content }));
+                    }
+                    for tc in &msg.tool_calls {
+                        b.push(json!({
+                            "type": "tool_use",
+                            "id": tc.id,
+                            "name": tc.name,
+                            "input": tc.arguments,
+                        }));
+                    }
+                    ("assistant", b)
                 } else {
-                    "assistant"
+                    let r = if msg.role == ChatRole::User {
+                        "user"
+                    } else {
+                        "assistant"
+                    };
+                    (r, vec![json!({ "type": "text", "text": msg.content })])
                 };
+
                 if coalesced.is_empty() && role == "assistant" {
                     continue;
                 }
-                if let Some((last_role, last_text)) = coalesced.last_mut() {
+                if let Some((last_role, last_blocks)) = coalesced.last_mut() {
                     if *last_role == role {
-                        last_text.push_str("\n\n");
-                        last_text.push_str(&msg.content);
+                        last_blocks.append(&mut blocks);
                         continue;
                     }
                 }
-                coalesced.push((role, msg.content.clone()));
+                coalesced.push((role, blocks));
             }
         }
     }
 
     if coalesced.is_empty() {
-        coalesced.push(("user", "Continue.".to_string()));
+        coalesced.push(("user", vec![json!({ "type": "text", "text": "Continue." })]));
     }
 
     let payload_messages: Vec<serde_json::Value> = coalesced
@@ -1471,6 +1832,9 @@ where
     if !system_parts.is_empty() {
         body["system"] = json!(system_parts.join("\n\n"));
     }
+    if !tools.is_empty() {
+        body["tools"] = json!(anthropic_tools_json(tools));
+    }
 
     let mut req = client
         .post(&url)
@@ -1482,33 +1846,32 @@ where
 
     let response = send_cancellable(req, &cfg.provider, &cancel).await?;
     let provider_name = cfg.provider.clone();
-    stream_lines_from_response(
+    stream_lines_from_response_with_tools(
         response,
         &cfg.provider,
         cancel,
-        move |line| parse_anthropic_sse_line(line, &provider_name),
+        move |line, acc| parse_anthropic_sse_line_with_tools(line, &provider_name, acc),
         on_delta,
     )
     .await
 }
 
-/// Shared byte-buffered line streamer: splits on raw `b'\n'` before UTF-8 decoding so multi-byte
-/// UTF-8 sequences split across TCP packets are never corrupted, enforces buffer & output caps,
-/// and applies per-chunk idle timeouts alongside immediate cancellation.
-async fn stream_lines_from_response<P, F>(
+/// Shared byte-buffered line streamer returning both accumulated text and native tool calls.
+async fn stream_lines_from_response_with_tools<P, F>(
     response: reqwest::Response,
     provider: &str,
     cancel: CancellationToken,
     mut parse_line: P,
     on_delta: &mut F,
-) -> Result<String, CoreError>
+) -> Result<StreamResult, CoreError>
 where
-    P: FnMut(&str) -> Result<Vec<StreamDelta>, CoreError>,
+    P: FnMut(&str, &mut ToolCallAccumulator) -> Result<Vec<StreamDelta>, CoreError>,
     F: FnMut(StreamDelta),
 {
     let mut byte_stream = response.bytes_stream();
     let mut raw_buf: Vec<u8> = Vec::new();
     let mut full_text = String::new();
+    let mut tool_acc = ToolCallAccumulator::default();
 
     loop {
         let next_item = tokio::select! {
@@ -1546,22 +1909,36 @@ where
             });
         }
 
-        drain_complete_lines(&mut raw_buf, provider, &mut parse_line, &mut full_text, on_delta)?;
+        while let Some(pos) = raw_buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = raw_buf.drain(..=pos).collect();
+            let line_str = String::from_utf8_lossy(&line_bytes);
+            let trimmed = line_str.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            for delta in parse_line(trimmed, &mut tool_acc)? {
+                emit_stream_delta(&mut full_text, delta, provider, on_delta)?;
+            }
+        }
     }
 
     if !raw_buf.is_empty() {
         let line = String::from_utf8_lossy(&raw_buf);
         let trimmed = line.trim();
         if !trimmed.is_empty() {
-            for delta in parse_line(trimmed)? {
+            for delta in parse_line(trimmed, &mut tool_acc)? {
                 emit_stream_delta(&mut full_text, delta, provider, on_delta)?;
             }
         }
     }
 
-    Ok(full_text)
+    Ok(StreamResult {
+        text: full_text,
+        tool_calls: tool_acc.finish(),
+    })
 }
 
+#[cfg(test)]
 pub(crate) fn drain_complete_lines<P, F>(
     raw_buf: &mut Vec<u8>,
     provider: &str,
@@ -1736,7 +2113,15 @@ pub(crate) fn extract_error_message(body: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg(test)]
 pub(crate) fn parse_ollama_ndjson_line(line: &str) -> Result<Vec<StreamDelta>, CoreError> {
+    parse_ollama_ndjson_line_with_tools(line, &mut ToolCallAccumulator::default())
+}
+
+pub(crate) fn parse_ollama_ndjson_line_with_tools(
+    line: &str,
+    acc: &mut ToolCallAccumulator,
+) -> Result<Vec<StreamDelta>, CoreError> {
     let value: serde_json::Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => return Ok(Vec::new()),
@@ -1747,6 +2132,22 @@ pub(crate) fn parse_ollama_ndjson_line(line: &str) -> Result<Vec<StreamDelta>, C
             provider: "ollama".to_string(),
             message: err.to_string(),
         });
+    }
+
+    if let Some(calls) = value.pointer("/message/tool_calls").and_then(|v| v.as_array()) {
+        for call in calls {
+            let name = call
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let args = call
+                .pointer("/function/arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let id = call.get("id").and_then(|v| v.as_str()).map(str::to_string);
+            acc.push_complete(id, name, args);
+        }
     }
 
     let mut deltas = Vec::new();
@@ -1768,9 +2169,18 @@ pub(crate) fn parse_ollama_ndjson_line(line: &str) -> Result<Vec<StreamDelta>, C
     Ok(deltas)
 }
 
+#[cfg(test)]
 pub(crate) fn parse_openai_sse_line(
     line: &str,
     provider: &str,
+) -> Result<Vec<StreamDelta>, CoreError> {
+    parse_openai_sse_line_with_tools(line, provider, &mut ToolCallAccumulator::default())
+}
+
+pub(crate) fn parse_openai_sse_line_with_tools(
+    line: &str,
+    provider: &str,
+    acc: &mut ToolCallAccumulator,
 ) -> Result<Vec<StreamDelta>, CoreError> {
     let Some(data) = line.strip_prefix("data:").map(str::trim) else {
         return Ok(Vec::new());
@@ -1789,6 +2199,19 @@ pub(crate) fn parse_openai_sse_line(
             provider: provider.to_string(),
             message: err.to_string(),
         });
+    }
+
+    if let Some(tc_arr) = value
+        .pointer("/choices/0/delta/tool_calls")
+        .and_then(|v| v.as_array())
+    {
+        for tc in tc_arr {
+            let index = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let id = tc.get("id").and_then(|v| v.as_str());
+            let name = tc.pointer("/function/name").and_then(|v| v.as_str());
+            let args = tc.pointer("/function/arguments").and_then(|v| v.as_str());
+            acc.upsert_fragment(index, id, name, args);
+        }
     }
 
     let mut deltas = Vec::new();
@@ -1811,7 +2234,15 @@ pub(crate) fn parse_openai_sse_line(
     Ok(deltas)
 }
 
+#[cfg(test)]
 pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Vec<StreamDelta>, CoreError> {
+    parse_gemini_sse_line_with_tools(line, &mut ToolCallAccumulator::default())
+}
+
+pub(crate) fn parse_gemini_sse_line_with_tools(
+    line: &str,
+    acc: &mut ToolCallAccumulator,
+) -> Result<Vec<StreamDelta>, CoreError> {
     let Some(data) = line.strip_prefix("data:").map(str::trim) else {
         return Ok(Vec::new());
     };
@@ -1855,6 +2286,16 @@ pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Vec<StreamDelta>, Core
     let mut reasoning = String::new();
     let mut text_out = String::new();
     for part in parts {
+        if let Some(fc) = part.get("functionCall") {
+            let name = fc
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+            acc.push_complete(None, name, args);
+            continue;
+        }
         let Some(text) = part.get("text").and_then(|v| v.as_str()) else {
             continue;
         };
@@ -1878,9 +2319,18 @@ pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Vec<StreamDelta>, Core
     Ok(deltas)
 }
 
+#[cfg(test)]
 pub(crate) fn parse_anthropic_sse_line(
     line: &str,
     provider: &str,
+) -> Result<Vec<StreamDelta>, CoreError> {
+    parse_anthropic_sse_line_with_tools(line, provider, &mut ToolCallAccumulator::default())
+}
+
+pub(crate) fn parse_anthropic_sse_line_with_tools(
+    line: &str,
+    provider: &str,
+    acc: &mut ToolCallAccumulator,
 ) -> Result<Vec<StreamDelta>, CoreError> {
     let Some(data) = line.strip_prefix("data:").map(str::trim) else {
         return Ok(Vec::new());
@@ -1907,7 +2357,18 @@ pub(crate) fn parse_anthropic_sse_line(
         });
     }
 
-    if value.get("type").and_then(|v| v.as_str()) == Some("content_block_delta") {
+    let event_type = value.get("type").and_then(|v| v.as_str());
+    if event_type == Some("content_block_start")
+        && value.pointer("/content_block/type").and_then(|v| v.as_str()) == Some("tool_use")
+    {
+        let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let id = value.pointer("/content_block/id").and_then(|v| v.as_str());
+        let name = value.pointer("/content_block/name").and_then(|v| v.as_str());
+        acc.upsert_fragment(index, id, name, None);
+        return Ok(Vec::new());
+    }
+
+    if event_type == Some("content_block_delta") {
         let delta_type = value.pointer("/delta/type").and_then(|v| v.as_str());
         if delta_type == Some("text_delta") {
             if let Some(text) = value
@@ -1925,6 +2386,10 @@ pub(crate) fn parse_anthropic_sse_line(
             {
                 return Ok(vec![StreamDelta::Reasoning(thinking.to_string())]);
             }
+        } else if delta_type == Some("input_json_delta") {
+            let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let partial = value.pointer("/delta/partial_json").and_then(|v| v.as_str());
+            acc.upsert_fragment(index, None, None, partial);
         }
     }
 
@@ -2262,5 +2727,72 @@ mod tests {
         let std_body = build_openai_compat_body(&openai_std, vec![]);
         assert!(std_body.get("temperature").is_some());
         assert!(std_body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn parses_native_tool_calls_across_all_four_providers() {
+        // 1. OpenAI-compatible streamed parallel tool_calls
+        let mut oai_acc = ToolCallAccumulator::default();
+        parse_openai_sse_line_with_tools(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"read_file","arguments":"{\"path\":"}},{"index":1,"id":"call_b","type":"function","function":{"name":"find_files","arguments":"{\"pattern\":\"*.ts\"}"}}]}}]}"#,
+            "openai",
+            &mut oai_acc,
+        )
+        .unwrap();
+        parse_openai_sse_line_with_tools(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"README.md\"}"}}]}}]}"#,
+            "openai",
+            &mut oai_acc,
+        )
+        .unwrap();
+        let oai_calls = oai_acc.finish();
+        assert_eq!(oai_calls.len(), 2);
+        assert_eq!(oai_calls[0].id, "call_a");
+        assert_eq!(oai_calls[0].name, "read_file");
+        assert_eq!(oai_calls[0].arguments["path"], "README.md");
+        assert_eq!(oai_calls[1].name, "find_files");
+
+        // 2. Gemini SSE functionCall
+        let mut gem_acc = ToolCallAccumulator::default();
+        parse_gemini_sse_line_with_tools(
+            r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"search_files","args":{"query":"hello"}}}]}}]}"#,
+            &mut gem_acc,
+        )
+        .unwrap();
+        let gem_calls = gem_acc.finish();
+        assert_eq!(gem_calls.len(), 1);
+        assert_eq!(gem_calls[0].name, "search_files");
+        assert_eq!(gem_calls[0].arguments["query"], "hello");
+
+        // 3. Anthropic SSE tool_use + input_json_delta
+        let mut ant_acc = ToolCallAccumulator::default();
+        parse_anthropic_sse_line_with_tools(
+            r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"edit_file","input":{}}}"#,
+            "anthropic",
+            &mut ant_acc,
+        )
+        .unwrap();
+        parse_anthropic_sse_line_with_tools(
+            r#"data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\",\"old_text\":\"x\",\"new_text\":\"y\"}"}}"#,
+            "anthropic",
+            &mut ant_acc,
+        )
+        .unwrap();
+        let ant_calls = ant_acc.finish();
+        assert_eq!(ant_calls.len(), 1);
+        assert_eq!(ant_calls[0].id, "toolu_1");
+        assert_eq!(ant_calls[0].name, "edit_file");
+        assert_eq!(ant_calls[0].arguments["path"], "a.txt");
+
+        // 4. Ollama NDJSON message.tool_calls
+        let mut oll_acc = ToolCallAccumulator::default();
+        parse_ollama_ndjson_line_with_tools(
+            r#"{"model":"qwen3","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"list_dir","arguments":{"path":"."}}}]},"done":false}"#,
+            &mut oll_acc,
+        )
+        .unwrap();
+        let oll_calls = oll_acc.finish();
+        assert_eq!(oll_calls.len(), 1);
+        assert_eq!(oll_calls[0].name, "list_dir");
     }
 }

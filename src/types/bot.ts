@@ -118,12 +118,13 @@ export type ChatRole = "system" | "user" | "assistant";
 
 export type ToolRiskLevel = "low" | "medium" | "high";
 
-export type ApprovalDecision = "approve_once" | "allow_session" | "deny";
+export type ApprovalDecision = "approve_once" | "allow_session" | "allow_task_edits" | "deny";
 
 export type ApprovalOutcome =
   | "auto_allowed"
   | "approved_once"
   | "allowed_session"
+  | "allowed_task"
   | "denied"
   | "blocked"
   | "queued";
@@ -265,6 +266,7 @@ export interface ToolApprovalRequest {
   arguments_preview: string;
   risk_level: ToolRiskLevel;
   allow_session_option: boolean;
+  allow_task_edits_option?: boolean;
 }
 
 export interface ToolApprovalClearedEvent {

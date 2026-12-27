@@ -126,6 +126,7 @@ pub fn run() {
             commands::resolve_tool_approval,
             commands::load_audit_log,
             commands::verify_directory_path,
+            commands::open_workspace_path,
             commands::get_daemon_status,
             commands::start_daemon,
             commands::stop_daemon,

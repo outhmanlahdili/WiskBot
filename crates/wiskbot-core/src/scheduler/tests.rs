@@ -426,7 +426,7 @@ async fn caught_up_write_and_followup_command_each_need_separate_approval() {
     assert_eq!(second.run_id, first.run_id);
     assert_eq!(
         s.routine_state(&cfg).unwrap().routines["brief"].remaining_tool_turns,
-        4
+        MAX_HEADLESS_TOOL_TURNS - 2
     );
     h.resolve("wisk", &second.request_id, ApprovalDecision::Deny)
         .await

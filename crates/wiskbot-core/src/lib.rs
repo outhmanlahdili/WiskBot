@@ -59,8 +59,9 @@ pub use providers::{
     default_base_url_for_provider, default_model_for_provider, display_name_for_provider,
     env_api_key_for_provider, is_builtin_provider, official_host_for_provider,
     provider_requires_api_key, resolve_and_validate_provider_url, stream_chat,
-    stream_chat_with_events, BuiltinProviderSpec, ProviderApiFormat, ProviderCategory,
-    ProviderHealth, ProviderMessage, ProviderRequestConfig, StreamDelta, KNOWN_PROVIDERS,
+    stream_chat_turn, stream_chat_with_events, BuiltinProviderSpec, ProviderApiFormat,
+    ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, StreamDelta,
+    StreamResult, KNOWN_PROVIDERS,
 };
 pub use schedule::{
     describe_schedule, is_routine_due, next_run_after, parse_schedule_expr, validate_routine,
@@ -68,9 +69,10 @@ pub use schedule::{
 };
 pub use storage::BotStore;
 pub use tools::{
-    evaluate_tool_policy, execute_command_tool, execute_sync_tool, execute_tool,
-    parse_tool_call_from_response, resolve_scoped_path, strip_verbatim_prefix,
-    verify_workspace_root, verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome,
-    ParsedToolResponse, PolicyVerdict, ToolCall, ToolCallRecord, ToolRiskLevel,
+    builtin_tool_specs, evaluate_tool_policy, evaluate_tool_policy_with_task,
+    execute_command_tool, execute_sync_tool, execute_tool, parse_tool_call_from_response,
+    resolve_scoped_path, strip_verbatim_prefix, verify_workspace_root,
+    verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, NativeToolCall,
+    ParsedToolResponse, PolicyVerdict, ToolCall, ToolCallRecord, ToolRiskLevel, ToolSpec,
 };
 pub use validation::{sanitize_bot_id, validate_base_url, validate_bot_id, validate_model_id};

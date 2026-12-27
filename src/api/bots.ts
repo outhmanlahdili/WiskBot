@@ -213,6 +213,18 @@ export async function verifyDirectoryPath(path: string): Promise<DirectoryCheckR
   return invoke<DirectoryCheckResult>("verify_directory_path", { path });
 }
 
+export async function openWorkspacePath(
+  botId: string,
+  relativePath: string,
+  reveal = false,
+): Promise<void> {
+  return invoke<void>("open_workspace_path", {
+    botId,
+    relativePath,
+    reveal,
+  });
+}
+
 export async function loadAuditLog(botId: string): Promise<AuditEntry[]> {
   return invoke<AuditEntry[]>("load_audit_log", { botId });
 }

@@ -6,6 +6,7 @@ import {
   FileEdit,
   FileText,
   FolderOpen,
+  Search,
   ShieldAlert,
   Terminal,
   X,
@@ -28,12 +29,18 @@ function toolMeta(tool: string): { label: string; icon: typeof Terminal } {
   switch (tool) {
     case "write_file":
       return { label: "Write file", icon: FileEdit };
+    case "edit_file":
+      return { label: "Edit file", icon: FileEdit };
     case "run_command":
       return { label: "Run command", icon: Terminal };
     case "read_file":
       return { label: "Read file", icon: FileText };
     case "list_dir":
       return { label: "List folder", icon: FolderOpen };
+    case "find_files":
+      return { label: "Find files", icon: Search };
+    case "search_files":
+      return { label: "Search files", icon: Search };
     case "update_memory":
       return { label: "Update MEMORY.md", icon: Brain };
     default:
@@ -64,7 +71,7 @@ function parseApprovalPreview(
     return { subtitle: null, body: trimmed };
   }
 
-  if (tool === "write_file") {
+  if (tool === "write_file" || tool === "edit_file") {
     if (sep >= 0) {
       const header = trimmed.slice(0, sep).trim();
       const match = header.match(/^Path:\s*(.+)$/i);
@@ -188,6 +195,19 @@ export function ApprovalCard({
             onClick={() => void onDecide(request.request_id, request.bot_id, "allow_session")}
           >
             {sessionLabel}
+          </Button>
+        )}
+
+        {!request.allow_session_option && request.allow_task_edits_option && (
+          <Button
+            type="button"
+            size="md"
+            variant="ghost"
+            disabled={submitting}
+            className="mr-auto"
+            onClick={() => void onDecide(request.request_id, request.bot_id, "allow_task_edits")}
+          >
+            Allow edits (this task)
           </Button>
         )}
 

@@ -11,24 +11,23 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use wiskbot_core::history::Reaction;
 use wiskbot_core::{
-    api_format_for_provider, category_for_provider,
+    api_format_for_provider, builtin_tool_specs, category_for_provider,
     check_provider_health_with_options as core_check_provider_health_with_options,
     compute_context_budget, curated_models_for_provider, default_base_url_for_provider,
     default_model_for_provider, describe_schedule, display_name_for_provider,
-    evaluate_tool_policy, execute_command_tool, execute_sync_tool, is_builtin_provider,
-    next_run_after, parse_schedule_expr, parse_tool_call_from_response,
+    evaluate_tool_policy, evaluate_tool_policy_with_task, execute_command_tool, execute_sync_tool,
+    is_builtin_provider, next_run_after, parse_schedule_expr, parse_tool_call_from_response,
     prepare_chat, provider_requires_api_key, resolve_and_validate_provider_url,
-    stream_chat_with_events, strip_verbatim_prefix, validate_bot_id, validate_model_id,
-    validate_request_id,
-    verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, AuditEntry, BotDetails,
-    BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
-    CreateBotRequest, CustomProviderConfig, DaemonBotStatus, DaemonRoutineStatus,
-    DaemonStatusResponse, ErrorPayload, ExecutionTarget, PolicyVerdict, ProviderApiFormat,
-    ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, ProviderStore,
-    QueuedApproval, ResolveQueuedApprovalResponse, ScheduleValidationResult, StreamDelta,
-    ToolCallRecord,
-    ToolRiskLevel, TriggerRunResponse, UpdateBotConfigRequest, UpsertCustomProviderRequest,
-    WorkspaceInfo, KNOWN_PROVIDERS,
+    resolve_scoped_path, stream_chat_turn, strip_verbatim_prefix, validate_bot_id,
+    validate_model_id, validate_request_id, verify_workspace_root_with_data_dir, ApprovalDecision,
+    ApprovalOutcome, AuditEntry, BotDetails, BotLoadStatus, BotStore, BotSummary, ChatMessage,
+    ChatRole, ContextBudget, CoreError, CreateBotRequest, CustomProviderConfig, DaemonBotStatus,
+    DaemonRoutineStatus, DaemonStatusResponse, ErrorPayload, ExecutionTarget, NativeToolCall,
+    PolicyVerdict, ProviderApiFormat, ProviderCategory, ProviderHealth, ProviderMessage,
+    ProviderRequestConfig, ProviderStore, QueuedApproval, ResolveQueuedApprovalResponse,
+    ScheduleValidationResult, StreamDelta, ToolCall, ToolCallRecord, ToolRiskLevel, ToolSpec,
+    TriggerRunResponse, UpdateBotConfigRequest, UpsertCustomProviderRequest, WorkspaceInfo,
+    KNOWN_PROVIDERS,
 };
 
 use crate::daemon_client::{
@@ -45,7 +44,7 @@ static APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 static TOOL_RECORD_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_API_KEY_BYTES: usize = 512;
-const MAX_TOOL_TURNS: usize = 6;
+const MAX_TOOL_TURNS: usize = 25;
 const APPROVAL_TIMEOUT_SECS: u64 = 300;
 const MAX_HISTORY_TOOL_OUTPUT_CHARS: usize = 16_384;
 
@@ -110,6 +109,7 @@ struct ToolApprovalRequiredEvent {
     arguments_preview: String,
     risk_level: ToolRiskLevel,
     allow_session_option: bool,
+    allow_task_edits_option: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -553,6 +553,83 @@ pub async fn verify_directory_path(
 }
 
 #[tauri::command]
+pub async fn open_workspace_path(
+    bot_id: String,
+    relative_path: String,
+    reveal: bool,
+    state: State<'_, AppState>,
+) -> Result<(), ErrorPayload> {
+    validate_bot_id(&bot_id).map_err(ErrorPayload::from)?;
+    let trimmed = relative_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(ErrorPayload {
+            code: "VALIDATION_ERROR".to_string(),
+            message: "Path cannot be empty".to_string(),
+            details: None,
+        });
+    }
+    let data_dir = state.data_dir.clone();
+    let target = with_store(Arc::clone(&state.store), move |store| {
+        let details = store.get_bot(&bot_id).map_err(ErrorPayload::from)?;
+        let root_str = details
+            .config
+            .and_then(|c| c.permissions.allowed_root)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ErrorPayload {
+                code: "NO_WORKSPACE".to_string(),
+                message: "No Allowed Workspace Folder is configured for this bot.".to_string(),
+                details: None,
+            })?;
+        let verified_root =
+            verify_workspace_root_with_data_dir(&root_str, Some(&data_dir)).map_err(ErrorPayload::from)?;
+        let scoped = resolve_scoped_path(&verified_root, &trimmed, true, false)
+            .map_err(ErrorPayload::from)?;
+        Ok::<_, ErrorPayload>(strip_verbatim_prefix(&scoped))
+    })
+    .await?;
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), ErrorPayload> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut cmd = if reveal {
+                let mut c = std::process::Command::new("explorer.exe");
+                c.arg(format!("/select,{}", target.display()));
+                c
+            } else {
+                let mut c = std::process::Command::new("cmd");
+                c.args(["/C", "start", "", &target.to_string_lossy()]);
+                c.creation_flags(CREATE_NO_WINDOW);
+                c
+            };
+            cmd.spawn().map_err(|e| ErrorPayload {
+                code: "OPEN_FAILED".to_string(),
+                message: format!("Could not open workspace path: {e}"),
+                details: None,
+            })?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target, reveal);
+            Err(ErrorPayload {
+                code: "UNSUPPORTED".to_string(),
+                message: "Opening workspace files is only supported on Windows in v1.".to_string(),
+                details: None,
+            })
+        }
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to open path: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
 pub async fn get_provider_settings(
     state: State<'_, AppState>,
 ) -> Result<Vec<ProviderSettingsSummary>, ErrorPayload> {
@@ -890,6 +967,8 @@ fn room_tools_require_individual_approval_and_cannot_edit_memory() {
     use wiskbot_core::ToolCall;
     let read = ToolCall::ReadFile {
         path: "notes.txt".into(),
+        start_line: None,
+        end_line: None,
     };
     let shell = ToolCall::RunCommand {
         command: "echo example".into(),
@@ -1105,6 +1184,7 @@ pub async fn send_chat_message(
         let mut last_turn_text = String::new();
         let mut final_text = String::new();
         let mut loop_error: Option<CoreError> = None;
+        let mut task_edits_allowed = false;
 
         for turn in 0..MAX_TOOL_TURNS {
             if cancel_token.is_cancelled() {
@@ -1122,13 +1202,37 @@ pub async fn send_chat_message(
                 );
             }
 
+            let bot_id_specs = bot_id_bg.clone();
+            let in_room = room_turn.is_some();
+            let tool_specs: Vec<ToolSpec> = match with_store(Arc::clone(&store_bg), move |store| {
+                let details = store.get_bot(&bot_id_specs).map_err(ErrorPayload::from)?;
+                Ok::<_, ErrorPayload>(
+                    details
+                        .config
+                        .map(|c| {
+                            let mut perms = c.permissions;
+                            if in_room {
+                                perms.update_memory = wiskbot_core::PermissionMode::Deny;
+                            }
+                            builtin_tool_specs(&perms)
+                        })
+                        .unwrap_or_default(),
+                )
+            })
+            .await
+            {
+                Ok(specs) => specs,
+                Err(_) => Vec::new(),
+            };
+
             let mut turn_accumulated = String::new();
             let bot_chunks = bot_id_bg.clone();
             let stream_chunks = stream_id_bg.clone();
 
-            let stream_res = stream_chat_with_events(
+            let stream_res = stream_chat_turn(
                 &req_cfg,
                 &conversation_messages,
+                &tool_specs,
                 cancel_token.clone(),
                 |event| match event {
                     StreamDelta::Text(delta) => {
@@ -1158,13 +1262,14 @@ pub async fn send_chat_message(
             )
             .await;
 
-            let turn_output = match stream_res {
-                Ok(text) => {
-                    if text.is_empty() {
+            let (turn_output, native_calls) = match stream_res {
+                Ok(res) => {
+                    let text = if res.text.is_empty() {
                         turn_accumulated
                     } else {
-                        text
-                    }
+                        res.text
+                    };
+                    (text, res.tool_calls)
                 }
                 Err(err) => {
                     last_turn_text = turn_accumulated;
@@ -1173,12 +1278,30 @@ pub async fn send_chat_message(
                 }
             };
 
-            match parse_tool_call_from_response(&turn_output) {
-                Ok(None) => {
-                    final_text = turn_output;
+            // Normalize this turn into either native parallel tool calls or a single fenced fallback.
+            enum TurnAction {
+                FinalAnswer(String),
+                NativeBatch(Vec<NativeToolCall>),
+                FencedSingle(wiskbot_core::ParsedToolResponse),
+                FencedError(CoreError),
+            }
+
+            let action = if !native_calls.is_empty() {
+                TurnAction::NativeBatch(native_calls)
+            } else {
+                match parse_tool_call_from_response(&turn_output) {
+                    Ok(None) => TurnAction::FinalAnswer(turn_output.clone()),
+                    Ok(Some(parsed)) => TurnAction::FencedSingle(parsed),
+                    Err(e) => TurnAction::FencedError(e),
+                }
+            };
+
+            match action {
+                TurnAction::FinalAnswer(text) => {
+                    final_text = text;
                     break;
                 }
-                Err(validation_err) => {
+                TurnAction::FencedError(validation_err) => {
                     let record = ToolCallRecord {
                         id: format!(
                             "tool_{}",
@@ -1207,23 +1330,513 @@ pub async fn send_chat_message(
                             record,
                         },
                     );
-                    conversation_messages.push(ProviderMessage {
-                        role: ChatRole::Assistant,
-                        content: turn_output,
-                    });
-                    conversation_messages.push(ProviderMessage {
-                        role: ChatRole::User,
-                        content: format!(
+                    conversation_messages
+                        .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                    conversation_messages.push(ProviderMessage::text(
+                        ChatRole::User,
+                        format!(
                             "[Tool Error] {validation_err}. Please fix the tool call or answer directly."
                         ),
-                    });
+                    ));
                 }
-                Ok(Some(parsed)) => {
+                TurnAction::NativeBatch(batch) => {
+                    conversation_messages.push(ProviderMessage::assistant_tool_calls(
+                        turn_output.clone(),
+                        batch.clone(),
+                    ));
+
+                    let mut aborted = false;
+                    for native in batch {
+                        let call = match ToolCall::from_native(&native.name, native.arguments) {
+                            Ok(c) => c,
+                            Err(validation_err) => {
+                                let record = ToolCallRecord {
+                                    id: format!(
+                                        "tool_{}",
+                                        TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
+                                    ),
+                                    tool: "invalid_tool_call".to_string(),
+                                    arguments_preview: format!(
+                                        "Invalid arguments for {}",
+                                        native.name
+                                    ),
+                                    risk_level: ToolRiskLevel::Low,
+                                    decision: ApprovalOutcome::Blocked,
+                                    ok: false,
+                                    output: validation_err.to_string(),
+                                };
+                                let _ = log_audit_async(
+                                    Arc::clone(&store_bg),
+                                    bot_id_bg.clone(),
+                                    &record,
+                                    "blocked",
+                                )
+                                .await;
+                                collected_tools.push(record.clone());
+                                let _ = events.emit(
+                                    "chat-tool-event",
+                                    ChatToolEvent {
+                                        stream_id: stream_id_bg.clone(),
+                                        bot_id: bot_id_bg.clone(),
+                                        record,
+                                    },
+                                );
+                                conversation_messages.push(ProviderMessage::tool_result(
+                                    native.id,
+                                    native.name,
+                                    format!("[Tool Error] {validation_err}"),
+                                ));
+                                continue;
+                            }
+                        };
+
+                        let tool_name = call.name().to_string();
+                        let args_preview = call.arguments_preview();
+                        let risk_level = call.risk_level();
+
+                        let bot_id_perm = bot_id_bg.clone();
+                        let fresh_perms = match with_store(Arc::clone(&store_bg), move |store| {
+                            let details = store.get_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
+                            details
+                                .config
+                                .map(|c| c.permissions)
+                                .ok_or_else(|| ErrorPayload {
+                                    code: "INVALID_CONFIG".to_string(),
+                                    message: "Bot config.json is invalid".to_string(),
+                                    details: None,
+                                })
+                        })
+                        .await
+                        {
+                            Ok(p) => p,
+                            Err(e) => {
+                                loop_error = Some(CoreError::Validation(e.message));
+                                aborted = true;
+                                break;
+                            }
+                        };
+
+                        let session_reads_allowed = session_reads_bg
+                            .lock()
+                            .map(|s| s.contains(&bot_id_bg))
+                            .unwrap_or(false);
+
+                        let verdict = evaluate_tool_policy_with_task(
+                            &call,
+                            &fresh_perms,
+                            session_reads_allowed,
+                            task_edits_allowed && room_turn.is_none(),
+                        );
+                        let verdict = if room_turn.is_some() {
+                            room_policy(&call, verdict)
+                        } else {
+                            verdict
+                        };
+
+                        let outcome = match verdict {
+                            PolicyVerdict::AutoAllow => {
+                                if call.is_workspace_edit() && task_edits_allowed {
+                                    ApprovalOutcome::AllowedTask
+                                } else {
+                                    ApprovalOutcome::AutoAllowed
+                                }
+                            }
+                            PolicyVerdict::Deny { reason } => {
+                                let record = ToolCallRecord {
+                                    id: format!(
+                                        "tool_{}",
+                                        TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
+                                    ),
+                                    tool: tool_name.clone(),
+                                    arguments_preview: args_preview.clone(),
+                                    risk_level,
+                                    decision: ApprovalOutcome::Blocked,
+                                    ok: false,
+                                    output: reason.clone(),
+                                };
+                                let _ = log_audit_async(
+                                    Arc::clone(&store_bg),
+                                    bot_id_bg.clone(),
+                                    &record,
+                                    "blocked",
+                                )
+                                .await;
+                                collected_tools.push(record.clone());
+                                let _ = events.emit(
+                                    "chat-tool-event",
+                                    ChatToolEvent {
+                                        stream_id: stream_id_bg.clone(),
+                                        bot_id: bot_id_bg.clone(),
+                                        record,
+                                    },
+                                );
+                                conversation_messages.push(ProviderMessage::tool_result(
+                                    native.id,
+                                    tool_name,
+                                    format!("[Tool Blocked] {reason}"),
+                                ));
+                                continue;
+                            }
+                            PolicyVerdict::RequireApproval {
+                                allow_session_option,
+                            } => {
+                                let seq = APPROVAL_SEQ.fetch_add(1, Ordering::Relaxed);
+                                let nanos = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_nanos())
+                                    .unwrap_or(0);
+                                let req_id = format!("appr_{nanos:x}_{seq}");
+                                let (tx, rx) = oneshot::channel::<ApprovalDecision>();
+                                if let Ok(mut guard) = approvals_bg.lock() {
+                                    guard.insert(
+                                        req_id.clone(),
+                                        PendingApproval {
+                                            bot_id: bot_id_bg.clone(),
+                                            stream_id: stream_id_bg.clone(),
+                                            tx,
+                                        },
+                                    );
+                                }
+
+                                let allow_task_edits_option =
+                                    room_turn.is_none() && call.is_workspace_edit();
+
+                                let _ = events.emit(
+                                    "tool-approval-required",
+                                    ToolApprovalRequiredEvent {
+                                        request_id: req_id.clone(),
+                                        stream_id: stream_id_bg.clone(),
+                                        bot_id: bot_id_bg.clone(),
+                                        tool: tool_name.clone(),
+                                        arguments_preview: args_preview.clone(),
+                                        risk_level,
+                                        allow_session_option,
+                                        allow_task_edits_option,
+                                    },
+                                );
+
+                                crate::tray::notify_hidden_chat(
+                                    &app,
+                                    wiskbot_core::run_state::Status::AwaitingApproval,
+                                );
+                                let decision_res = tokio::select! {
+                                    biased;
+                                    _ = cancel_token.cancelled() => {
+                                        if let Ok(mut guard) = approvals_bg.lock() {
+                                            guard.remove(&req_id);
+                                        }
+                                        let _ = events.emit(
+                                            "tool-approval-cleared",
+                                            ToolApprovalClearedEvent {
+                                                request_id: req_id,
+                                                bot_id: bot_id_bg.clone(),
+                                            },
+                                        );
+                                        last_turn_text = turn_output.clone();
+                                        loop_error = Some(CoreError::Cancelled);
+                                        aborted = true;
+                                        break;
+                                    }
+                                    _ = tokio::time::sleep(Duration::from_secs(APPROVAL_TIMEOUT_SECS)) => {
+                                        if let Ok(mut guard) = approvals_bg.lock() {
+                                            guard.remove(&req_id);
+                                        }
+                                        Ok(ApprovalDecision::Deny)
+                                    }
+                                    res = rx => res,
+                                };
+
+                                let _ = events.emit(
+                                    "tool-approval-cleared",
+                                    ToolApprovalClearedEvent {
+                                        request_id: req_id,
+                                        bot_id: bot_id_bg.clone(),
+                                    },
+                                );
+
+                                if cancel_token.is_cancelled() {
+                                    last_turn_text = turn_output.clone();
+                                    loop_error = Some(CoreError::Cancelled);
+                                    aborted = true;
+                                    break;
+                                }
+
+                                match decision_res {
+                                    Ok(ApprovalDecision::ApproveOnce) => {
+                                        ApprovalOutcome::ApprovedOnce
+                                    }
+                                    Ok(ApprovalDecision::AllowSession)
+                                        if room_turn.is_some() =>
+                                    {
+                                        ApprovalOutcome::Denied
+                                    }
+                                    Ok(ApprovalDecision::AllowSession) if call.is_read_only() => {
+                                        if let Ok(mut s) = session_reads_bg.lock() {
+                                            s.insert(bot_id_bg.clone());
+                                        }
+                                        ApprovalOutcome::AllowedSession
+                                    }
+                                    Ok(ApprovalDecision::AllowTaskEdits)
+                                        if room_turn.is_none() && call.is_workspace_edit() =>
+                                    {
+                                        task_edits_allowed = true;
+                                        ApprovalOutcome::AllowedTask
+                                    }
+                                    Ok(ApprovalDecision::AllowTaskEdits) => ApprovalOutcome::Denied,
+                                    Ok(ApprovalDecision::AllowSession) => {
+                                        ApprovalOutcome::ApprovedOnce
+                                    }
+                                    Ok(ApprovalDecision::Deny) | Err(_) => ApprovalOutcome::Denied,
+                                }
+                            }
+                        };
+
+                        if outcome == ApprovalOutcome::Denied {
+                            let record = ToolCallRecord {
+                                id: format!(
+                                    "tool_{}",
+                                    TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
+                                ),
+                                tool: tool_name.clone(),
+                                arguments_preview: args_preview.clone(),
+                                risk_level,
+                                decision: ApprovalOutcome::Denied,
+                                ok: false,
+                                output: "User denied this action (or approval timed out)."
+                                    .to_string(),
+                            };
+                            let _ = log_audit_async(
+                                Arc::clone(&store_bg),
+                                bot_id_bg.clone(),
+                                &record,
+                                "denied",
+                            )
+                            .await;
+                            collected_tools.push(record.clone());
+                            let _ = events.emit(
+                                "chat-tool-event",
+                                ChatToolEvent {
+                                    stream_id: stream_id_bg.clone(),
+                                    bot_id: bot_id_bg.clone(),
+                                    record,
+                                },
+                            );
+                            conversation_messages.push(ProviderMessage::tool_result(
+                                native.id,
+                                tool_name,
+                                "[Tool Denied] The user denied permission. Respect their decision and continue without executing this action.".to_string(),
+                            ));
+                            continue;
+                        }
+
+                        if cancel_token.is_cancelled() {
+                            last_turn_text = turn_output.clone();
+                            loop_error = Some(CoreError::Cancelled);
+                            aborted = true;
+                            break;
+                        }
+
+                        let bot_id_recheck = bot_id_bg.clone();
+                        let latest_perms = match with_store(Arc::clone(&store_bg), move |store| {
+                            let details =
+                                store.get_bot(&bot_id_recheck).map_err(ErrorPayload::from)?;
+                            details
+                                .config
+                                .map(|c| c.permissions)
+                                .ok_or_else(|| ErrorPayload {
+                                    code: "INVALID_CONFIG".to_string(),
+                                    message: "Bot config.json is invalid".to_string(),
+                                    details: None,
+                                })
+                        })
+                        .await
+                        {
+                            Ok(p) => p,
+                            Err(e) => {
+                                loop_error = Some(CoreError::Validation(e.message));
+                                aborted = true;
+                                break;
+                            }
+                        };
+
+                        if let PolicyVerdict::Deny { reason } =
+                            evaluate_tool_policy(&call, &latest_perms, false)
+                        {
+                            let record = ToolCallRecord {
+                                id: format!(
+                                    "tool_{}",
+                                    TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
+                                ),
+                                tool: tool_name.clone(),
+                                arguments_preview: args_preview.clone(),
+                                risk_level,
+                                decision: ApprovalOutcome::Blocked,
+                                ok: false,
+                                output: reason.clone(),
+                            };
+                            let _ = log_audit_async(
+                                Arc::clone(&store_bg),
+                                bot_id_bg.clone(),
+                                &record,
+                                "blocked",
+                            )
+                            .await;
+                            collected_tools.push(record.clone());
+                            let _ = events.emit(
+                                "chat-tool-event",
+                                ChatToolEvent {
+                                    stream_id: stream_id_bg.clone(),
+                                    bot_id: bot_id_bg.clone(),
+                                    record,
+                                },
+                            );
+                            conversation_messages.push(ProviderMessage::tool_result(
+                                native.id,
+                                tool_name,
+                                format!("[Tool Blocked] {reason}"),
+                            ));
+                            continue;
+                        }
+
+                        let allowed_root = latest_perms
+                            .allowed_root
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from);
+
+                        let exec_res = match &call {
+                            ToolCall::RunCommand { command } => {
+                                execute_command_tool(
+                                    command,
+                                    allowed_root.as_deref(),
+                                    Some(data_dir_bg.as_path()),
+                                    cancel_token.clone(),
+                                )
+                                .await
+                            }
+                            _ => {
+                                let call_clone = call.clone();
+                                let bot_clone = bot_id_bg.clone();
+                                let cancel_clone = cancel_token.clone();
+                                let data_dir_clone = data_dir_bg.clone();
+                                let root_clone = allowed_root.clone();
+
+                                with_store(Arc::clone(&store_bg), move |store| {
+                                    execute_sync_tool(
+                                        &call_clone,
+                                        root_clone.as_deref(),
+                                        Some(data_dir_clone.as_path()),
+                                        &bot_clone,
+                                        store,
+                                        &cancel_clone,
+                                    )
+                                    .map_err(ErrorPayload::from)
+                                })
+                                .await
+                                .map_err(|ep| {
+                                    if ep.code == "CANCELLED" {
+                                        CoreError::Cancelled
+                                    } else {
+                                        CoreError::Validation(ep.message)
+                                    }
+                                })
+                            }
+                        };
+
+                        if let Err(CoreError::Cancelled) = exec_res {
+                            let cancelled_rec = ToolCallRecord {
+                                id: format!(
+                                    "tool_{}",
+                                    TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
+                                ),
+                                tool: tool_name.clone(),
+                                arguments_preview: args_preview,
+                                risk_level,
+                                decision: outcome,
+                                ok: false,
+                                output: "Tool execution cancelled by user.".to_string(),
+                            };
+                            let _ = log_audit_async(
+                                Arc::clone(&store_bg),
+                                bot_id_bg.clone(),
+                                &cancelled_rec,
+                                "cancelled",
+                            )
+                            .await;
+                            last_turn_text = turn_output.clone();
+                            loop_error = Some(CoreError::Cancelled);
+                            aborted = true;
+                            break;
+                        }
+
+                        let (ok, raw_output_text) = match exec_res {
+                            Ok(out) => (true, out),
+                            Err(e) => (false, e.to_string()),
+                        };
+
+                        let record = ToolCallRecord {
+                            id: format!(
+                                "tool_{}",
+                                TOOL_RECORD_SEQ.fetch_add(1, Ordering::Relaxed)
+                            ),
+                            tool: tool_name.clone(),
+                            arguments_preview: args_preview,
+                            risk_level,
+                            decision: outcome,
+                            ok,
+                            output: truncate_for_history(&raw_output_text),
+                        };
+
+                        if let Err(audit_err) = log_audit_async(
+                            Arc::clone(&store_bg),
+                            bot_id_bg.clone(),
+                            &record,
+                            if ok { "success" } else { "error" },
+                        )
+                        .await
+                        {
+                            let _ = events.emit(
+                                "chat-stream-error",
+                                ChatStreamErrorEvent {
+                                    stream_id: stream_id_bg.clone(),
+                                    bot_id: bot_id_bg.clone(),
+                                    error: audit_err,
+                                    partial_message: None,
+                                    context_budget: None,
+                                },
+                            );
+                        }
+
+                        collected_tools.push(record.clone());
+                        let _ = events.emit(
+                            "chat-tool-event",
+                            ChatToolEvent {
+                                stream_id: stream_id_bg.clone(),
+                                bot_id: bot_id_bg.clone(),
+                                record,
+                            },
+                        );
+
+                        conversation_messages.push(ProviderMessage::tool_result(
+                            native.id,
+                            tool_name,
+                            format!(
+                                "[{}] {raw_output_text}",
+                                if ok { "success" } else { "error" }
+                            ),
+                        ));
+                    }
+
+                    if aborted {
+                        break;
+                    }
+                }
+                TurnAction::FencedSingle(parsed) => {
                     let tool_name = parsed.call.name().to_string();
                     let args_preview = parsed.call.arguments_preview();
                     let risk_level = parsed.call.risk_level();
 
-                    // Load fresh bot permissions from disk before policy evaluation.
                     let bot_id_perm = bot_id_bg.clone();
                     let fresh_perms = match with_store(Arc::clone(&store_bg), move |store| {
                         let details = store.get_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
@@ -1250,10 +1863,11 @@ pub async fn send_chat_message(
                         .map(|s| s.contains(&bot_id_bg))
                         .unwrap_or(false);
 
-                    let verdict = evaluate_tool_policy(
+                    let verdict = evaluate_tool_policy_with_task(
                         &parsed.call,
                         &fresh_perms,
                         session_reads_allowed,
+                        task_edits_allowed && room_turn.is_none(),
                     );
 
                     let verdict = if room_turn.is_some() {
@@ -1262,7 +1876,13 @@ pub async fn send_chat_message(
                         verdict
                     };
                     let outcome = match verdict {
-                        PolicyVerdict::AutoAllow => ApprovalOutcome::AutoAllowed,
+                        PolicyVerdict::AutoAllow => {
+                            if parsed.call.is_workspace_edit() && task_edits_allowed {
+                                ApprovalOutcome::AllowedTask
+                            } else {
+                                ApprovalOutcome::AutoAllowed
+                            }
+                        }
                         PolicyVerdict::Deny { reason } => {
                             let record = ToolCallRecord {
                                 id: format!(
@@ -1292,14 +1912,12 @@ pub async fn send_chat_message(
                                     record,
                                 },
                             );
-                            conversation_messages.push(ProviderMessage {
-                                role: ChatRole::Assistant,
-                                content: turn_output,
-                            });
-                            conversation_messages.push(ProviderMessage {
-                                role: ChatRole::User,
-                                content: format!("[Tool Blocked: {tool_name}] {reason}"),
-                            });
+                            conversation_messages
+                                .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                            conversation_messages.push(ProviderMessage::text(
+                                ChatRole::User,
+                                format!("[Tool Blocked: {tool_name}] {reason}"),
+                            ));
                             continue;
                         }
                         PolicyVerdict::RequireApproval {
@@ -1323,6 +1941,9 @@ pub async fn send_chat_message(
                                 );
                             }
 
+                            let allow_task_edits_option =
+                                room_turn.is_none() && parsed.call.is_workspace_edit();
+
                             let _ = events.emit(
                                 "tool-approval-required",
                                 ToolApprovalRequiredEvent {
@@ -1333,10 +1954,14 @@ pub async fn send_chat_message(
                                     arguments_preview: args_preview.clone(),
                                     risk_level,
                                     allow_session_option,
+                                    allow_task_edits_option,
                                 },
                             );
 
-                            crate::tray::notify_hidden_chat(&app, wiskbot_core::run_state::Status::AwaitingApproval);
+                            crate::tray::notify_hidden_chat(
+                                &app,
+                                wiskbot_core::run_state::Status::AwaitingApproval,
+                            );
                             let decision_res = tokio::select! {
                                 biased;
                                 _ = cancel_token.cancelled() => {
@@ -1382,12 +2007,21 @@ pub async fn send_chat_message(
                                 Ok(ApprovalDecision::AllowSession) if room_turn.is_some() => {
                                     ApprovalOutcome::Denied
                                 }
-                                Ok(ApprovalDecision::AllowSession) if parsed.call.is_read_only() => {
+                                Ok(ApprovalDecision::AllowSession)
+                                    if parsed.call.is_read_only() =>
+                                {
                                     if let Ok(mut s) = session_reads_bg.lock() {
                                         s.insert(bot_id_bg.clone());
                                     }
                                     ApprovalOutcome::AllowedSession
                                 }
+                                Ok(ApprovalDecision::AllowTaskEdits)
+                                    if room_turn.is_none() && parsed.call.is_workspace_edit() =>
+                                {
+                                    task_edits_allowed = true;
+                                    ApprovalOutcome::AllowedTask
+                                }
+                                Ok(ApprovalDecision::AllowTaskEdits) => ApprovalOutcome::Denied,
                                 Ok(ApprovalDecision::AllowSession) => ApprovalOutcome::ApprovedOnce,
                                 Ok(ApprovalDecision::Deny) | Err(_) => ApprovalOutcome::Denied,
                             }
@@ -1423,21 +2057,17 @@ pub async fn send_chat_message(
                                 record,
                             },
                         );
-                        conversation_messages.push(ProviderMessage {
-                            role: ChatRole::Assistant,
-                            content: turn_output,
-                        });
-                        conversation_messages.push(ProviderMessage {
-                            role: ChatRole::User,
-                            content: format!(
+                        conversation_messages
+                            .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::User,
+                            format!(
                                 "[Tool Denied: {tool_name}] The user denied permission. Respect their decision and continue without executing this action."
                             ),
-                        });
+                        ));
                         continue;
                     }
 
-                    // Re-check cancellation and reload fresh permissions right before execution
-                    // so mid-wait revocations or deletes cannot be bypassed.
                     if cancel_token.is_cancelled() {
                         last_turn_text = parsed.preamble;
                         loop_error = Some(CoreError::Cancelled);
@@ -1496,14 +2126,12 @@ pub async fn send_chat_message(
                                 record,
                             },
                         );
-                        conversation_messages.push(ProviderMessage {
-                            role: ChatRole::Assistant,
-                            content: turn_output,
-                        });
-                        conversation_messages.push(ProviderMessage {
-                            role: ChatRole::User,
-                            content: format!("[Tool Blocked: {tool_name}] {reason}"),
-                        });
+                        conversation_messages
+                            .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::User,
+                            format!("[Tool Blocked: {tool_name}] {reason}"),
+                        ));
                         continue;
                     }
 
@@ -1515,7 +2143,7 @@ pub async fn send_chat_message(
                         .map(PathBuf::from);
 
                     let exec_res = match &parsed.call {
-                        wiskbot_core::ToolCall::RunCommand { command } => {
+                        ToolCall::RunCommand { command } => {
                             execute_command_tool(
                                 command,
                                 allowed_root.as_deref(),
@@ -1626,23 +2254,77 @@ pub async fn send_chat_message(
                         },
                     );
 
-                    conversation_messages.push(ProviderMessage {
-                        role: ChatRole::Assistant,
-                        content: turn_output,
-                    });
-                    conversation_messages.push(ProviderMessage {
-                        role: ChatRole::User,
-                        content: format!(
+                    conversation_messages
+                        .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                    conversation_messages.push(ProviderMessage::text(
+                        ChatRole::User,
+                        format!(
                             "[Tool Result: {tool_name} ({})]\n{raw_output_text}",
                             if ok { "success" } else { "error" }
                         ),
-                    });
+                    ));
+                }
+            }
+        }
 
-                    if turn == MAX_TOOL_TURNS - 1 {
-                        final_text = format!(
-                            "Reached the per-turn tool limit ({MAX_TOOL_TURNS}). Review the tool outputs above."
+        // If all MAX_TOOL_TURNS ran tools, give the model one final tool-less synthesis turn.
+        if final_text.is_empty() && loop_error.is_none() && !cancel_token.is_cancelled() {
+            let _ = events.emit(
+                "chat-stream-reset",
+                ChatStreamResetEvent {
+                    stream_id: stream_id_bg.clone(),
+                    bot_id: bot_id_bg.clone(),
+                },
+            );
+            conversation_messages.push(ProviderMessage::text(
+                ChatRole::User,
+                format!(
+                    "You reached the {MAX_TOOL_TURNS}-step tool limit for this turn. Summarize clearly what you completed and what remains without calling any more tools."
+                ),
+            ));
+            let mut synth_acc = String::new();
+            let bot_chunks = bot_id_bg.clone();
+            let stream_chunks = stream_id_bg.clone();
+            match stream_chat_turn(
+                &req_cfg,
+                &conversation_messages,
+                &[],
+                cancel_token.clone(),
+                |event| match event {
+                    StreamDelta::Text(delta) => {
+                        synth_acc.push_str(&delta);
+                        let _ = events.emit(
+                            "chat-stream-chunk",
+                            ChatStreamChunkEvent {
+                                stream_id: stream_chunks.clone(),
+                                bot_id: bot_chunks.clone(),
+                                delta,
+                                reasoning_delta: None,
+                            },
                         );
                     }
+                    StreamDelta::Reasoning(reasoning) => {
+                        let _ = events.emit(
+                            "chat-stream-chunk",
+                            ChatStreamChunkEvent {
+                                stream_id: stream_chunks.clone(),
+                                bot_id: bot_chunks.clone(),
+                                delta: String::new(),
+                                reasoning_delta: Some(reasoning),
+                            },
+                        );
+                    }
+                },
+            )
+            .await
+            {
+                Ok(res) => {
+                    final_text = if res.text.is_empty() { synth_acc } else { res.text };
+                }
+                Err(_) => {
+                    final_text = format!(
+                        "Reached the per-turn tool limit ({MAX_TOOL_TURNS}). Review the tool outputs above."
+                    );
                 }
             }
         }

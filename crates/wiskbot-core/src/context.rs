@@ -97,13 +97,16 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
 
     let mut available = Vec::new();
     if has_root {
-        available.push(r#"- `read_file`: {"tool":"read_file","arguments":{"path":"relative/file.txt"}}"#);
+        available.push(r#"- `read_file`: {"tool":"read_file","arguments":{"path":"relative/file.txt","start_line":1,"end_line":100}}"#);
         available.push(r#"- `list_dir`: {"tool":"list_dir","arguments":{"path":"."}}"#);
+        available.push(r#"- `find_files`: {"tool":"find_files","arguments":{"pattern":"*.ts","path":"."}}"#);
+        available.push(r#"- `search_files`: {"tool":"search_files","arguments":{"query":"search text","path":"."}}"#);
         if perms.write_files != crate::models::PermissionMode::Deny {
-            available.push(r#"- `write_file` (requires user approval): {"tool":"write_file","arguments":{"path":"relative/file.txt","content":"..."}}"#);
+            available.push(r#"- `write_file` (requires approval): {"tool":"write_file","arguments":{"path":"relative/file.txt","content":"..."}}"#);
+            available.push(r#"- `edit_file` (preferred for small edits; requires approval): {"tool":"edit_file","arguments":{"path":"relative/file.txt","old_text":"exact old","new_text":"new"}}"#);
         }
         if perms.shell_exec != crate::models::PermissionMode::Deny {
-            available.push(r#"- `run_command` (requires user approval): {"tool":"run_command","arguments":{"command":"..."}}"#);
+            available.push(r#"- `run_command` (requires approval): {"tool":"run_command","arguments":{"command":"..."}}"#);
         }
     }
     if perms.update_memory != crate::models::PermissionMode::Deny {
@@ -122,7 +125,7 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
     }
 
     format!(
-        "## Local Tools\nWhen you need to inspect or act locally, emit ONE fenced `wiskbot_tool` JSON block and stop so the user/app can execute it and return the result:\n```wiskbot_tool\n{{\"tool\":\"read_file\",\"arguments\":{{\"path\":\"README.md\"}}}}\n```\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
+        "## Local Tools\nUse your native tool-calling capability when available (you may call multiple tools in one step). If native tool calling is unavailable, emit a fenced `wiskbot_tool` JSON block and stop:\n```wiskbot_tool\n{{\"tool\":\"read_file\",\"arguments\":{{\"path\":\"README.md\"}}}}\n```\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
         available.join("\n")
     )
 }
@@ -204,17 +207,14 @@ fn prepare(bot: &BotDetails, history: &[ChatMessage], instructions: &str) -> Pre
     };
 
     let mut provider_messages = Vec::with_capacity(kept_rev.len() + 1);
-    provider_messages.push(ProviderMessage {
-        role: ChatRole::System,
-        content: final_system_prompt,
-    });
+    provider_messages.push(ProviderMessage::text(ChatRole::System, final_system_prompt));
 
     for idx in kept_rev {
         let msg = &history[idx];
-        provider_messages.push(ProviderMessage {
-            role: msg.role,
-            content: msg.content.clone() + &feedback(msg),
-        });
+        provider_messages.push(ProviderMessage::text(
+            msg.role,
+            msg.content.clone() + &feedback(msg),
+        ));
     }
 
     let history_tokens = kept_tokens + summary_tokens;

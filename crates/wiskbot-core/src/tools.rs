@@ -19,11 +19,24 @@ use crate::validation::{is_symlink_or_reparse_metadata, reject_symlink_or_repars
 const MAX_READ_TOOL_BYTES: usize = 128 * 1024; // 128 KiB
 const MAX_WRITE_TOOL_BYTES: usize = 512 * 1024; // 512 KiB
 const MAX_LIST_ENTRIES: usize = 200;
+const MAX_SEARCH_MATCHES: usize = 100;
+const MAX_SEARCH_FILES_SCANNED: usize = 1500;
 const MAX_CMD_OUTPUT_BYTES: usize = 64 * 1024; // 64 KiB
-const COMMAND_TIMEOUT_SECS: u64 = 30;
+const COMMAND_TIMEOUT_SECS: u64 = 120;
 const MAX_COMMAND_LEN: usize = 2000;
 const MAX_PATH_DEPTH: usize = 24;
 const WRITE_PREVIEW_CHARS: usize = 2000;
+
+const SKIP_WALK_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    ".next",
+    "dist",
+    "build",
+    ".venv",
+    "__pycache__",
+];
 
 const WINDOWS_RESERVED_STEMS: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
@@ -45,6 +58,7 @@ pub enum ToolRiskLevel {
 pub enum ApprovalDecision {
     ApproveOnce,
     AllowSession,
+    AllowTaskEdits,
     Deny,
 }
 
@@ -54,9 +68,26 @@ pub enum ApprovalOutcome {
     AutoAllowed,
     ApprovedOnce,
     AllowedSession,
+    AllowedTask,
     Denied,
     Blocked,
     Queued,
+}
+
+/// JSON Schema specification for a built-in (or future MCP) tool sent to native tool-calling APIs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+/// Provider-native tool call returned by OpenAI-compatible, Gemini, Anthropic, or Ollama APIs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,14 +95,39 @@ pub enum ApprovalOutcome {
 pub enum ToolCall {
     ReadFile {
         path: String,
+        #[serde(default)]
+        start_line: Option<usize>,
+        #[serde(default)]
+        end_line: Option<usize>,
     },
     ListDir {
         #[serde(default)]
         path: String,
     },
+    FindFiles {
+        pattern: String,
+        #[serde(default)]
+        path: String,
+    },
+    SearchFiles {
+        query: String,
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        file_pattern: Option<String>,
+        #[serde(default)]
+        case_sensitive: bool,
+    },
     WriteFile {
         path: String,
         content: String,
+    },
+    EditFile {
+        path: String,
+        old_text: String,
+        new_text: String,
+        #[serde(default)]
+        replace_all: bool,
     },
     RunCommand {
         command: String,
@@ -159,11 +215,41 @@ pub fn is_sensitive_filename(path_str: &str) -> bool {
 }
 
 impl ToolCall {
+    pub fn from_native(name: &str, arguments: serde_json::Value) -> Result<Self, CoreError> {
+        let normalized_args = match arguments {
+            serde_json::Value::Null => serde_json::json!({}),
+            serde_json::Value::String(raw) => {
+                if raw.trim().is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::from_str(&raw).map_err(|e| {
+                        CoreError::Validation(format!(
+                            "Invalid JSON arguments for tool '{name}': {e}"
+                        ))
+                    })?
+                }
+            }
+            other => other,
+        };
+        let payload = serde_json::json!({
+            "tool": name.trim(),
+            "arguments": normalized_args,
+        });
+        let call: ToolCall = serde_json::from_value(payload).map_err(|e| {
+            CoreError::Validation(format!("Invalid arguments for tool '{name}': {e}"))
+        })?;
+        call.validate()?;
+        Ok(call)
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             ToolCall::ReadFile { .. } => "read_file",
             ToolCall::ListDir { .. } => "list_dir",
+            ToolCall::FindFiles { .. } => "find_files",
+            ToolCall::SearchFiles { .. } => "search_files",
             ToolCall::WriteFile { .. } => "write_file",
+            ToolCall::EditFile { .. } => "edit_file",
             ToolCall::RunCommand { .. } => "run_command",
             ToolCall::UpdateMemory { .. } => "update_memory",
         }
@@ -171,18 +257,35 @@ impl ToolCall {
 
     pub fn risk_level(&self) -> ToolRiskLevel {
         match self {
-            ToolCall::ReadFile { path } if is_sensitive_filename(path) => ToolRiskLevel::High,
-            ToolCall::ReadFile { .. } | ToolCall::ListDir { .. } => ToolRiskLevel::Low,
+            ToolCall::ReadFile { path, .. } if is_sensitive_filename(path) => ToolRiskLevel::High,
+            ToolCall::ReadFile { .. }
+            | ToolCall::ListDir { .. }
+            | ToolCall::FindFiles { .. }
+            | ToolCall::SearchFiles { .. } => ToolRiskLevel::Low,
             ToolCall::UpdateMemory { mode, .. } if mode == "replace" => ToolRiskLevel::High,
             ToolCall::UpdateMemory { .. } => ToolRiskLevel::Medium,
-            ToolCall::WriteFile { .. } | ToolCall::RunCommand { .. } => ToolRiskLevel::High,
+            ToolCall::WriteFile { .. } | ToolCall::EditFile { .. } | ToolCall::RunCommand { .. } => {
+                ToolRiskLevel::High
+            }
         }
     }
 
     pub fn is_read_only(&self) -> bool {
         match self {
-            ToolCall::ReadFile { path } => !is_sensitive_filename(path),
-            ToolCall::ListDir { .. } => true,
+            ToolCall::ReadFile { path, .. } => !is_sensitive_filename(path),
+            ToolCall::ListDir { .. }
+            | ToolCall::FindFiles { .. }
+            | ToolCall::SearchFiles { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// True for non-sensitive workspace file writes/edits eligible for task-scoped approval.
+    pub fn is_workspace_edit(&self) -> bool {
+        match self {
+            ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => {
+                !is_sensitive_filename(path)
+            }
             _ => false,
         }
     }
@@ -190,15 +293,52 @@ impl ToolCall {
     /// Validates tool arguments before requesting approval or executing.
     pub fn validate(&self) -> Result<(), CoreError> {
         match self {
-            ToolCall::ReadFile { path } => {
+            ToolCall::ReadFile {
+                path,
+                start_line,
+                end_line,
+            } => {
                 if path.trim().is_empty() {
                     return Err(CoreError::Validation(
                         "read_file requires a non-empty 'path'".to_string(),
                     ));
                 }
+                if let (Some(s), Some(e)) = (*start_line, *end_line) {
+                    if s == 0 || e < s {
+                        return Err(CoreError::Validation(
+                            "read_file requires 1-indexed start_line <= end_line".to_string(),
+                        ));
+                    }
+                } else if *start_line == Some(0) || *end_line == Some(0) {
+                    return Err(CoreError::Validation(
+                        "read_file line numbers are 1-indexed".to_string(),
+                    ));
+                }
                 reject_raw_path_hazards(path)
             }
             ToolCall::ListDir { path } => {
+                if !path.trim().is_empty() {
+                    reject_raw_path_hazards(path)?;
+                }
+                Ok(())
+            }
+            ToolCall::FindFiles { pattern, path } => {
+                if pattern.trim().is_empty() {
+                    return Err(CoreError::Validation(
+                        "find_files requires a non-empty 'pattern'".to_string(),
+                    ));
+                }
+                if !path.trim().is_empty() {
+                    reject_raw_path_hazards(path)?;
+                }
+                Ok(())
+            }
+            ToolCall::SearchFiles { query, path, .. } => {
+                if query.trim().is_empty() {
+                    return Err(CoreError::Validation(
+                        "search_files requires a non-empty 'query'".to_string(),
+                    ));
+                }
                 if !path.trim().is_empty() {
                     reject_raw_path_hazards(path)?;
                 }
@@ -214,6 +354,36 @@ impl ToolCall {
                 if content.len() > MAX_WRITE_TOOL_BYTES {
                     return Err(CoreError::Validation(format!(
                         "write_file content exceeds {} KiB limit",
+                        MAX_WRITE_TOOL_BYTES / 1024
+                    )));
+                }
+                Ok(())
+            }
+            ToolCall::EditFile {
+                path,
+                old_text,
+                new_text,
+                ..
+            } => {
+                if path.trim().is_empty() {
+                    return Err(CoreError::Validation(
+                        "edit_file requires a non-empty 'path'".to_string(),
+                    ));
+                }
+                reject_raw_path_hazards(path)?;
+                if old_text.is_empty() {
+                    return Err(CoreError::Validation(
+                        "edit_file requires non-empty 'old_text'".to_string(),
+                    ));
+                }
+                if old_text == new_text {
+                    return Err(CoreError::Validation(
+                        "edit_file 'new_text' must differ from 'old_text'".to_string(),
+                    ));
+                }
+                if new_text.len() > MAX_WRITE_TOOL_BYTES {
+                    return Err(CoreError::Validation(format!(
+                        "edit_file replacement exceeds {} KiB limit",
                         MAX_WRITE_TOOL_BYTES / 1024
                     )));
                 }
@@ -265,16 +435,42 @@ impl ToolCall {
     /// Produces a clear, human-readable preview for the inline Approval Card and audit log.
     pub fn arguments_preview(&self) -> String {
         match self {
-            ToolCall::ReadFile { path } => {
+            ToolCall::ReadFile {
+                path,
+                start_line,
+                end_line,
+            } => {
+                let range = match (start_line, end_line) {
+                    (Some(s), Some(e)) => format!(" (lines {s}-{e})"),
+                    (Some(s), None) => format!(" (from line {s})"),
+                    (None, Some(e)) => format!(" (up to line {e})"),
+                    (None, None) => String::new(),
+                };
                 if is_sensitive_filename(path) {
-                    format!("Path (sensitive credential file): {path}")
+                    format!("Path (sensitive credential file): {path}{range}")
                 } else {
-                    format!("Path: {path}")
+                    format!("Path: {path}{range}")
                 }
             }
             ToolCall::ListDir { path } => {
                 let target = if path.trim().is_empty() { "." } else { path.trim() };
                 format!("Directory: {target}")
+            }
+            ToolCall::FindFiles { pattern, path } => {
+                let target = if path.trim().is_empty() { "." } else { path.trim() };
+                format!("Pattern: {pattern} in {target}")
+            }
+            ToolCall::SearchFiles {
+                query,
+                path,
+                file_pattern,
+                ..
+            } => {
+                let target = if path.trim().is_empty() { "." } else { path.trim() };
+                match file_pattern.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(fp) => format!("Search: {query} in {target} ({fp})"),
+                    None => format!("Search: {query} in {target}"),
+                }
             }
             ToolCall::WriteFile { path, content } => {
                 let line_count = content.lines().count();
@@ -291,6 +487,17 @@ impl ToolCall {
                     "Path: {path} ({} bytes, {line_count} lines)\n\n{snippet}{suffix}",
                     content.len()
                 )
+            }
+            ToolCall::EditFile {
+                path,
+                old_text,
+                new_text,
+                replace_all,
+            } => {
+                let mode_tag = if *replace_all { " (replace all)" } else { "" };
+                let old_snip: String = old_text.chars().take(800).collect();
+                let new_snip: String = new_text.chars().take(800).collect();
+                format!("Path: {path}{mode_tag}\n\n--- before\n{old_snip}\n+++ after\n{new_snip}")
             }
             ToolCall::RunCommand { command } => format!("Command: {command}"),
             ToolCall::UpdateMemory { content, mode } => {
@@ -309,6 +516,123 @@ impl ToolCall {
     }
 }
 
+/// Builds JSON-Schema tool specs for all tools enabled on the bot (used by native tool-calling APIs).
+pub fn builtin_tool_specs(perms: &ToolPermissions) -> Vec<ToolSpec> {
+    let has_root = perms
+        .allowed_root
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let mut specs = Vec::new();
+    if has_root {
+        specs.push(ToolSpec {
+            name: "read_file".to_string(),
+            description: "Read a text file inside the bot's Allowed Workspace Folder. Optionally specify 1-indexed start_line and end_line.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative file path inside workspace" },
+                    "start_line": { "type": "integer", "description": "Optional 1-indexed first line to read" },
+                    "end_line": { "type": "integer", "description": "Optional 1-indexed last line to read" }
+                },
+                "required": ["path"]
+            }),
+        });
+        specs.push(ToolSpec {
+            name: "list_dir".to_string(),
+            description: "List files and folders in a directory inside the Allowed Workspace Folder.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative directory path (default '.')" }
+                }
+            }),
+        });
+        specs.push(ToolSpec {
+            name: "find_files".to_string(),
+            description: "Recursively find files matching a glob pattern (e.g. '*.ts', '*report*', '**/*.html') inside the Allowed Workspace Folder.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "description": "Glob or filename pattern (e.g. '*.py', 'src/**/*.tsx')" },
+                    "path": { "type": "string", "description": "Optional relative subdirectory to search" }
+                },
+                "required": ["pattern"]
+            }),
+        });
+        specs.push(ToolSpec {
+            name: "search_files".to_string(),
+            description: "Search text content across files inside the Allowed Workspace Folder (like grep). Returns matching file paths, line numbers, and snippets.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Text substring to search for" },
+                    "path": { "type": "string", "description": "Optional relative subdirectory" },
+                    "file_pattern": { "type": "string", "description": "Optional filename glob filter (e.g. '*.rs', '*.md')" },
+                    "case_sensitive": { "type": "boolean", "description": "Match exact case (default false)" }
+                },
+                "required": ["query"]
+            }),
+        });
+        if perms.write_files != PermissionMode::Deny {
+            specs.push(ToolSpec {
+                name: "write_file".to_string(),
+                description: "Create or overwrite a file inside the Allowed Workspace Folder. Prefer edit_file for small changes to existing files.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Relative file path inside workspace" },
+                        "content": { "type": "string", "description": "Full file content to write" }
+                    },
+                    "required": ["path", "content"]
+                }),
+            });
+            specs.push(ToolSpec {
+                name: "edit_file".to_string(),
+                description: "Surgically replace an exact text snippet inside an existing workspace file without rewriting the whole file.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Relative path of existing file inside workspace" },
+                        "old_text": { "type": "string", "description": "Exact text to find (must match uniquely unless replace_all is true)" },
+                        "new_text": { "type": "string", "description": "Replacement text" },
+                        "replace_all": { "type": "boolean", "description": "Replace all occurrences instead of requiring a unique match" }
+                    },
+                    "required": ["path", "old_text", "new_text"]
+                }),
+            });
+        }
+        if perms.shell_exec != PermissionMode::Deny {
+            specs.push(ToolSpec {
+                name: "run_command".to_string(),
+                description: "Run a single-line shell command inside the bot's Allowed Workspace Folder (e.g. python, node, npm, git, scripts).".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "Single-line shell command to run" }
+                    },
+                    "required": ["command"]
+                }),
+            });
+        }
+    }
+    if perms.update_memory != PermissionMode::Deny {
+        specs.push(ToolSpec {
+            name: "update_memory".to_string(),
+            description: "Append or replace persistent notes in this bot's MEMORY.md when the user asks you to remember lasting preferences, goals, or context.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string", "description": "Concise Markdown note to save" },
+                    "mode": { "type": "string", "enum": ["append", "replace"], "description": "Use 'append' by default" }
+                },
+                "required": ["content"]
+            }),
+        });
+    }
+    specs
+}
+
 fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
@@ -322,8 +646,19 @@ pub fn evaluate_tool_policy(
     permissions: &ToolPermissions,
     session_reads_allowed: bool,
 ) -> PolicyVerdict {
+    evaluate_tool_policy_with_task(call, permissions, session_reads_allowed, false)
+}
+
+/// Evaluates tool policy with optional task-scoped workspace edits (`task_edits_allowed`).
+/// Sensitive files, `.git/`, shell commands, and `update_memory` NEVER auto-approve via `task_edits_allowed`.
+pub fn evaluate_tool_policy_with_task(
+    call: &ToolCall,
+    permissions: &ToolPermissions,
+    session_reads_allowed: bool,
+    task_edits_allowed: bool,
+) -> PolicyVerdict {
     match call {
-        ToolCall::ReadFile { path } => {
+        ToolCall::ReadFile { path, .. } => {
             if permissions.allowed_root.as_deref().map(str::trim).unwrap_or("").is_empty() {
                 return PolicyVerdict::Deny {
                     reason: "No Allowed Workspace Folder is configured for this bot. Set one in Right Inspector → Details.".to_string(),
@@ -342,7 +677,9 @@ pub fn evaluate_tool_policy(
                 }
             }
         }
-        ToolCall::ListDir { .. } => {
+        ToolCall::ListDir { .. }
+        | ToolCall::FindFiles { .. }
+        | ToolCall::SearchFiles { .. } => {
             if permissions.allowed_root.as_deref().map(str::trim).unwrap_or("").is_empty() {
                 return PolicyVerdict::Deny {
                     reason: "No Allowed Workspace Folder is configured for this bot. Set one in Right Inspector → Details.".to_string(),
@@ -356,7 +693,7 @@ pub fn evaluate_tool_policy(
                 }
             }
         }
-        ToolCall::WriteFile { .. } => {
+        ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => {
             if permissions.allowed_root.as_deref().map(str::trim).unwrap_or("").is_empty() {
                 return PolicyVerdict::Deny {
                     reason: "No Allowed Workspace Folder is configured for this bot. Set one in Right Inspector → Details.".to_string(),
@@ -366,9 +703,15 @@ pub fn evaluate_tool_policy(
                 PermissionMode::Deny => PolicyVerdict::Deny {
                     reason: "File writes are disabled in this bot's permissions.".to_string(),
                 },
-                PermissionMode::Ask | PermissionMode::Allow => PolicyVerdict::RequireApproval {
-                    allow_session_option: false,
-                },
+                PermissionMode::Ask | PermissionMode::Allow => {
+                    if task_edits_allowed && !is_sensitive_filename(path) {
+                        PolicyVerdict::AutoAllow
+                    } else {
+                        PolicyVerdict::RequireApproval {
+                            allow_session_option: false,
+                        }
+                    }
+                }
             }
         }
         ToolCall::RunCommand { .. } => {
@@ -655,7 +998,11 @@ pub fn execute_sync_tool(
     call.validate()?;
 
     match call {
-        ToolCall::ReadFile { path } => {
+        ToolCall::ReadFile {
+            path,
+            start_line,
+            end_line,
+        } => {
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
             })?;
@@ -685,7 +1032,24 @@ pub fn execute_sync_tool(
                 buf.truncate(MAX_READ_TOOL_BYTES);
             }
             let mut text = String::from_utf8_lossy(&buf).to_string();
-            if truncated {
+            if start_line.is_some() || end_line.is_some() {
+                let all_lines: Vec<&str> = text.lines().collect();
+                let total = all_lines.len();
+                let s = start_line.unwrap_or(1).max(1);
+                let e = end_line.unwrap_or(total).min(total);
+                if s > total {
+                    return Ok(format!("(file has {total} lines; start_line {s} is past EOF)"));
+                }
+                let sliced: Vec<String> = all_lines[(s - 1)..e]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, line)| format!("{}: {line}", s + i))
+                    .collect();
+                text = sliced.join("\n");
+                if e < total {
+                    text.push_str(&format!("\n\n[Showing lines {s}-{e} of {total}]"));
+                }
+            } else if truncated {
                 text.push_str("\n\n[Output truncated at 128 KiB]");
             }
             Ok(text)
@@ -743,6 +1107,209 @@ pub fn execute_sync_tool(
                 Ok(rows.join("\n"))
             }
         }
+        ToolCall::FindFiles { pattern, path } => {
+            let root = allowed_root.ok_or_else(|| {
+                CoreError::Validation("No Allowed Workspace Folder configured".to_string())
+            })?;
+            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let start_dir = resolve_scoped_path(&verified_root, path, true, false)?;
+            let meta = fs::symlink_metadata(&start_dir).map_err(|source| CoreError::Io {
+                path: start_dir.to_string_lossy().to_string(),
+                source,
+            })?;
+            if !meta.file_type().is_dir() {
+                return Err(CoreError::Validation(
+                    "find_files target path is not a directory".to_string(),
+                ));
+            }
+
+            let mut matches = Vec::new();
+            let mut truncated = false;
+            walk_workspace_files(
+                &verified_root,
+                &start_dir,
+                0,
+                cancel,
+                &mut |rel_path, _abs_path| {
+                    if glob_matches(pattern, rel_path) {
+                        matches.push(rel_path.to_string());
+                        if matches.len() >= MAX_LIST_ENTRIES {
+                            truncated = true;
+                            return false;
+                        }
+                    }
+                    true
+                },
+            )?;
+            matches.sort();
+            if truncated {
+                matches.push(format!("... (capped at {MAX_LIST_ENTRIES} matches)"));
+            }
+            if matches.is_empty() {
+                Ok(format!("(no files matching '{pattern}')"))
+            } else {
+                Ok(matches.join("\n"))
+            }
+        }
+        ToolCall::SearchFiles {
+            query,
+            path,
+            file_pattern,
+            case_sensitive,
+        } => {
+            let root = allowed_root.ok_or_else(|| {
+                CoreError::Validation("No Allowed Workspace Folder configured".to_string())
+            })?;
+            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let start_dir = resolve_scoped_path(&verified_root, path, true, false)?;
+            let meta = fs::symlink_metadata(&start_dir).map_err(|source| CoreError::Io {
+                path: start_dir.to_string_lossy().to_string(),
+                source,
+            })?;
+            if !meta.file_type().is_dir() {
+                return Err(CoreError::Validation(
+                    "search_files target path is not a directory".to_string(),
+                ));
+            }
+
+            let needle_lower = query.to_lowercase();
+            let mut hits = Vec::new();
+            let mut scanned = 0usize;
+            let mut truncated = false;
+            walk_workspace_files(
+                &verified_root,
+                &start_dir,
+                0,
+                cancel,
+                &mut |rel_path, abs_path| {
+                    if is_sensitive_filename(rel_path) {
+                        return true;
+                    }
+                    if let Some(fp) = file_pattern.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !glob_matches(fp, rel_path) {
+                            return true;
+                        }
+                    }
+                    scanned += 1;
+                    if scanned > MAX_SEARCH_FILES_SCANNED {
+                        truncated = true;
+                        return false;
+                    }
+                    let Ok(f) = File::open(abs_path) else {
+                        return true;
+                    };
+                    let mut buf = Vec::new();
+                    if f.take(MAX_READ_TOOL_BYTES as u64).read_to_end(&mut buf).is_err() {
+                        return true;
+                    }
+                    if buf.contains(&0) {
+                        return true; // Skip binary files
+                    }
+                    let text = String::from_utf8_lossy(&buf);
+                    for (idx, line) in text.lines().enumerate() {
+                        let matched = if *case_sensitive {
+                            line.contains(query.as_str())
+                        } else {
+                            line.to_lowercase().contains(&needle_lower)
+                        };
+                        if matched {
+                            let snippet: String = line.trim().chars().take(180).collect();
+                            hits.push(format!("{rel_path}:{}: {snippet}", idx + 1));
+                            if hits.len() >= MAX_SEARCH_MATCHES {
+                                truncated = true;
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                },
+            )?;
+            if truncated {
+                hits.push(format!("... (capped at {MAX_SEARCH_MATCHES} matches)"));
+            }
+            if hits.is_empty() {
+                Ok(format!("(no matches for '{query}')"))
+            } else {
+                Ok(hits.join("\n"))
+            }
+        }
+        ToolCall::EditFile {
+            path,
+            old_text,
+            new_text,
+            replace_all,
+        } => {
+            let root = allowed_root.ok_or_else(|| {
+                CoreError::Validation("No Allowed Workspace Folder configured".to_string())
+            })?;
+            let verified_root = verify_workspace_root_path(root, data_dir)?;
+            let target = resolve_scoped_path(&verified_root, path, true, true)?;
+            let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if !meta.file_type().is_file() {
+                return Err(CoreError::Validation(format!("'{path}' is not a regular file")));
+            }
+            let raw_bytes = fs::read(&target).map_err(|source| CoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if raw_bytes.len() > MAX_WRITE_TOOL_BYTES {
+                return Err(CoreError::Validation(format!(
+                    "edit_file target exceeds {} KiB limit",
+                    MAX_WRITE_TOOL_BYTES / 1024
+                )));
+            }
+            let current = String::from_utf8(raw_bytes).map_err(|_| {
+                CoreError::Validation(format!("'{path}' is not valid UTF-8 text"))
+            })?;
+
+            // Exact match first; fall back to CRLF-normalized matching if file uses Windows CRLF.
+            let (effective_old, effective_new) = if current.contains(old_text.as_str()) {
+                (old_text.clone(), new_text.clone())
+            } else if current.contains("\r\n") && !old_text.contains("\r\n") {
+                let crlf_old = old_text.replace('\n', "\r\n");
+                if current.contains(&crlf_old) {
+                    (crlf_old, new_text.replace('\n', "\r\n"))
+                } else {
+                    return Err(CoreError::Validation(format!(
+                        "edit_file could not find 'old_text' in '{path}'. Read the file first to verify exact text."
+                    )));
+                }
+            } else {
+                return Err(CoreError::Validation(format!(
+                    "edit_file could not find 'old_text' in '{path}'. Read the file first to verify exact text."
+                )));
+            };
+
+            let occurrences = current.matches(&effective_old).count();
+            if occurrences > 1 && !*replace_all {
+                return Err(CoreError::Validation(format!(
+                    "edit_file found {occurrences} matches for 'old_text' in '{path}'. Include more surrounding context or set replace_all: true."
+                )));
+            }
+
+            let updated = if *replace_all {
+                current.replace(&effective_old, &effective_new)
+            } else {
+                current.replacen(&effective_old, &effective_new, 1)
+            };
+
+            if updated.len() > MAX_WRITE_TOOL_BYTES {
+                return Err(CoreError::Validation(format!(
+                    "Edited file exceeds {} KiB limit",
+                    MAX_WRITE_TOOL_BYTES / 1024
+                )));
+            }
+
+            atomic_write_target(&verified_root, &target, path, updated.as_bytes())?;
+            Ok(format!(
+                "Edited {path} ({occurrences} replacement{}, {} bytes)",
+                if occurrences == 1 { "" } else { "s" },
+                updated.len()
+            ))
+        }
         ToolCall::WriteFile { path, content } => {
             let root = allowed_root.ok_or_else(|| {
                 CoreError::Validation("No Allowed Workspace Folder configured".to_string())
@@ -765,52 +1332,7 @@ pub fn execute_sync_tool(
                 }
             }
             reject_symlink_or_reparse(&target)?;
-
-            let parent = target.parent().unwrap_or(&verified_root);
-            let seq = WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp = parent.join(format!(".wiskbot_write_{}_{seq}.tmp", std::process::id()));
-            let write_res = (|| -> Result<(), std::io::Error> {
-                let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-                f.write_all(content.as_bytes())?;
-                f.sync_all()?;
-                Ok(())
-            })();
-            if let Err(source) = write_res {
-                let _ = fs::remove_file(&tmp);
-                return Err(CoreError::Io {
-                    path: path.clone(),
-                    source,
-                });
-            }
-
-            // Bounded retry loop for transient Windows AV / OneDrive sharing locks.
-            let mut last_err: Option<std::io::Error> = None;
-            let mut renamed = false;
-            for attempt in 0..5u64 {
-                match fs::rename(&tmp, &target) {
-                    Ok(()) => {
-                        renamed = true;
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = Some(err);
-                        if attempt < 4 {
-                            thread::sleep(Duration::from_millis(20 * (attempt + 1)));
-                        }
-                    }
-                }
-            }
-
-            if !renamed {
-                let _ = fs::remove_file(&tmp);
-                return Err(CoreError::Io {
-                    path: path.clone(),
-                    source: last_err.unwrap_or_else(|| {
-                        std::io::Error::other("Atomic write rename failed")
-                    }),
-                });
-            }
-
+            atomic_write_target(&verified_root, &target, path, content.as_bytes())?;
             Ok(format!("Wrote {} bytes to {path}", content.len()))
         }
         ToolCall::UpdateMemory { content, mode } => {
@@ -825,6 +1347,160 @@ pub fn execute_sync_tool(
             "run_command must execute via execute_command_tool".to_string(),
         )),
     }
+}
+
+fn atomic_write_target(
+    verified_root: &Path,
+    target: &Path,
+    display_path: &str,
+    bytes: &[u8],
+) -> Result<(), CoreError> {
+    let parent = target.parent().unwrap_or(verified_root);
+    let seq = WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".wiskbot_write_{}_{seq}.tmp", std::process::id()));
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(source) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(CoreError::Io {
+            path: display_path.to_string(),
+            source,
+        });
+    }
+
+    // Bounded retry loop for transient Windows AV / OneDrive sharing locks.
+    let mut last_err: Option<std::io::Error> = None;
+    let mut renamed = false;
+    for attempt in 0..5u64 {
+        match fs::rename(&tmp, target) {
+            Ok(()) => {
+                renamed = true;
+                break;
+            }
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 4 {
+                    thread::sleep(Duration::from_millis(20 * (attempt + 1)));
+                }
+            }
+        }
+    }
+
+    if !renamed {
+        let _ = fs::remove_file(&tmp);
+        return Err(CoreError::Io {
+            path: display_path.to_string(),
+            source: last_err.unwrap_or_else(|| {
+                std::io::Error::other("Atomic write rename failed")
+            }),
+        });
+    }
+    Ok(())
+}
+
+fn walk_workspace_files<F>(
+    verified_root: &Path,
+    dir: &Path,
+    depth: usize,
+    cancel: &CancellationToken,
+    visit: &mut F,
+) -> Result<bool, CoreError>
+where
+    F: FnMut(&str, &Path) -> bool,
+{
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    if depth > MAX_PATH_DEPTH {
+        return Ok(true);
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return Ok(true);
+    };
+    let mut entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+
+    for entry in entries {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_symlink_or_reparse_metadata(&meta) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if meta.file_type().is_dir() {
+            if SKIP_WALK_DIRS.iter().any(|skip| skip.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            if !walk_workspace_files(verified_root, &path, depth + 1, cancel, visit)? {
+                return Ok(false);
+            }
+        } else if meta.file_type().is_file() {
+            let rel = path
+                .strip_prefix(verified_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !visit(&rel, &path) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Case-insensitive wildcard glob matching (`*`, `?`, `**/`).
+/// Matches either the full relative path or the filename when the pattern has no `/`.
+fn glob_matches(pattern: &str, rel_path: &str) -> bool {
+    let pat = pattern.trim().replace('\\', "/").to_ascii_lowercase();
+    let norm = rel_path.replace('\\', "/").to_ascii_lowercase();
+    if pat.is_empty() {
+        return true;
+    }
+    if !pat.contains('/') {
+        let fname = norm.rsplit('/').next().unwrap_or(&norm);
+        return wildcard_match(&pat, fname);
+    }
+    // Treat `**/` as matching zero or more path segments.
+    let collapsed = pat.replace("**/", "*");
+    wildcard_match(&collapsed, &norm)
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 /// Executes an approved `run_command` inside the bot's verified `allowed_root` with sanitized
@@ -893,7 +1569,7 @@ async fn run_scoped_command(
     };
 
     // Strip all inherited env vars (preventing API keys or host secrets from leaking to child processes)
-    // and pass only minimal OS runtime variables.
+    // and pass only safe OS & standard runtime/dev-tool variables.
     cmd.env_clear();
     let allowed_env_keys: &[&str] = if cfg!(windows) {
         &[
@@ -909,9 +1585,23 @@ async fn run_scoped_command(
             "WINDIR",
             "OS",
             "NUMBER_OF_PROCESSORS",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "PROGRAMFILES",
+            "ProgramFiles",
+            "PROGRAMFILES(X86)",
+            "ProgramFiles(x86)",
+            "COMMONPROGRAMFILES",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "NVM_HOME",
+            "NVM_SYMLINK",
         ]
     } else {
-        &["PATH", "HOME", "LANG", "TERM"]
+        &["PATH", "HOME", "LANG", "TERM", "CARGO_HOME", "RUSTUP_HOME"]
     };
     for key in allowed_env_keys {
         if let Ok(val) = std::env::var(key) {
@@ -1201,7 +1891,9 @@ mod tests {
         assert_eq!(
             evaluate_tool_policy(
                 &ToolCall::ReadFile {
-                    path: ".env.local".to_string()
+                    path: ".env.local".to_string(),
+                    start_line: None,
+                    end_line: None,
                 },
                 &perms,
                 true
@@ -1239,7 +1931,9 @@ mod tests {
         assert_eq!(
             evaluate_tool_policy(
                 &ToolCall::ReadFile {
-                    path: "README.md".to_string()
+                    path: "README.md".to_string(),
+                    start_line: None,
+                    end_line: None,
                 },
                 &perms,
                 false
@@ -1274,6 +1968,8 @@ mod tests {
         let read_out = execute_tool(
             &ToolCall::ReadFile {
                 path: "notes/hello.txt".to_string(),
+                start_line: None,
+                end_line: None,
             },
             Some(work_dir.path()),
             "wisk",
@@ -1493,5 +2189,166 @@ mod tests {
         for i in 0..8 {
             assert!(final_mem.contains(&format!("- Context (t-{i}): value-{i}")));
         }
+    }
+
+    #[test]
+    fn edit_find_search_and_line_range_read_work_safely_within_scope() {
+        let dir = tempdir().unwrap();
+        let store = BotStore::new(dir.path().join("data"));
+        store.init_and_seed().unwrap();
+        let work = dir.path().join("workspace");
+        fs::create_dir_all(work.join("src")).unwrap();
+        fs::create_dir_all(work.join("node_modules/pkg")).unwrap();
+        fs::write(work.join("src/app.ts"), "line1\nconst title = 'Old';\nconst sub = 'Old';\nline4\n").unwrap();
+        fs::write(work.join("src/notes.md"), "# Plan\nFind needle here\n").unwrap();
+        fs::write(work.join(".env"), "API_KEY=SUPER_SECRET_NEEDLE\n").unwrap();
+        fs::write(work.join("node_modules/pkg/index.js"), "needle inside ignored dir\n").unwrap();
+
+        let cancel = CancellationToken::new();
+
+        // Line-range read_file
+        let ranged = execute_sync_tool(
+            &ToolCall::ReadFile {
+                path: "src/app.ts".into(),
+                start_line: Some(2),
+                end_line: Some(3),
+            },
+            Some(&work),
+            None,
+            "wisk",
+            &store,
+            &cancel,
+        )
+        .unwrap();
+        assert!(ranged.contains("2: const title = 'Old';"));
+        assert!(ranged.contains("3: const sub = 'Old';"));
+        assert!(!ranged.contains("line1"));
+
+        // find_files skips node_modules and matches glob
+        let found = execute_sync_tool(
+            &ToolCall::FindFiles {
+                pattern: "*.ts".into(),
+                path: String::new(),
+            },
+            Some(&work),
+            None,
+            "wisk",
+            &store,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(found.trim(), "src/app.ts");
+
+        // search_files finds matches, skips .env secrets and node_modules
+        let searched = execute_sync_tool(
+            &ToolCall::SearchFiles {
+                query: "needle".into(),
+                path: String::new(),
+                file_pattern: None,
+                case_sensitive: false,
+            },
+            Some(&work),
+            None,
+            "wisk",
+            &store,
+            &cancel,
+        )
+        .unwrap();
+        assert!(searched.contains("src/notes.md:2: Find needle here"), "{searched}");
+        assert!(!searched.contains("SUPER_SECRET_NEEDLE"), "search_files leaked .env!");
+        assert!(!searched.contains("node_modules"), "search_files scanned node_modules!");
+
+        // edit_file rejects ambiguous match when replace_all=false
+        let ambig = execute_sync_tool(
+            &ToolCall::EditFile {
+                path: "src/app.ts".into(),
+                old_text: "Old".into(),
+                new_text: "New".into(),
+                replace_all: false,
+            },
+            Some(&work),
+            None,
+            "wisk",
+            &store,
+            &cancel,
+        );
+        assert!(ambig.is_err());
+
+        // edit_file succeeds with unique snippet
+        let edited = execute_sync_tool(
+            &ToolCall::EditFile {
+                path: "src/app.ts".into(),
+                old_text: "const title = 'Old';".into(),
+                new_text: "const title = 'New';".into(),
+                replace_all: false,
+            },
+            Some(&work),
+            None,
+            "wisk",
+            &store,
+            &cancel,
+        )
+        .unwrap();
+        assert!(edited.contains("1 replacement"));
+        let after = fs::read_to_string(work.join("src/app.ts")).unwrap();
+        assert!(after.contains("const title = 'New';"));
+        assert!(after.contains("const sub = 'Old';"));
+
+        // Task-scoped edits allow normal workspace write/edit, NEVER sensitive files / shell / memory
+        let perms = ToolPermissions {
+            allowed_root: Some(work.to_string_lossy().to_string()),
+            read_files: true,
+            write_files: PermissionMode::Ask,
+            shell_exec: PermissionMode::Ask,
+            update_memory: PermissionMode::Ask,
+            network: false,
+        };
+        assert_eq!(
+            evaluate_tool_policy_with_task(
+                &ToolCall::EditFile {
+                    path: "src/app.ts".into(),
+                    old_text: "a".into(),
+                    new_text: "b".into(),
+                    replace_all: false,
+                },
+                &perms,
+                false,
+                true,
+            ),
+            PolicyVerdict::AutoAllow
+        );
+        assert!(matches!(
+            evaluate_tool_policy_with_task(
+                &ToolCall::WriteFile {
+                    path: ".env".into(),
+                    content: "X=1".into(),
+                },
+                &perms,
+                false,
+                true,
+            ),
+            PolicyVerdict::RequireApproval { allow_session_option: false }
+        ));
+        assert!(matches!(
+            evaluate_tool_policy_with_task(
+                &ToolCall::RunCommand { command: "echo hi".into() },
+                &perms,
+                false,
+                true,
+            ),
+            PolicyVerdict::RequireApproval { allow_session_option: false }
+        ));
+
+        // builtin_tool_specs & ToolCall::from_native roundtrip
+        let specs = builtin_tool_specs(&perms);
+        assert!(specs.iter().any(|s| s.name == "edit_file"));
+        assert!(specs.iter().any(|s| s.name == "find_files"));
+        assert!(specs.iter().any(|s| s.name == "search_files"));
+        let parsed = ToolCall::from_native(
+            "find_files",
+            serde_json::json!({"pattern": "*.md"}),
+        )
+        .unwrap();
+        assert_eq!(parsed.name(), "find_files");
     }
 }
