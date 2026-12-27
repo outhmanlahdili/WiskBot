@@ -527,6 +527,7 @@ pub async fn github_watch(
     }
     validate(&repo)?;
     config(&state, &bot)?;
+    oauth::link_account_token_to_repo(&repo);
     let (cursor, _) = scan(&client()?, API, &repo, None).await?;
     let w = Watch {
         bot,
@@ -758,6 +759,8 @@ pub async fn github_decide(state: State<'_, AppState>, review: Watch, approve: b
     }
     Ok(())
 }
+
+pub mod oauth;
 
 #[cfg(test)]
 mod tests;

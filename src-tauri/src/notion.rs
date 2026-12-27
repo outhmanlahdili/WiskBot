@@ -207,6 +207,70 @@ pub fn notion_status(state: State<'_, AppState>, bot: Option<String>) -> Result<
 }
 
 #[tauri::command]
+pub async fn notion_search_shared_pages(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> Result<Vec<NotionPageItem>> {
+    let token = token()?.ok_or("Save a Notion token first.")?;
+    let http = client()?;
+    let mut payload = serde_json::json!({
+        "filter": { "value": "page", "property": "object" },
+        "page_size": 25,
+    });
+    if let Some(q) = query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        payload["query"] = Value::String(q.chars().take(100).collect());
+    }
+    let resp = http
+        .post(format!("{API}/search"))
+        .header("Notion-Version", "2025-09-03")
+        .bearer_auth(&token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|_| "Could not reach Notion.")?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Notion returned {}. Check your integration token.",
+            resp.status()
+        ));
+    }
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|_| "Unexpected Notion search response.")?;
+    let mut items = Vec::new();
+    let mut title_updates: Vec<(String, String)> = Vec::new();
+    for row in data["results"].as_array().into_iter().flatten() {
+        let Some(raw_id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let normalized = raw_id.replace('-', "").to_ascii_lowercase();
+        if normalized.len() != 32 {
+            continue;
+        }
+        let title = extract_page_title(row);
+        if let Some(ref t) = title {
+            title_updates.push((normalized.clone(), t.clone()));
+        }
+        items.push(NotionPageItem {
+            id: normalized,
+            title,
+        });
+    }
+    if !title_updates.is_empty() {
+        let _ = update_meta(&state.data_dir, |m| {
+            for (id, title) in title_updates {
+                if m.notion_pages.contains(&id) {
+                    m.notion_page_titles.insert(id, title);
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(items)
+}
+
+#[tauri::command]
 pub fn notion_save(state: State<'_, AppState>, pages: Vec<String>, secret: String) -> Result<()> {
     if pages.len() > MAX_PAGES {
         return Err(format!("Select up to {MAX_PAGES} pages."));

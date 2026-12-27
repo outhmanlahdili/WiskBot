@@ -95,13 +95,25 @@ pub(super) fn parse_google_oauth_json(raw: &str) -> Result<OAuthApp> {
 }
 
 pub(super) fn load_oauth_app() -> Result<Option<OAuthApp>> {
-    match app_entry()?.get_password() {
-        Ok(value) => serde_json::from_str(&value)
-            .map(Some)
-            .map_err(|_| "Saved Google OAuth app credentials are invalid. Save them again.".into()),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(_) => Err("Could not read saved Google OAuth app credentials.".into()),
+    if let Ok(value) = app_entry()?.get_password() {
+        if let Ok(parsed) = serde_json::from_str::<OAuthApp>(&value) {
+            return Ok(Some(parsed));
+        }
+        return Err("Saved Google OAuth app credentials are invalid. Save them again.".into());
     }
+    // Optional runtime or compile-time built-in OAuth app (never commit secrets to git).
+    let env_id = std::env::var("WISKBOT_GOOGLE_CLIENT_ID")
+        .ok()
+        .or_else(|| option_env!("WISKBOT_GOOGLE_CLIENT_ID").map(str::to_owned));
+    let env_secret = std::env::var("WISKBOT_GOOGLE_CLIENT_SECRET")
+        .ok()
+        .or_else(|| option_env!("WISKBOT_GOOGLE_CLIENT_SECRET").map(str::to_owned));
+    if let (Some(id), Some(secret)) = (env_id, env_secret) {
+        if let Ok(valid) = validate_oauth_app(&id, &secret) {
+            return Ok(Some(valid));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn save_oauth_app(app: &OAuthApp) -> Result<()> {

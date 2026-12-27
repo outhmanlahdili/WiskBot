@@ -11,13 +11,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { formatBackendError, isTauriRuntime } from "@/api/bots";
+import { formatBackendError, isTauriRuntime, openExternalUrl } from "@/api/bots";
 import { ConnectorLogo, type ConnectorId } from "../ConnectorLogo";
 import {
   AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Trash2,
   X,
 } from "../icons";
@@ -53,6 +54,28 @@ interface GoogleStatus {
   read_only: boolean;
   email: string | null;
   needs_reconnect: boolean;
+}
+
+interface GitHubOAuthAppStatus {
+  configured: boolean;
+  from_env: boolean;
+  client_id_preview: string | null;
+  account_login: string | null;
+  has_account_token: boolean;
+}
+
+interface DeviceFlowStart {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+interface GitHubRepoItem {
+  full_name: string;
+  description: string | null;
+  private: boolean;
 }
 
 interface GoogleOAuthAppStatus {
@@ -116,14 +139,23 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
   const [ghRepo, setGhRepo] = useState("");
   const [ghBot, setGhBot] = useState("");
   const [ghToken, setGhToken] = useState("");
+  const [ghOAuth, setGhOAuth] = useState<GitHubOAuthAppStatus | null>(null);
+  const [ghClientId, setGhClientId] = useState("");
+  const [ghDevice, setGhDevice] = useState<DeviceFlowStart | null>(null);
+  const [ghCodeCopied, setGhCodeCopied] = useState(false);
+  const [ghShowPat, setGhShowPat] = useState(false);
+  const [ghShowOAuthEdit, setGhShowOAuthEdit] = useState(false);
+  const [ghRepos, setGhRepos] = useState<GitHubRepoItem[] | null>(null);
 
   // Notion form state
   const [notionToken, setNotionToken] = useState("");
   const [notionNewPage, setNotionNewPage] = useState("");
   const [notionPagesDraft, setNotionPagesDraft] = useState<NotionPageItem[]>([]);
+  const [notionFoundPages, setNotionFoundPages] = useState<NotionPageItem[] | null>(null);
 
   // Google shared OAuth form state
   const [editingOAuthApp, setEditingOAuthApp] = useState(false);
+  const [googleShowManual, setGoogleShowManual] = useState(false);
   const [googleClientId, setGoogleClientId] = useState("");
   const [googleClientSecret, setGoogleClientSecret] = useState("");
   const [waitingService, setWaitingService] = useState<"calendar" | "gmail" | null>(null);
@@ -146,8 +178,9 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
   const refreshAll = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [ghRes, ntRes, calRes, gmRes, appRes, setRes] = await Promise.all([
+      const [ghRes, ghOAuthRes, ntRes, calRes, gmRes, appRes, setRes] = await Promise.all([
         invoke<GitHubWatchStatus | null>("github_status").catch(() => null),
+        invoke<GitHubOAuthAppStatus>("github_oauth_app_status").catch(() => null),
         invoke<NotionStatus>("notion_status", { bot: null }).catch(() => null),
         invoke<GoogleStatus>("google_status", { service: "calendar", bot: null }).catch(() => null),
         invoke<GoogleStatus>("google_status", { service: "gmail", bot: null }).catch(() => null),
@@ -157,6 +190,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
         })),
       ]);
       setGithub(ghRes);
+      if (ghOAuthRes) setGhOAuth(ghOAuthRes);
       if (ntRes) {
         setNotion(ntRes);
         setNotionPagesDraft(ntRes.page_items ?? ntRes.pages.map((id) => ({ id, title: null })));
@@ -339,11 +373,11 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       <div className="connector-oauth-box">
         <div className="connector-oauth-box__head">
           <div className="min-w-0">
-            <span className="connector-oauth-box__title">Google OAuth app</span>
+            <span className="connector-oauth-box__title">Google account</span>
             <p className="field__hint">
               {oauthApp?.configured && !editingOAuthApp
-                ? `Shared with Calendar & Gmail · ${oauthApp.client_id_preview ?? "Configured"}`
-                : "Add your Google Desktop OAuth client once — reused for both Calendar and Gmail"}
+                ? `OAuth ready · shared with Calendar & Gmail (${oauthApp.client_id_preview ?? "Configured"})`
+                : "One-time setup: import your Google Desktop OAuth JSON (reused for Calendar & Gmail)"}
             </p>
           </div>
           {oauthApp?.configured && !editingOAuthApp && (
@@ -353,7 +387,10 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                 size="sm"
                 variant="ghost"
                 disabled={isBusy}
-                onClick={() => setEditingOAuthApp(true)}
+                onClick={() => {
+                  setEditingOAuthApp(true);
+                  setGoogleShowManual(false);
+                }}
               >
                 Change
               </Button>
@@ -386,7 +423,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
               className="hidden"
               onChange={(e) => void handleImportGoogleJson(e)}
             />
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 size="sm"
@@ -396,6 +433,20 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
               >
                 Import OAuth JSON
               </Button>
+              <button
+                type="button"
+                className="connector-text-link"
+                onClick={() => void openExternalUrl("https://console.cloud.google.com/apis/credentials")}
+              >
+                Open Google Cloud Console
+              </button>
+              <button
+                type="button"
+                className="connector-text-link"
+                onClick={() => setGoogleShowManual((v) => !v)}
+              >
+                {googleShowManual ? "Hide manual fields" : "Enter manually"}
+              </button>
               {editingOAuthApp && oauthApp?.configured && (
                 <Button
                   type="button"
@@ -404,6 +455,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                   disabled={isBusy}
                   onClick={() => {
                     setEditingOAuthApp(false);
+                    setGoogleShowManual(false);
                     setGoogleClientId("");
                     setGoogleClientSecret("");
                   }}
@@ -411,25 +463,193 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                   Cancel
                 </Button>
               )}
-              <span className="field__hint">or paste credentials below</span>
             </div>
-            <div className="connector-field-stack">
-              <Input
-                aria-label="Google Desktop OAuth client ID"
-                placeholder="Client ID (e.g. 123456.apps.googleusercontent.com)"
-                autoComplete="off"
-                value={googleClientId}
-                onChange={(e) => setGoogleClientId(e.target.value)}
-              />
-              <Input
-                aria-label="Google Desktop OAuth client secret"
-                type="password"
-                placeholder="Client secret"
-                autoComplete="off"
-                value={googleClientSecret}
-                onChange={(e) => setGoogleClientSecret(e.target.value)}
-              />
+            {googleShowManual && (
+              <div className="connector-field-stack">
+                <Input
+                  aria-label="Google Desktop OAuth client ID"
+                  placeholder="Client ID (e.g. 123456.apps.googleusercontent.com)"
+                  autoComplete="off"
+                  value={googleClientId}
+                  onChange={(e) => setGoogleClientId(e.target.value)}
+                />
+                <Input
+                  aria-label="Google Desktop OAuth client secret"
+                  type="password"
+                  placeholder="Client secret"
+                  autoComplete="off"
+                  value={googleClientSecret}
+                  onChange={(e) => setGoogleClientSecret(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function startGitHubDeviceFlow() {
+    setGhCodeCopied(false);
+    void runAction(
+      "gh-device",
+      "github",
+      async () => {
+        const started = await invoke<DeviceFlowStart>("github_device_start", {
+          clientId: ghClientId.trim() || null,
+        });
+        setGhDevice(started);
+        setGhClientId("");
+        setGhShowOAuthEdit(false);
+        void navigator.clipboard?.writeText(started.user_code).then(() => setGhCodeCopied(true)).catch(() => {});
+        try {
+          const login = await invoke<string>("github_device_poll", {
+            deviceCode: started.device_code,
+            interval: started.interval,
+          });
+          setGhDevice(null);
+          return { tone: "ok", text: `Signed in to GitHub as @${login}` };
+        } finally {
+          setGhDevice(null);
+        }
+      },
+      "github-refresh",
+    );
+  }
+
+  function renderGitHubAuthSection() {
+    const isBusy = busyKey !== null;
+    if (ghDevice) {
+      return (
+        <div className="connector-device-card" role="status">
+          <div className="connector-device-card__top">
+            <span className="connector-oauth-box__title">Enter this code on GitHub</span>
+            <code className="connector-device-code">{ghDevice.user_code}</code>
+          </div>
+          <div className="connector-drawer__actions">
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                void navigator.clipboard?.writeText(ghDevice.user_code);
+                setGhCodeCopied(true);
+              }}
+            >
+              {ghCodeCopied ? <Check size={13} strokeWidth={1.6} aria-hidden="true" /> : <Copy size={13} strokeWidth={1.6} aria-hidden="true" />}
+              <span>{ghCodeCopied ? "Copied" : "Copy code"}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => void openExternalUrl(ghDevice.verification_uri)}
+            >
+              Open GitHub
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                void invoke("github_device_cancel");
+                setGhDevice(null);
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
+    if (ghOAuth?.has_account_token) {
+      return (
+        <div className="connector-auth-summary">
+          <span className="field__hint">
+            Signed in as <strong>@{ghOAuth.account_login || "GitHub"}</strong> — no token paste needed
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={isBusy}
+            onClick={() =>
+              void runAction(
+                "gh-signout",
+                "github",
+                async () => {
+                  await invoke("github_sign_out");
+                  setGhRepos(null);
+                  return { tone: "info", text: "Signed out of GitHub" };
+                },
+                "github-refresh",
+              )
+            }
+          >
+            Sign out
+          </Button>
+        </div>
+      );
+    }
+
+    const showClientIdInput = !ghOAuth?.configured || ghShowOAuthEdit;
+    return (
+      <div className="connector-oauth-box">
+        {showClientIdInput ? (
+          <div className="connector-oauth-box__form">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="connector-oauth-box__title">1-click GitHub sign-in</span>
+              <button
+                type="button"
+                className="connector-text-link"
+                onClick={() => void openExternalUrl("https://github.com/settings/applications/new")}
+              >
+                Create OAuth App
+              </button>
             </div>
+            <p className="field__hint">
+              Enable Device Flow on your GitHub OAuth App (no client secret needed), then enter its Client ID once
+            </p>
+            <div className="connector-field-row">
+              <Input
+                aria-label="GitHub OAuth App Client ID"
+                placeholder="Client ID (e.g. Ov23li…)"
+                autoComplete="off"
+                value={ghClientId}
+                onChange={(e) => setGhClientId(e.target.value)}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={isBusy || !ghClientId.trim()}
+                loading={busyKey === "gh-device"}
+                onClick={startGitHubDeviceFlow}
+              >
+                Sign in with GitHub
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="connector-auth-summary">
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={isBusy}
+              loading={busyKey === "gh-device"}
+              onClick={startGitHubDeviceFlow}
+            >
+              Sign in with GitHub
+            </Button>
+            <button
+              type="button"
+              className="connector-text-link"
+              onClick={() => setGhShowOAuthEdit(true)}
+            >
+              Change OAuth App
+            </button>
           </div>
         )}
       </div>
@@ -447,44 +667,9 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
             <>
               <p className="field__hint">
                 Watching <strong>{github.repo}</strong> with <strong>{ghBotName}</strong>.
-                Per-bot access lives in Right Inspector → Details. Public comments always require
-                your approval in chat.
+                Public comments always require your approval in chat
               </p>
-              <div className="connector-field-row">
-                <Input
-                  type="password"
-                  autoComplete="off"
-                  aria-label="GitHub token"
-                  placeholder={
-                    github.has_token
-                      ? "Replace fine-grained token (Issues read & write)"
-                      : "Optional fine-grained token to post replies"
-                  }
-                  value={ghToken}
-                  onChange={(e) => setGhToken(e.target.value)}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  disabled={isBusy || !ghToken.trim()}
-                  loading={busyKey === "gh-token"}
-                  onClick={() =>
-                    void runAction(
-                      "gh-token",
-                      "github",
-                      async () => {
-                        await invoke("github_token", { repo: github.repo, token: ghToken });
-                        setGhToken("");
-                        return { tone: "ok", text: "GitHub token saved in Windows Credential Manager." };
-                      },
-                      "github-refresh",
-                    )
-                  }
-                >
-                  Save token
-                </Button>
-              </div>
+              {renderGitHubAuthSection()}
               <div className="connector-drawer__actions">
                 <Button
                   type="button"
@@ -501,28 +686,13 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                 >
                   Test connection
                 </Button>
-                {github.has_token && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={isBusy}
-                    onClick={() =>
-                      void runAction(
-                        "gh-forget",
-                        "github",
-                        async () => {
-                          await invoke("github_token", { repo: github.repo, token: "" });
-                          setGhToken("");
-                          return { tone: "info", text: "GitHub token removed." };
-                        },
-                        "github-refresh",
-                      )
-                    }
-                  >
-                    Forget token
-                  </Button>
-                )}
+                <button
+                  type="button"
+                  className="connector-text-link"
+                  onClick={() => setGhShowPat((v) => !v)}
+                >
+                  {ghShowPat ? "Hide token option" : "Advanced: personal token"}
+                </button>
                 <Button
                   type="button"
                   size="sm"
@@ -539,7 +709,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                           previous: github,
                         });
                         setExpanded(null);
-                        return { tone: "info", text: "Repository disconnected." };
+                        return { tone: "info", text: "Repository disconnected" };
                       },
                       "github-refresh",
                     )
@@ -548,18 +718,74 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                   Disconnect
                 </Button>
               </div>
+              {ghShowPat && (
+                <div className="connector-field-row">
+                  <Input
+                    type="password"
+                    autoComplete="off"
+                    aria-label="GitHub token"
+                    placeholder={
+                      github.has_token
+                        ? "Replace fine-grained token (Issues read & write)"
+                        : "Fine-grained token (Issues read & write)"
+                    }
+                    value={ghToken}
+                    onChange={(e) => setGhToken(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={isBusy || !ghToken.trim()}
+                    loading={busyKey === "gh-token"}
+                    onClick={() =>
+                      void runAction(
+                        "gh-token",
+                        "github",
+                        async () => {
+                          await invoke("github_token", { repo: github.repo, token: ghToken });
+                          setGhToken("");
+                          return { tone: "ok", text: "GitHub token saved" };
+                        },
+                        "github-refresh",
+                      )
+                    }
+                  >
+                    Save token
+                  </Button>
+                  {github.has_token && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void runAction(
+                          "gh-forget",
+                          "github",
+                          async () => {
+                            await invoke("github_token", { repo: github.repo, token: "" });
+                            setGhToken("");
+                            return { tone: "info", text: "GitHub token removed" };
+                          },
+                          "github-refresh",
+                        )
+                      }
+                    >
+                      Forget
+                    </Button>
+                  )}
+                </div>
+              )}
               {github.draft && (
                 <p className="field__hint">
-                  Resolve the pending reply draft in chat before disconnecting.
+                  Resolve the pending reply draft in chat before disconnecting
                 </p>
               )}
             </>
           ) : (
             <>
-              <p className="field__hint">
-                Connect a public repository to one local bot. Access starts Off and checks every 5
-                minutes once enabled.
-              </p>
+              {renderGitHubAuthSection()}
               <div className="connector-field-grid">
                 <Input
                   aria-label="Public GitHub repository"
@@ -580,6 +806,41 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                   </SelectContent>
                 </Select>
               </div>
+              {ghOAuth?.has_account_token && (
+                <div className="connector-picker-wrap">
+                  <button
+                    type="button"
+                    className="connector-text-link"
+                    disabled={isBusy}
+                    onClick={() =>
+                      void runAction("gh-repos", "github", async () => {
+                        const list = await invoke<GitHubRepoItem[]>("github_list_repos");
+                        setGhRepos(list);
+                        if (list.length === 0) {
+                          return { tone: "info", text: "No public repositories found" };
+                        }
+                      })
+                    }
+                  >
+                    {busyKey === "gh-repos" ? "Loading repositories…" : "Browse your repositories"}
+                  </button>
+                  {ghRepos && ghRepos.length > 0 && (
+                    <div className="connector-picker-list">
+                      {ghRepos.slice(0, 12).map((r) => (
+                        <button
+                          key={r.full_name}
+                          type="button"
+                          className={`connector-picker-item${ghRepo === r.full_name ? " is-selected" : ""}`}
+                          onClick={() => setGhRepo(r.full_name)}
+                        >
+                          <span className="connector-picker-item__name">{r.full_name}</span>
+                          {ghRepo === r.full_name && <Check size={12} strokeWidth={1.75} aria-hidden="true" />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="connector-drawer__actions">
                 <Button
                   type="button"
@@ -598,9 +859,10 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                           previous: null,
                         });
                         setGhRepo("");
+                        setGhRepos(null);
                         return {
                           tone: "ok",
-                          text: "Repository connected. Turn on Read only or Writes ask first in the bot’s Details.",
+                          text: "Repository connected — choose access in the bot's Details",
                         };
                       },
                       "github-refresh",
@@ -633,10 +895,16 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
 
       return (
         <div className="provider-acc-body connector-drawer">
-          <p className="field__hint">
-            Create an internal integration with <strong>Read content</strong>, share specific pages
-            with it, and paste the token + page URLs below. Stored in Windows Credential Manager.
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="field__hint">Create a Read-only integration and share pages with it</span>
+            <button
+              type="button"
+              className="connector-text-link"
+              onClick={() => void openExternalUrl("https://www.notion.so/profile/integrations")}
+            >
+              Open Notion Integrations
+            </button>
+          </div>
           <Input
             aria-label="Notion token"
             type="password"
@@ -647,7 +915,53 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
           />
 
           <div className="connector-pages-block">
-            <span className="connector-oauth-box__title">Allowed pages</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="connector-oauth-box__title">Allowed pages</span>
+              {ntConnected && (
+                <button
+                  type="button"
+                  className="connector-text-link"
+                  disabled={isBusy}
+                  onClick={() =>
+                    void runAction("notion-browse", "notion", async () => {
+                      const found = await invoke<NotionPageItem[]>("notion_search_shared_pages", {
+                        query: null,
+                      });
+                      setNotionFoundPages(found);
+                      if (found.length === 0) {
+                        return { tone: "info", text: "No shared pages found — share a page with your integration first" };
+                      }
+                    })
+                  }
+                >
+                  {busyKey === "notion-browse" ? "Loading pages…" : "Browse shared pages"}
+                </button>
+              )}
+            </div>
+            {notionFoundPages && notionFoundPages.length > 0 && (
+              <div className="connector-picker-list">
+                {notionFoundPages.map((p) => {
+                  const activePage = notionPagesDraft.some((d) => d.id === p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`connector-picker-item${activePage ? " is-selected" : ""}`}
+                      onClick={() =>
+                        setNotionPagesDraft((prev) =>
+                          prev.some((item) => item.id === p.id)
+                            ? prev.filter((item) => item.id !== p.id)
+                            : [...prev, p],
+                        )
+                      }
+                    >
+                      <span className="connector-picker-item__name">{p.title || shortId(p.id)}</span>
+                      {activePage && <Check size={12} strokeWidth={1.75} aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {notionPagesDraft.length > 0 && (
               <ul className="connector-pages-list">
                 {notionPagesDraft.map((p) => (

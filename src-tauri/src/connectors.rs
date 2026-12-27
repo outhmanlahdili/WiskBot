@@ -36,6 +36,8 @@ pub struct ConnectorsMeta {
     #[serde(default)]
     pub gmail: GoogleAccountMeta,
     #[serde(default)]
+    pub github_account: Option<String>,
+    #[serde(default)]
     pub allow_cloud_models: bool,
 }
 
