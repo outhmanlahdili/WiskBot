@@ -562,6 +562,74 @@ pub async fn verify_directory_path(
 }
 
 #[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), ErrorPayload> {
+    let trimmed = url.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| ErrorPayload {
+        code: "VALIDATION_ERROR".to_string(),
+        message: "Invalid URL".to_string(),
+        details: None,
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ErrorPayload {
+            code: "VALIDATION_ERROR".to_string(),
+            message: "Only http:// and https:// links can be opened.".to_string(),
+            details: None,
+        });
+    }
+    let clean = parsed.to_string();
+    if clean.chars().any(|c| c.is_control()) {
+        return Err(ErrorPayload {
+            code: "VALIDATION_ERROR".to_string(),
+            message: "URL contains invalid control characters.".to_string(),
+            details: None,
+        });
+    }
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), ErrorPayload> {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("explorer.exe")
+                .arg(&clean)
+                .spawn()
+                .map_err(|e| ErrorPayload {
+                    code: "OPEN_FAILED".to_string(),
+                    message: format!("Could not open link in browser: {e}"),
+                    details: None,
+                })?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&clean)
+                .spawn()
+                .map_err(|e| ErrorPayload {
+                    code: "OPEN_FAILED".to_string(),
+                    message: format!("Could not open link in browser: {e}"),
+                    details: None,
+                })?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&clean)
+                .spawn()
+                .map_err(|e| ErrorPayload {
+                    code: "OPEN_FAILED".to_string(),
+                    message: format!("Could not open link in browser: {e}"),
+                    details: None,
+                })?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to launch browser: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
 pub async fn open_workspace_path(
     bot_id: String,
     relative_path: String,

@@ -6,6 +6,7 @@ import {
   GlassMenuItem,
   GlassMenuTrigger,
 } from "@/components/liquid-glass/glass-menu";
+import { openExternalUrl } from "../api/bots";
 import { StreamingCaret } from "@/components/ui/chatcn/streaming-caret";
 
 interface MarkdownMessageProps {
@@ -182,16 +183,95 @@ function parseTextBlocks(text: string): TextBlock[] {
   return blocks;
 }
 
+function normalizeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function trimBareUrl(raw: string): { url: string; trailing: string } {
+  let url = raw;
+  let trailing = "";
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if (/[.,;:!?'"»]/.test(last)) {
+      trailing = last + trailing;
+      url = url.slice(0, -1);
+    } else if (last === ")" && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) {
+      trailing = last + trailing;
+      url = url.slice(0, -1);
+    } else if (last === "]" && (url.match(/\[/g)?.length ?? 0) < (url.match(/\]/g)?.length ?? 0)) {
+      trailing = last + trailing;
+      url = url.slice(0, -1);
+    } else {
+      break;
+    }
+  }
+  return { url, trailing };
+}
+
 function renderInline(line: string, keyPrefix: string) {
-  const tokens = line.split(/(`[^`]+`|\*\*[^*]+\*\*|\*(?!\s)[^*]+(?<!\s)\*)/g);
+  const tokens = line.split(
+    /(`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|\*(?!\s)[^*]+(?<!\s)\*|https?:\/\/[^\s<>]+)/g,
+  );
   return tokens.map((token, idx) => {
     const key = `${keyPrefix}-${idx}`;
+    if (!token) return null;
     if (token.startsWith("`") && token.endsWith("`") && token.length > 2) {
       return (
         <code key={key} className="md-inline-code">
           {token.slice(1, -1)}
         </code>
       );
+    }
+    const mdLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
+    if (mdLink) {
+      const safe = normalizeHttpUrl(mdLink[2]);
+      if (safe) {
+        return (
+          <a
+            key={key}
+            href={safe}
+            className="md-link"
+            title={safe}
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(safe);
+            }}
+          >
+            {mdLink[1]}
+          </a>
+        );
+      }
+    }
+    if (/^https?:\/\//.test(token)) {
+      const { url, trailing } = trimBareUrl(token);
+      const safe = normalizeHttpUrl(url);
+      if (safe) {
+        return (
+          <Fragment key={key}>
+            <a
+              href={safe}
+              className="md-link"
+              title={safe}
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl(safe);
+              }}
+            >
+              {url}
+            </a>
+            {trailing}
+          </Fragment>
+        );
+      }
     }
     if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
       return <strong key={key}>{token.slice(2, -2)}</strong>;

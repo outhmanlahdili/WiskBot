@@ -135,6 +135,7 @@ pub fn run() {
             commands::load_audit_log,
             commands::verify_directory_path,
             commands::open_workspace_path,
+            commands::open_external_url,
             commands::get_browser_status,
             commands::list_mcp_servers,
             commands::upsert_mcp_server,

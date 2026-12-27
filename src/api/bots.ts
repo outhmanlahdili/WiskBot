@@ -328,6 +328,14 @@ export async function validateScheduleExpression(
   return invoke<ScheduleValidationResult>("validate_schedule_expression", { expr });
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke<void>("open_external_url", { url });
+}
+
 export async function getBrowserStatus(): Promise<LocalBrowserInfo> {
   return invoke<LocalBrowserInfo>("get_browser_status");
 }

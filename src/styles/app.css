@@ -8179,3 +8179,39 @@ div.ui-segc[data-variant="buttons"] .ui-segc__pill {
   }
 }
 
+/* ── Clickable Markdown Links ────────────────────────────────── */
+.md-link {
+  color: #0969da;
+  text-decoration: underline;
+  text-decoration-color: rgba(9, 105, 218, 0.38);
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: color 140ms var(--ease-out, ease-out), text-decoration-color 140ms var(--ease-out, ease-out);
+}
+
+.md-link:hover {
+  color: #0550ae;
+  text-decoration-color: currentColor;
+}
+
+.md-link:focus-visible {
+  outline: 2px solid #0969da;
+  outline-offset: 2px;
+}
+
+[data-theme="dark"] .md-link {
+  color: #58a6ff;
+  text-decoration-color: rgba(88, 166, 255, 0.4);
+}
+
+[data-theme="dark"] .md-link:hover {
+  color: #79c0ff;
+  text-decoration-color: currentColor;
+}
+
+[data-theme="dark"] .md-link:focus-visible {
+  outline-color: #58a6ff;
+}
+
