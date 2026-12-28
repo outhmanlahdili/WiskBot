@@ -48,6 +48,7 @@ import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { GitHubWorkflow } from "./GitHubWorkflow";
 import { DailyCheckIn } from "./DailyCheckIn";
+import { GmailWatcher } from "./GmailWatcher";
 import { FolderWatcher } from "./FolderWatcher";
 import { BotConnectorsList } from "./BotConnectorsList";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
@@ -1321,6 +1322,7 @@ export function RightInspector({
           {bot.config?.execution_target === "local" && executionTarget === "local" && (
             <>
               <DailyCheckIn key={`check-in-${bot.id}`} bot={bot.id} />
+              <GmailWatcher key={`gmail-${bot.id}`} bot={bot.id} onOpenConnectors={onOpenConnectors} />
               <FolderWatcher key={`folder-${bot.id}`} bot={bot.id} />
             </>
           )}

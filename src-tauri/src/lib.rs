@@ -12,6 +12,7 @@ mod proactive;
 mod secrets;
 mod tray;
 
+use google::gmail_watch;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Child;
@@ -111,6 +112,7 @@ pub fn run() {
                 daemon_lifecycle_lock: Arc::new(tokio::sync::Mutex::new(())),
             });
             github::start(app.handle().clone());
+            gmail_watch::poll(app.handle().clone());
             Ok(())
         })
         .on_window_event(tray::on_window_event)
@@ -150,6 +152,10 @@ pub fn run() {
             google::google_events,
             google::gmail_messages,
             google::gmail_draft,
+            gmail_watch::gmail_watch_status,
+            gmail_watch::gmail_watch_save,
+            gmail_watch::gmail_watch_check,
+            gmail_watch::gmail_watch_dismiss,
             github::github_posting_ready,
             github::github_watch,
             github::github_set_access,

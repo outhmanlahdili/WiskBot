@@ -32,13 +32,22 @@ pub fn start(
     let host = scheduler.clone();
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        let mut gmail_tick = tokio::time::interval(Duration::from_secs(120));
+        // The first scan runs after the desktop has registered AppState.
+        gmail_tick.reset();
+        gmail_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = host.shutdown.cancelled() => break,
+                _ = gmail_tick.tick() => {
+                    crate::gmail_watch::poll(app.clone());
+                    continue;
+                }
                 _ = ticker.tick() => {},
                 _ = wake.notified() => {
                     ticker.reset();
+                    gmail_tick.reset_immediately();
                     let _ = app.emit("routine-state-changed", "");
                 }
             }

@@ -7,6 +7,7 @@ import { ChevronRight, Inbox as InboxIcon } from "./icons";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/chatcn/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { Button } from "./ui/button";
+import { GmailDraftReview, type GmailDraft } from "./GmailDraftReview";
 
 type Brief = {
   created_at: string;
@@ -18,6 +19,8 @@ type Brief = {
 };
 type Inbox = {
   briefs: [string, Brief][];
+  gmail_drafts: [string, GmailDraft][];
+  gmail_issues: [string, string][];
   github_review: { bot_id: string; repo: string; number: number; title: string } | null;
   unavailable: string[];
 };
@@ -63,6 +66,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [seen, setSeen] = useState("");
+  const [review, setReview] = useState<[string, GmailDraft]>();
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -112,7 +116,8 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
     }),
   ).sort((a, b) => Number(b.failed) - Number(a.failed)
     || (b.run.last_completed_at ?? "").localeCompare(a.run.last_completed_at ?? ""));
-  const count = currentApprovals.length + Number(Boolean(github));
+  const count = currentApprovals.length + Number(Boolean(github))
+    + (inbox?.gmail_drafts.length ?? 0) + (inbox?.gmail_issues.length ?? 0);
   const hasNew = !open && latest > seen;
 
   return (
@@ -150,6 +155,15 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
             {github && <Row title={github.title || "GitHub draft ready"}
               detail={`${botName(github.bot_id)} · ${github.repo} #${github.number}`}
               onClick={() => onOpen(github.bot_id, "review")} />}
+            {inbox?.gmail_drafts.map(([id, draft]) => (
+              <Row key={`${id}:${draft.account}:${draft.message}`} title={draft.subject}
+                detail={`${botName(id)} · Gmail reply · ${draft.from}`}
+                onClick={() => setReview([id, draft])} />
+            ))}
+            {inbox?.gmail_issues.map(([id, issue]) => (
+              <Row key={`gmail-error:${id}`} title={`${botName(id)} · Gmail watcher`}
+                detail={issue} onClick={() => onOpen(id, "routines")} />
+            ))}
           </ul>
         </section>}
         {Boolean(inbox?.briefs.length) && <section aria-label="Daily check-ins">
@@ -176,6 +190,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
           <p className="proactive-inbox__feedback">You’re caught up. Turn on Daily check-in in a bot’s Routines tab to get its daily brief.</p>
         )}
       </PopoverContent>
+      {review && <GmailDraftReview bot={review[0]} draft={review[1]} onClose={() => setReview(undefined)} />}
     </Popover>
   );
 }

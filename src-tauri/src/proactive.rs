@@ -83,7 +83,7 @@ fn save(dir: &Path, check_in: &CheckIn) -> Result<(), CoreError> {
     write_string_safely(&dir.join(FILE), &raw)
 }
 
-fn bot_dir(store: &BotStore, id: &str) -> Result<std::path::PathBuf, CoreError> {
+pub(crate) fn bot_dir(store: &BotStore, id: &str) -> Result<std::path::PathBuf, CoreError> {
     let dir = safe_bot_dir(store.bots_dir(), id)?;
     ensure_contained_bot_dir(store.bots_dir(), &dir, id)?;
     Ok(dir)
@@ -134,6 +134,8 @@ pub async fn save_check_in(
 #[derive(Default, Serialize)]
 pub struct Inbox {
     briefs: Vec<(String, Brief)>,
+    gmail_drafts: Vec<(String, crate::gmail_watch::Draft)>,
+    gmail_issues: Vec<(String, String)>,
     github_review: Option<crate::github::ReviewSummary>,
     unavailable: Vec<String>,
 }
@@ -154,6 +156,19 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
             })
         });
         for bot in bots {
+            if bot.execution_target == ExecutionTarget::Local {
+                match bot_dir(store, &bot.id).and_then(|dir| crate::gmail_watch::inbox(&dir)) {
+                    Ok((drafts, issue)) => {
+                        inbox
+                            .gmail_drafts
+                            .extend(drafts.into_iter().map(|draft| (bot.id.clone(), draft)));
+                        if let Some(error) = issue {
+                            inbox.gmail_issues.push((bot.id.clone(), error));
+                        }
+                    }
+                    Err(_) => inbox.unavailable.push(format!("{} Gmail drafts", bot.name)),
+                }
+            }
             match bot_dir(store, &bot.id).and_then(|dir| load(&dir)) {
                 Ok(check_in) => {
                     if let Some(brief) = check_in.latest_brief {
