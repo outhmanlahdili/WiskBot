@@ -1,5 +1,5 @@
+import type { ReactNode } from "react";
 import {
-  Inbox,
   Moon,
   PanelLeft,
   Plug,
@@ -17,6 +17,7 @@ interface IconRailProps {
   sidebarOpen: boolean;
   daemonOnline: boolean;
   pendingCount: number;
+  inbox: ReactNode;
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
   onToggleSidebar: () => void;
@@ -29,6 +30,7 @@ export function IconRail({
   sidebarOpen,
   daemonOnline,
   pendingCount,
+  inbox,
   settingsOpen,
   activeSettingsSection,
   onToggleSidebar,
@@ -72,20 +74,13 @@ export function IconRail({
                 onClick={onToggleSidebar}
                 aria-label="Bots and chats"
               >
-                {pendingCount > 0 ? (
-                  <Inbox size={22} strokeWidth={2} aria-hidden="true" />
-                ) : (
-                  <PanelLeft size={22} strokeWidth={2} aria-hidden="true" />
-                )}
-                {pendingCount > 0 && (
-                  <span className="rail-btn__badge" aria-label={`${pendingCount} awaiting approval`}>
-                    {pendingCount > 9 ? "9+" : pendingCount}
-                  </span>
-                )}
+                <PanelLeft size={22} strokeWidth={2} aria-hidden="true" />
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">Bots &amp; Chats</TooltipContent>
           </Tooltip>
+
+          {inbox}
 
           <Tooltip>
             <TooltipTrigger asChild>

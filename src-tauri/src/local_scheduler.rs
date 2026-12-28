@@ -47,6 +47,7 @@ pub fn start(
                 eprintln!("Local schedule check failed: {e}");
             }
             crate::folder_watcher::poll(&app, &host).await;
+            crate::proactive::poll(&app).await;
         }
     });
     scheduler

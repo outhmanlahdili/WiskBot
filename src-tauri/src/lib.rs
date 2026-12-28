@@ -8,6 +8,7 @@ mod local_scheduler;
 mod folder_watcher;
 mod local_inference;
 mod notion;
+mod proactive;
 mod secrets;
 mod tray;
 
@@ -205,6 +206,9 @@ pub fn run() {
             commands::sync_remote_daemon,
             commands::trigger_bot_routine,
             local_scheduler::get_routine_status,
+            proactive::get_check_in,
+            proactive::save_check_in,
+            proactive::get_proactive_inbox,
             folder_watcher::folder_watch_status,
             folder_watcher::folder_watch_save,
             folder_watcher::folder_watch_check,

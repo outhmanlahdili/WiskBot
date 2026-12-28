@@ -126,13 +126,21 @@ fn notification(status: Status) -> Option<&'static str> {
 }
 
 pub fn notify(app: &tauri::AppHandle, status: Status) {
-    #[cfg(windows)]
     if let Some(text) = notification(status) {
+        notify_text(app, text);
+    }
+}
+
+pub fn notify_text(app: &tauri::AppHandle, text: &'static str) {
+    #[cfg(windows)]
+    {
         let state = app.state::<Desktop>();
         if state.ready.load(Ordering::Relaxed) && state.notifications.load(Ordering::Relaxed) {
             let _ = app.run_on_main_thread(move || windows::notify(text));
         }
     }
+    #[cfg(not(windows))]
+    let _ = (app, text);
 }
 
 pub fn notify_hidden_chat(app: &tauri::AppHandle, status: Status) {

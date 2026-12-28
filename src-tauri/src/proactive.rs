@@ -1,0 +1,329 @@
+//! Local, read-only daily check-ins. The inbox links to the original approval and chat surfaces.
+use crate::AppState;
+use chrono::{DateTime, Local, NaiveDate, NaiveTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use tauri::{AppHandle, Emitter, Manager, State};
+use wiskbot_core::{
+    run_state::Status,
+    scheduler::with_store,
+    storage::{read_optional_string_bounded, with_file_lock, write_string_safely},
+    validation::{ensure_contained_bot_dir, safe_bot_dir},
+    BotConfig, BotStore, CoreError, ErrorPayload, ExecutionTarget,
+};
+
+const FILE: &str = "proactive.json";
+const LIMIT: usize = 64 * 1024;
+
+#[derive(Deserialize, Serialize)]
+pub struct Settings {
+    enabled: bool,
+    local_time: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Brief {
+    created_at: DateTime<Utc>,
+    approvals: usize,
+    github_review: bool,
+    failed: usize,
+    completed: usize,
+    sources_unavailable: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CheckIn {
+    #[serde(flatten)]
+    settings: Settings,
+    last_delivered_date: Option<NaiveDate>,
+    latest_brief: Option<Brief>,
+}
+
+impl Default for CheckIn {
+    fn default() -> Self {
+        Self {
+            settings: Settings {
+                enabled: false,
+                local_time: "09:00".into(),
+            },
+            last_delivered_date: None,
+            latest_brief: None,
+        }
+    }
+}
+
+impl CheckIn {
+    fn due(&self, date: NaiveDate, time: NaiveTime) -> Result<bool, CoreError> {
+        Ok(self.settings.enabled
+            && self.last_delivered_date.is_none_or(|last| last < date)
+            && time >= parse_time(&self.settings.local_time)?)
+    }
+}
+
+fn parse_time(value: &str) -> Result<NaiveTime, CoreError> {
+    NaiveTime::parse_from_str(value, "%H:%M")
+        .ok()
+        .filter(|time| time.format("%H:%M").to_string() == value)
+        .ok_or_else(|| CoreError::Validation("Choose a check-in time in HH:MM format.".into()))
+}
+
+fn load(dir: &Path) -> Result<CheckIn, CoreError> {
+    let Some(raw) = read_optional_string_bounded(&dir.join(FILE), LIMIT)? else {
+        return Ok(CheckIn::default());
+    };
+    serde_json::from_str(&raw).map_err(|e| CoreError::InvalidJson {
+        file: FILE.into(),
+        message: e.to_string(),
+    })
+}
+
+fn save(dir: &Path, check_in: &CheckIn) -> Result<(), CoreError> {
+    let raw =
+        serde_json::to_string_pretty(check_in).map_err(|e| CoreError::Validation(e.to_string()))?;
+    write_string_safely(&dir.join(FILE), &raw)
+}
+
+fn bot_dir(store: &BotStore, id: &str) -> Result<std::path::PathBuf, CoreError> {
+    let dir = safe_bot_dir(store.bots_dir(), id)?;
+    ensure_contained_bot_dir(store.bots_dir(), &dir, id)?;
+    Ok(dir)
+}
+
+fn local_config(store: &BotStore, id: &str) -> Result<BotConfig, CoreError> {
+    store
+        .get_bot(id)?
+        .config
+        .filter(|cfg| cfg.execution_target == ExecutionTarget::Local)
+        .ok_or_else(|| {
+            CoreError::Validation("Daily check-ins require a local bot with a valid config.".into())
+        })
+}
+
+#[tauri::command]
+pub async fn get_check_in(
+    bot: String,
+    state: State<'_, AppState>,
+) -> Result<Settings, ErrorPayload> {
+    Ok(with_store(state.store.clone(), move |store| {
+        local_config(store, &bot)?;
+        Ok(load(&bot_dir(store, &bot)?)?.settings)
+    })
+    .await?)
+}
+
+#[tauri::command]
+pub async fn save_check_in(
+    bot: String,
+    settings: Settings,
+    state: State<'_, AppState>,
+) -> Result<Settings, ErrorPayload> {
+    parse_time(&settings.local_time)?;
+    Ok(with_store(state.store.clone(), move |store| {
+        let dir = bot_dir(store, &bot)?;
+        with_file_lock(&dir.join(".wiskbot.lock"), || {
+            local_config(store, &bot)?;
+            let mut check_in = load(&dir)?;
+            check_in.settings = settings;
+            save(&dir, &check_in)?;
+            Ok(check_in.settings)
+        })
+    })
+    .await?)
+}
+
+#[derive(Default, Serialize)]
+pub struct Inbox {
+    briefs: Vec<(String, Brief)>,
+    github_review: Option<crate::github::ReviewSummary>,
+    unavailable: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    Ok(with_store(state.store.clone(), move |store| {
+        let mut inbox = Inbox::default();
+        match crate::github::pending_review(&data_dir) {
+            Ok(review) => inbox.github_review = review,
+            Err(_) => inbox.unavailable.push("GitHub review".into()),
+        }
+        let bots = store.list_bots()?;
+        inbox.github_review = inbox.github_review.filter(|review| {
+            bots.iter().any(|bot| {
+                bot.id == review.bot_id && bot.execution_target == ExecutionTarget::Local
+            })
+        });
+        for bot in bots {
+            match bot_dir(store, &bot.id).and_then(|dir| load(&dir)) {
+                Ok(check_in) => {
+                    if let Some(brief) = check_in.latest_brief {
+                        inbox.briefs.push((bot.id, brief));
+                    }
+                }
+                Err(_) => inbox.unavailable.push(bot.name),
+            }
+        }
+        inbox
+            .briefs
+            .sort_by_key(|(_, brief)| std::cmp::Reverse(brief.created_at));
+        Ok(inbox)
+    })
+    .await?)
+}
+
+fn deliver(
+    store: &BotStore,
+    data_dir: &Path,
+    id: &str,
+    now: DateTime<Local>,
+) -> Result<Option<Brief>, CoreError> {
+    let dir = bot_dir(store, id)?;
+    let date = now.date_naive();
+    let time = now.time();
+    if !load(&dir)?.due(date, time)? {
+        return Ok(None);
+    }
+    with_file_lock(&dir.join(".wiskbot.lock"), || {
+        let Some(config) = store
+            .get_bot(id)?
+            .config
+            .filter(|cfg| cfg.execution_target == ExecutionTarget::Local)
+        else {
+            return Ok(None);
+        };
+        let mut check_in = load(&dir)?;
+        if !check_in.due(date, time)? {
+            return Ok(None);
+        }
+        let created_at = now.with_timezone(&Utc);
+        let approvals = store.load_pending_approvals(Some(id));
+        let review = crate::github::pending_review(data_dir);
+        let runtime = store.routine_state(&config);
+        let mut brief = Brief {
+            created_at,
+            approvals: approvals.as_ref().map_or(0, Vec::len),
+            github_review: matches!(&review, Ok(Some(item)) if item.bot_id == id),
+            failed: 0,
+            completed: 0,
+            sources_unavailable: approvals.is_err() || review.is_err() || runtime.is_err(),
+        };
+        if let Ok(mut runtime) = runtime {
+            runtime.sync(&config, created_at);
+            for run in runtime.routines.values() {
+                if matches!(run.status, Status::Failed | Status::Interrupted) {
+                    brief.failed += 1;
+                } else if run.status == Status::Completed
+                    && run.last_completed_at.is_some_and(|at| {
+                        at <= created_at && at > created_at - chrono::Duration::hours(24)
+                    })
+                {
+                    brief.completed += 1;
+                }
+            }
+        }
+        check_in.last_delivered_date = Some(date);
+        check_in.latest_brief = Some(brief);
+        save(&dir, &check_in)?;
+        Ok(check_in.latest_brief)
+    })
+}
+
+pub async fn poll(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let data_dir = state.data_dir.clone();
+    let result = with_store(state.store.clone(), move |store| {
+        let now = Local::now();
+        let mut delivered = false;
+        let mut needs_attention = false;
+        for bot in store.list_bots()? {
+            if let Ok(Some(brief)) = deliver(store, &data_dir, &bot.id, now) {
+                delivered = true;
+                needs_attention |= brief.approvals > 0
+                    || brief.github_review
+                    || brief.failed > 0
+                    || brief.sources_unavailable;
+            }
+        }
+        Ok((delivered, needs_attention))
+    })
+    .await;
+    if let Ok((true, needs_attention)) = result {
+        let _ = app.emit("proactive-inbox-changed", ());
+        if needs_attention {
+            crate::tray::notify_text(
+                app,
+                "A bot check-in needs your attention. Review it in the WiskBot Inbox.",
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn daily_check_in_catches_up_once_and_ignores_clock_rollback() {
+        let mut check_in = CheckIn::default();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let before = parse_time("08:59").unwrap();
+        let scheduled = parse_time("09:00").unwrap();
+        let after = parse_time("11:30").unwrap();
+        assert!(!check_in.due(today, after).unwrap());
+        check_in.settings.enabled = true;
+        assert!(!check_in.due(today, before).unwrap());
+        assert!(check_in.due(today, scheduled).unwrap());
+        assert!(check_in.due(today, after).unwrap());
+        check_in.last_delivered_date = Some(today);
+        assert!(!check_in.due(today, after).unwrap());
+        assert!(!check_in.due(today.pred_opt().unwrap(), after).unwrap());
+        assert!(check_in.due(today.succ_opt().unwrap(), after).unwrap());
+        assert!(parse_time("9:00").is_err());
+        assert!(parse_time("24:00").is_err());
+    }
+
+    #[test]
+    fn delivery_persists_the_brief_before_the_next_poll() {
+        struct Workspace(std::path::PathBuf);
+        impl Drop for Workspace {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "wisk_check_in_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let workspace = Workspace(path);
+        let store = BotStore::new(workspace.0.clone());
+        store.init_and_seed().unwrap();
+        let dir = bot_dir(&store, "wisk").unwrap();
+        let now = Local.with_ymd_and_hms(2026, 12, 28, 11, 30, 0).unwrap();
+        assert!(deliver(&store, &workspace.0, "wisk", now)
+            .unwrap()
+            .is_none());
+        assert!(!dir.join(FILE).exists());
+
+        let mut check_in = CheckIn::default();
+        check_in.settings.enabled = true;
+        save(&dir, &check_in).unwrap();
+        let brief = deliver(&store, &workspace.0, "wisk", now).unwrap().unwrap();
+        assert!(!brief.sources_unavailable);
+        let reopened = BotStore::new(workspace.0.clone());
+        assert!(deliver(&reopened, &workspace.0, "wisk", now)
+            .unwrap()
+            .is_none());
+        let saved = load(&dir).unwrap();
+        assert_eq!(saved.last_delivered_date, Some(now.date_naive()));
+        assert_eq!(saved.latest_brief.unwrap().created_at, brief.created_at);
+
+        std::fs::write(dir.join(FILE), "{").unwrap();
+        assert!(deliver(&reopened, &workspace.0, "wisk", now).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "{");
+    }
+}

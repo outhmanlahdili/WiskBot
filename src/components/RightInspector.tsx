@@ -47,6 +47,7 @@ import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { GitHubWorkflow } from "./GitHubWorkflow";
+import { DailyCheckIn } from "./DailyCheckIn";
 import { FolderWatcher } from "./FolderWatcher";
 import { BotConnectorsList } from "./BotConnectorsList";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
@@ -127,6 +128,7 @@ interface RightInspectorProps {
   memorySyncVersion: number;
   activeTab: InspectorTab;
   focusWorkspaceNonce?: number;
+  reviewRequest: { botId: string } | null;
   busy: boolean;
   rawConfigError: string | null;
   providers?: ProviderSettingsSummary[];
@@ -154,6 +156,7 @@ export function RightInspector({
   memorySyncVersion,
   activeTab,
   focusWorkspaceNonce = 0,
+  reviewRequest,
   busy,
   rawConfigError,
   providers,
@@ -213,6 +216,7 @@ export function RightInspector({
   const prevDiskMemoryRef = useRef<string>("");
   const verifyReqRef = useRef<number>(0);
   const scheduleCheckSeqRef = useRef<number>(0);
+  const lastReviewRef = useRef<typeof reviewRequest>(null);
 
   // Track external jumps to `skill` / `memory` / `config` tabs.
   useEffect(() => {
@@ -242,6 +246,13 @@ export function RightInspector({
       if (raf2) window.cancelAnimationFrame(raf2);
     };
   }, [focusWorkspaceNonce, onTabChange]);
+
+  useEffect(() => {
+    if (!reviewRequest || reviewRequest.botId !== bot?.id || lastReviewRef.current === reviewRequest) return;
+    lastReviewRef.current = reviewRequest;
+    onTabChange("details");
+    setRoutinesActive(true);
+  }, [bot?.id, onTabChange, reviewRequest]);
 
   const primarySection: PrimarySection =
     activeTab === "details" ? (routinesActive ? "routines" : "details") : "files";
@@ -1308,7 +1319,10 @@ export function RightInspector({
         >
           <GitHubWorkflow key={bot.id} bot={bot.id} view="routines" />
           {bot.config?.execution_target === "local" && executionTarget === "local" && (
-            <FolderWatcher key={`folder-${bot.id}`} bot={bot.id} />
+            <>
+              <DailyCheckIn key={`check-in-${bot.id}`} bot={bot.id} />
+              <FolderWatcher key={`folder-${bot.id}`} bot={bot.id} />
+            </>
           )}
           {!bot.config ? (
             <p className="field__hint">

@@ -292,6 +292,27 @@ pub struct WatchStatus {
     pub has_token: bool,
 }
 
+#[derive(Serialize)]
+pub(crate) struct ReviewSummary {
+    pub(crate) bot_id: String,
+    repo: String,
+    number: u64,
+    title: String,
+}
+
+pub(crate) fn pending_review(data_dir: &Path) -> Result<Option<ReviewSummary>> {
+    Ok(load(data_dir)?
+        .filter(|watch| watch.access != Access::Off)
+        .and_then(|watch| {
+            watch.draft.map(|draft| ReviewSummary {
+                bot_id: watch.bot,
+                repo: watch.repo,
+                number: draft.number,
+                title: draft.title,
+            })
+        }))
+}
+
 #[tauri::command]
 pub fn github_status(state: State<'_, AppState>) -> Result<Option<WatchStatus>> {
     let Some(watch) = load(&state.data_dir)? else {

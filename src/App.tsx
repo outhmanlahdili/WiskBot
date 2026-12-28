@@ -57,6 +57,7 @@ import {
 } from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { IconRail } from "./components/IconRail";
+import { ProactiveInbox } from "./components/ProactiveInbox";
 import { NewBotModal } from "./components/NewBotModal";
 import { RightInspector } from "./components/RightInspector";
 import {
@@ -189,7 +190,7 @@ export function App() {
   const [queuedApprovals, setQueuedApprovals] = useState<QueuedApproval[]>([]);
   const [resolvingQueuedIds, setResolvingQueuedIds] = useState<Record<string, boolean>>({});
   const [routineStatus, setRoutineStatus] = useState<Record<string, BotRoutineStatus>>({});
-  const [reviewRequest, setReviewRequest] = useState<{ botId: string } | null>(null);
+  const [reviewRequest, setReviewRequest] = useState<{ botId: string; routines?: boolean } | null>(null);
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatusResponse | null>(null);
   const [daemonConnection, setDaemonConnection] = useState<DaemonConnectionSummary | null>(null);
   const [daemonBusy, setDaemonBusy] = useState(false);
@@ -849,13 +850,21 @@ export function App() {
     handleRequestSelectBot(botId);
   }
 
-  const reviewPending = useEffectEvent((pending: QueuedApproval[]) => {
-    const botId = Object.keys(approvalByBot)[0] ?? pending[0]?.bot_id;
+  function openInboxItem(botId: string, destination: "review" | "chat" | "routines") {
     const room = rooms.find((r) => "room:" + r.id === botId);
     if (room) {
       setReviewRequest({ botId });
       requestRoom(room);
-    } else if (botId) reviewBot(botId);
+    } else if (destination === "routines") {
+      setReviewRequest({ botId, routines: true });
+      setInspectorOpen(true);
+      handleRequestSelectBot(botId);
+    } else reviewBot(botId);
+  }
+
+  const reviewPending = useEffectEvent((pending: QueuedApproval[]) => {
+    const botId = Object.keys(approvalByBot)[0] ?? pending[0]?.bot_id;
+    if (botId) openInboxItem(botId, "review");
     else showToast("info", "No pending approvals.");
   });
 
@@ -1743,6 +1752,8 @@ export function App() {
         sidebarOpen={sidebarOpen}
         daemonOnline={Boolean(daemonStatus?.online)}
         pendingCount={pendingApprovalBotIds.length}
+        inbox={<ProactiveInbox bots={bots} active={approvalByBot} queued={queuedApprovals}
+          routines={routineStatus} onOpen={openInboxItem} />}
         settingsOpen={settingsOpen}
         activeSettingsSection={settingsSection}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -1866,6 +1877,7 @@ export function App() {
           memorySyncVersion={memorySyncVersion}
           activeTab={inspectorTab}
           focusWorkspaceNonce={focusWorkspaceNonce}
+          reviewRequest={reviewRequest?.routines ? reviewRequest : null}
           busy={busy}
           rawConfigError={rawConfigError}
           providers={providerSettings}
