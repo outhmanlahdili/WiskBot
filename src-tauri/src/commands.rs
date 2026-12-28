@@ -1393,6 +1393,7 @@ pub async fn send_chat_message(
         let mut final_text = String::new();
         let mut loop_error: Option<CoreError> = None;
         let mut task_edits_allowed = false;
+        let mut hit_turn_limit = true;
 
         for turn in 0..max_turns {
             if cancel_token.is_cancelled() {
@@ -1555,6 +1556,7 @@ pub async fn send_chat_message(
 
             match action {
                 TurnAction::FinalAnswer(text) => {
+                    hit_turn_limit = false;
                     final_text = text;
                     break;
                 }
@@ -2847,7 +2849,7 @@ pub async fn send_chat_message(
         }
 
         // If all max_turns ran tools, give the model one final tool-less synthesis turn.
-        if final_text.is_empty() && loop_error.is_none() && !cancel_token.is_cancelled() {
+        if hit_turn_limit && final_text.is_empty() && loop_error.is_none() && !cancel_token.is_cancelled() {
             let _ = events.emit(
                 "chat-stream-reset",
                 ChatStreamResetEvent {
@@ -2906,6 +2908,16 @@ pub async fn send_chat_message(
                     );
                 }
             }
+        } else if !hit_turn_limit
+            && final_text.is_empty()
+            && loop_error.is_none()
+            && !cancel_token.is_cancelled()
+            && collected_tools.is_empty()
+        {
+            loop_error = Some(CoreError::Provider {
+                provider: req_cfg.provider.clone(),
+                message: "The model returned an empty response. Try again or switch models.".into(),
+            });
         }
 
         if let Ok(mut guard) = streams_bg.lock() {

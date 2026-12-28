@@ -2410,7 +2410,34 @@ pub(crate) fn parse_gemini_sse_line_with_tools(
     let Some(parts) = value
         .pointer("/candidates/0/content/parts")
         .and_then(|v| v.as_array())
+        .filter(|p| !p.is_empty())
     else {
+        if let Some(reason) = value
+            .pointer("/candidates/0/finishReason")
+            .and_then(|v| v.as_str())
+        {
+            if matches!(
+                reason,
+                "SAFETY"
+                    | "RECITATION"
+                    | "BLOCKLIST"
+                    | "PROHIBITED_CONTENT"
+                    | "SPII"
+                    | "MALFORMED_FUNCTION_CALL"
+                    | "UNEXPECTED_TOOL_CALL"
+            ) {
+                let message = match reason {
+                    "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" => format!(
+                        "The model produced an invalid tool call ({reason}). Try again or switch models."
+                    ),
+                    _ => format!("Response blocked by provider filter ({reason})."),
+                };
+                return Err(CoreError::Provider {
+                    provider: "google_ai_studio".to_string(),
+                    message,
+                });
+            }
+        }
         return Ok(Vec::new());
     };
 
@@ -2796,6 +2823,13 @@ mod tests {
             || m.contains("-transcribe")
             || m.contains("computer-use")
             || m.contains("nano-banana")));
+    }
+
+    #[test]
+    fn parses_gemini_sse_reports_malformed_function_call_finish_reason() {
+        let line = r#"data: {"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL","index":0}]}"#;
+        let err = parse_gemini_sse_line(line).expect_err("expected error");
+        assert!(err.to_string().contains("MALFORMED_FUNCTION_CALL"));
     }
 
     #[test]
