@@ -179,14 +179,21 @@ h4,
 }
 
 .bot-avatar__body {
-  fill: var(--bot-svg-fill);
   stroke: var(--bot-svg-rim);
-  transition: fill 220ms var(--ease-out), stroke 220ms var(--ease-out);
+  transition: stroke 220ms var(--ease-out);
 }
 
 :root[data-theme="dark"] .bot-avatar__body {
-  fill: var(--bot-svg-fill-dark);
   stroke: var(--bot-svg-rim-dark);
+}
+
+.bot-avatar__coat {
+  fill: var(--bot-svg-fill);
+  transition: fill 220ms var(--ease-out);
+}
+
+:root[data-theme="dark"] .bot-avatar__coat {
+  fill: var(--bot-svg-fill-dark);
 }
 
 .bot-avatar__eye {
@@ -230,6 +237,7 @@ h4,
 
 @media (prefers-reduced-motion: reduce) {
   .bot-avatar__body,
+  .bot-avatar__coat,
   .bot-avatar__eye,
   .bot-avatar__orbit {
     transition: none;

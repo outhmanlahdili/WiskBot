@@ -30,6 +30,8 @@ const ANGLES = Array.from(
 );
 const COS = ANGLES.map(Math.cos);
 const SIN = ANGLES.map(Math.sin);
+// Stable tufts follow the body through each pose without animating the fur itself.
+const FUR_EDGE = ANGLES.map((_, i) => Math.sin(i * 2.39) * 0.028 + Math.sin(i * 1.13) * 0.015);
 
 export function circleSilhouette(
   radius = 1,
@@ -95,7 +97,7 @@ export function toPoints(s: Silhouette, scale: number, out: Point[] = []): Point
   const cr = Math.cos(s.rot);
   const sr = Math.sin(s.rot);
   for (let i = 0; i < PROFILE_SAMPLES; i++) {
-    const r = s.radii[i] ?? 1;
+    const r = (s.radii[i] ?? 1) + FUR_EDGE[i];
     const x = r * COS[i];
     const y = r * SIN[i];
     const rx = x * cr - y * sr;

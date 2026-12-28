@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import furTexture from "../assets/avatars/bloub-fur.webp";
 import { WiskBotEngine, type BotFrame, type BotMood } from "./bot-avatar/engine";
 import { hashString } from "./bot-avatar/math";
 import { resolveAvatar } from "./bot-avatar/shapes";
@@ -50,6 +51,7 @@ export function BotAvatar({
 }: BotAvatarProps) {
   const rawId = useId();
   const maskId = `bot-mask-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const furId = `${maskId}-fur`;
   const reducedMotion = useReducedMotion();
   const shouldAnimate = animated && !reducedMotion;
 
@@ -214,6 +216,11 @@ export function BotAvatar({
         aria-hidden="true"
       >
         <defs>
+          {/* Relief from Bloub's plush circle texture (MIT). See bloub-avatar-license.txt. */}
+          <pattern id={furId} width="1" height="1" patternContentUnits="objectBoundingBox">
+            <rect width="1" height="1" className="bot-avatar__coat" />
+            <image href={furTexture} width="1" height="1" preserveAspectRatio="none" />
+          </pattern>
           <mask id={maskId}>
             <rect x="-60" y="-60" width="120" height="120" fill="#ffffff" />
             <circle
@@ -241,7 +248,8 @@ export function BotAvatar({
             ref={bodyRef}
             className="bot-avatar__body"
             d={initialFrame.bodyPath}
-            strokeWidth="1.5"
+            fill={`url(#${furId})`}
+            strokeWidth="0.8"
             strokeLinejoin="round"
           />
           <path
