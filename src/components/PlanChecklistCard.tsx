@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ChevronDown, ChevronRight } from "@/components/icons";
+import { Check, ChevronDown, ChevronRight, Clock, Play } from "@/components/icons";
 import type { ChatPlanState } from "../types/bot";
 
 interface PlanChecklistCardProps {
@@ -12,7 +12,6 @@ export function PlanChecklistCard({ plan }: PlanChecklistCardProps) {
 
   const doneCount = plan.steps.filter((s) => s.status === "done").length;
   const totalCount = plan.steps.length;
-  const pct = Math.round((doneCount / totalCount) * 100);
   const title = plan.title?.trim() || "Plan";
 
   return (
@@ -32,16 +31,12 @@ export function PlanChecklistCard({ plan }: PlanChecklistCardProps) {
           ) : (
             <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
           )}
-          <span className="plan-card__title">{title}</span>
+          <span className="plan-card__title" title={title}>{title}</span>
         </span>
         <span className="plan-card__count">
           {doneCount} / {totalCount}
         </span>
       </button>
-
-      <div className="plan-card__bar" aria-hidden="true">
-        <div className="plan-card__bar-fill" style={{ width: `${pct}%` }} />
-      </div>
 
       {expanded && (
         <ul className="plan-card__list">
@@ -54,11 +49,11 @@ export function PlanChecklistCard({ plan }: PlanChecklistCardProps) {
                 {step.status === "done" ? (
                   <Check size={12} strokeWidth={2} />
                 ) : step.status === "in_progress" ? (
-                  <span className="plan-card__dot plan-card__dot--active" />
+                  <Play size={12} />
                 ) : step.status === "skipped" ? (
                   <span className="plan-card__dash">–</span>
                 ) : (
-                  <span className="plan-card__dot" />
+                  <Clock size={12} />
                 )}
               </span>
               <span className="plan-card__label">{step.title}</span>

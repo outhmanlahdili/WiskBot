@@ -41,7 +41,6 @@ export interface ToolDisplayMeta {
   verb: string;
   target?: string;
   body?: string;
-  isCommand?: boolean;
   icon: typeof Terminal;
   statusTail?: string;
   tone: ToolTone;
@@ -556,7 +555,6 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         verb: errorText ? "Command failed" : "Ran",
         target: command,
         body: record.output || undefined,
-        isCommand: true,
         icon: Terminal,
         statusTail: statusTail === "Failed" ? undefined : statusTail,
         tone,
@@ -782,13 +780,7 @@ export function ToolCallBlock({
         <Icon size={14} strokeWidth={1.5} className="tool-event__icon" aria-hidden="true" />
         <span className="tool-event__verb">{meta.verb}</span>
         {meta.target && (
-          <span
-            className={
-              meta.isCommand
-                ? "tool-event__target tool-event__cmd-chip"
-                : "tool-event__target"
-            }
-          >
+          <span className="tool-event__target" title={meta.target}>
             {meta.target}
           </span>
         )}

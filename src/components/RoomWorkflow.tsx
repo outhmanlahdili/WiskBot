@@ -88,11 +88,16 @@ export function RoomWorkflow({ roomId, members, streaming, approval, send }: Pro
     setBusy(false);
   }
 
+  const statusLabel = run?.status === "waiting_approval"
+    ? "Awaiting approval"
+    : run && run.status.charAt(0).toUpperCase() + run.status.slice(1).replace("_", " ");
   const paused = run?.status === "paused" || run?.pause_after;
   return (
     <div className="room-workflow">
-      {run && <div className="room-workflow__progress" role="status" title={run.task}>
-        <strong>{run.status.replace("_", " ")}{run.pause_after && active ? " · pausing after reply" : ""}</strong>
+      {run && <Play size={14} aria-hidden="true" />}
+      {run && <div className="room-workflow__progress" role="status" tabIndex={0}
+        title={[run.task, run.members.join(" → "), run.error].filter(Boolean).join("\n")}>
+        <strong>{statusLabel}{run.pause_after && active ? " · pausing after reply" : ""}</strong>
         {" · "}{Math.min(run.current + 1, run.members.length)}/{run.members.length} ·{" "}
         {run.members.map((id, i) => <span key={id} aria-current={active && i === run.current ? "step" : undefined}>
           {i > 0 && " → "}@{id}
@@ -101,10 +106,10 @@ export function RoomWorkflow({ roomId, members, streaming, approval, send }: Pro
       </div>}
       {error && !open && <button type="button" onClick={() => void update({ action: "read" })}>{error} · Refresh</button>}
       {active ? <>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => change({ action: paused ? "resume" : "pause" })}>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => change({ action: "cancel" })}>Cancel</Button>
+        <Button size="sm" variant="default" disabled={busy} onClick={() => change({ action: paused ? "resume" : "pause" })}>
           {run?.pause_after && active ? "Pausing…" : paused ? "Resume" : "Pause"}
         </Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => change({ action: "cancel" })}>Cancel</Button>
       </> : <Dialog open={open} onOpenChange={setOpen}>
         <Button size="sm" variant="ghost" disabled={streaming || busy} onClick={() => setOpen(true)}>
           <Play size={14} /> Workflow

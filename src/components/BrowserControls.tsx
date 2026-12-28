@@ -52,15 +52,18 @@ export function BrowserControls({ bot }: { bot: string }) {
   }
 
   if (!status) return null;
+  const label = status.manual ? "You’re in control" : "Private browser";
   return (
     <section aria-label="Private browser" className="browser-controls">
+      <span role="status" className="sr-only">{label}</span>
       <button type="button" className="browser-controls__page" title="Show private browser"
+        aria-label={label + ". Show private browser at " + status.origin}
         onClick={() => void control("show")} disabled={busy}>
         <Laptop size={16} aria-hidden />
-        <span className="truncate">{status.origin}</span>
+        <strong>{label}</strong>
+        <span className="truncate" title={status.origin}>{status.origin}</span>
       </button>
-      <span role="status" className="field__hint">{status.manual ? "You’re in control" : "Private browser"}</span>
-      <Button type="button" size="sm" variant="secondary" disabled={busy}
+      <Button type="button" size="sm" variant="primary" disabled={busy}
         onClick={() => void control(status.manual ? "hand_back" : "take_over")}>
         {status.manual ? "Hand back" : "Take over"}
       </Button>

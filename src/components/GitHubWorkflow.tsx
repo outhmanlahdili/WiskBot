@@ -187,8 +187,8 @@ export function GitHubWorkflow({
               <ConnectorLogo service="github" size={17} />
             </span>
             <div className="approval-card__heading">
-              <span className="approval-card__title">GitHub reply</span>
-              <span className="approval-card__subtitle" dir="auto">
+              <span className="approval-card__title">Review GitHub reply</span>
+              <span className="approval-card__subtitle" dir="auto" title={draft.title}>
                 {watch.repo}#{draft.number} · {draft.title}
               </span>
             </div>
@@ -225,7 +225,7 @@ export function GitHubWorkflow({
                 value={draftText}
                 onChange={(e) => setDraftText(e.target.value)}
               />
-              <div className="flex items-center justify-end gap-2">
+              <div className="approval-card__footer-actions">
                 <Button
                   type="button"
                   size="sm"

@@ -306,7 +306,6 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     subtitle: string;
     statusText: string;
     statusKind: "ok" | "warn" | "muted";
-    showDot: boolean;
   }> = [
     {
       id: "github",
@@ -321,7 +320,6 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
           : accessLabel(github.access)
         : "Set up",
       statusKind: github?.has_token && github.access !== "off" ? "ok" : "muted",
-      showDot: Boolean(github?.has_token && github.access !== "off"),
     },
     {
       id: "notion",
@@ -334,7 +332,6 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
         : "Read and summarize selected pages",
       statusText: ntConnected ? "Connected" : "Set up",
       statusKind: ntConnected ? "ok" : "muted",
-      showDot: ntConnected,
     },
     {
       id: "calendar",
@@ -349,7 +346,6 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
           : "Connected"
         : "Set up",
       statusKind: calConnected ? (calendar?.needs_reconnect ? "warn" : "ok") : "muted",
-      showDot: calConnected,
     },
     {
       id: "gmail",
@@ -366,7 +362,6 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
             : "Read only"
         : "Set up",
       statusKind: gmConnected ? (gmail?.needs_reconnect ? "warn" : "ok") : "muted",
-      showDot: gmConnected,
     },
   ];
 
@@ -530,40 +525,47 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       return (
         <div className="connector-device-card" role="status">
           <div className="connector-device-card__top">
-            <span className="connector-oauth-box__title">Enter this code on GitHub</span>
-            <code className="connector-device-code">{ghDevice.user_code}</code>
+            <ConnectorLogo service="github" size={16} />
+            Device sign-in
           </div>
-          <div className="connector-drawer__actions">
-            <Button
+          <div>
+            <span className="connector-oauth-box__title">Sign in to GitHub</span>
+            <p className="field__hint">Enter this code in your browser to connect your account.</p>
+          </div>
+          <div className="connector-device-well">
+            <code className="connector-device-code">{ghDevice.user_code}</code>
+            <button
               type="button"
-              size="sm"
-              variant="secondary"
+              className="approval-card__copy-btn"
+              aria-label={ghCodeCopied ? "Copied" : "Copy code"}
+              title={ghCodeCopied ? "Copied" : "Copy code"}
               onClick={() => {
                 void navigator.clipboard?.writeText(ghDevice.user_code);
                 setGhCodeCopied(true);
               }}
             >
-              {ghCodeCopied ? <Check size={13} strokeWidth={1.6} aria-hidden="true" /> : <Copy size={13} strokeWidth={1.6} aria-hidden="true" />}
-              <span>{ghCodeCopied ? "Copied" : "Copy code"}</span>
-            </Button>
+              {ghCodeCopied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+            </button>
+          </div>
+          <div className="approval-card__footer-actions">
             <Button
               type="button"
               size="sm"
               variant="secondary"
-              onClick={() => void openExternalUrl(ghDevice.verification_uri)}
-            >
-              Open GitHub
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
               onClick={() => {
                 void invoke("github_device_cancel");
                 setGhDevice(null);
               }}
             >
               Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={() => void openExternalUrl(ghDevice.verification_uri)}
+            >
+              Open GitHub
             </Button>
           </div>
         </div>
@@ -1249,7 +1251,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     return (
       <div className="settings-group">
         <h4 className="settings-group__heading">{title}</h4>
-        <div className="settings-card provider-acc-list">
+        <div className="settings-card provider-acc-list connector-list">
           {list.map((item) => {
             const isOpen = expanded === item.id;
             return (
@@ -1285,7 +1287,6 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                   </span>
                   <span className="provider-acc-trigger__right">
                     <span className={`provider-state provider-state--${item.statusKind}`}>
-                      {item.showDot && <span className="provider-state__dot" aria-hidden="true" />}
                       <span>{item.statusText}</span>
                     </span>
                     {isOpen ? (

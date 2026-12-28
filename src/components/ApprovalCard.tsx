@@ -354,8 +354,6 @@ export function ApprovalCard({
   const riskTone = isHigh ? "high" : isMedium ? "medium" : "low";
   const sessionLabel =
     request.tool === "list_dir" ? "Allow listing (session)" : "Allow reads (session)";
-  const hasSessionAction =
-    request.allow_session_option || request.allow_task_edits_option;
   const copyValue = body || request.arguments_preview;
   const modKey = isMacPlatform() ? "⌘" : "Ctrl";
   const effectiveContentKind =
@@ -416,6 +414,7 @@ export function ApprovalCard({
 
         <div className="approval-card__head-actions">
           <span className={`approval-card__risk approval-card__risk--${riskTone}`}>
+            {isHigh && <ShieldAlert size={14} aria-hidden="true" />}
             {riskLabel}
           </span>
           {copyValue && (
@@ -499,11 +498,7 @@ export function ApprovalCard({
           )}
         </div>
 
-        <div
-          className={`approval-card__footer-actions${
-            hasSessionAction ? " approval-card__footer-actions--compact" : ""
-          }`}
-        >
+        <div className="approval-card__footer-actions">
           <Button
             type="button"
             size="md"
@@ -512,7 +507,7 @@ export function ApprovalCard({
             aria-keyshortcuts="Escape"
             onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
           >
-            <span>Deny</span>
+            <span>Reject</span>
             <kbd className="approval-card__kbd" aria-hidden="true">
               Esc
             </kbd>
@@ -531,7 +526,7 @@ export function ApprovalCard({
             <span>{submitting ? meta.submittingLabel : meta.approveLabel}</span>
             {!submitting && (
               <kbd
-                className="approval-card__kbd approval-card__kbd--primary"
+                className="approval-card__kbd"
                 aria-hidden="true"
               >
                 {modKey}&thinsp;↵

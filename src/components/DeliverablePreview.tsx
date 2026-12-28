@@ -5,7 +5,7 @@ import { outputPaths, parseCsv } from "../lib/deliverables";
 import type { ToolCallRecord } from "../types/bot";
 import { describeTool } from "./ToolCallBlock";
 import { MarkdownMessage } from "./MarkdownMessage";
-import { Copy, FileText, FolderOpen, Save } from "./icons";
+import { Copy, FileSpreadsheet, FileText, FolderOpen, Save } from "./icons";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "./ui/dialog";
 import "../styles/deliverables.css";
 
@@ -114,7 +114,7 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
       <button type="button" disabled={!file} onClick={() => file && void act(navigator.clipboard.writeText(file.path), "Path copied")}>
         <Copy size={16} aria-hidden="true" />Copy path
       </button>
-      <button type="button" disabled={!file} onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}>
+      <button type="button" className="output-save" disabled={!file} onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}>
         <Save size={16} aria-hidden="true" />Save copy
       </button>
       <span role="status">{notice}</span>
@@ -176,8 +176,13 @@ export function Deliverables({ botId, tools, answer }: {
   if (!botId || !isTauriRuntime() || verifiedPaths.length === 0) return null;
   return <div className="output-links">{verifiedPaths.map(relativePath =>
     <Dialog key={botId + "/" + relativePath}>
-      <DialogTrigger className="output-chip" title={relativePath}>
-        <FileText size={17} aria-hidden="true" /><span className="truncate">{relativePath}</span><small>Preview</small>
+      <DialogTrigger className="output-chip" title={relativePath} aria-label={"Preview " + relativePath}>
+        {relativePath.toLowerCase().endsWith(".csv")
+          ? <FileSpreadsheet size={17} aria-hidden="true" />
+          : <FileText size={17} aria-hidden="true" />}
+        <span className="truncate">{relativePath.split("/").pop()}</span>
+        {relativePath.includes("/") && <small className="truncate">{relativePath.slice(0, relativePath.lastIndexOf("/"))}</small>}
+        <span className="output-chip__action">Preview</span>
       </DialogTrigger>
       <DialogContent className="output-dialog" aria-describedby={undefined}>
         <LivePreview botId={botId} relativePath={relativePath} />

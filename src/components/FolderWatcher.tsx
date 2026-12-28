@@ -76,7 +76,10 @@ export function FolderWatcher({ bot }: { bot: string }) {
       )}
       {expanded && (
         <>
-          <p className="field__hint break-all">{watch.folder || "Choose a folder first."}</p>
+          {watch.folder && <p className="watch-folder" title={watch.folder}>
+            <FolderOpen size={14} aria-hidden="true" />
+            <span className="truncate">{watch.folder}</span>
+          </p>}
           {watch.enabled ? (
             <>
               <p className="routine-item__prompt">{watch.prompt}</p>
@@ -107,7 +110,7 @@ export function FolderWatcher({ bot }: { bot: string }) {
             {busy ? "Checking…" : status?.message || "Watching"}
             {!busy && status?.checked && <> · {new Date(status.checked).toLocaleTimeString()}</>}
           </span>
-          <Button type="button" size="sm" variant="secondary" disabled={busy}
+          <Button type="button" size="sm" variant="primary" disabled={busy}
             icon={<RotateCcw size={13} aria-hidden="true" />}
             onClick={() => void run(async () => setStatus(await invoke<Status>("folder_watch_check", { bot })))}>
             Check now

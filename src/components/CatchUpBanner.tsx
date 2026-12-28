@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { BotRoutineStatus, BotSummary } from "@/types/bot";
-import { X } from "./icons";
+import { Clock, X } from "./icons";
 import { Button } from "./ui/button";
 
 interface Props {
@@ -29,7 +29,8 @@ export function CatchUpBanner({ bots, runtime, onReview }: Props) {
   return (
     <section className="banner catch-up" aria-label="Missed routines">
       <div className="banner__content" role="status">
-        <div>
+        <Clock size={16} aria-hidden="true" />
+        <div className="catch-up__summary">
           <p className="banner__title">
             {runs.length} routine{runs.length === 1 ? "" : "s"} missed while you were away
           </p>
@@ -38,7 +39,7 @@ export function CatchUpBanner({ bots, runtime, onReview }: Props) {
           </p>
         </div>
       </div>
-      <Button type="button" variant="ghost" size="sm" aria-expanded={expanded}
+      <Button type="button" variant="default" size="sm" aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}>
         {expanded ? "Hide details" : "Review"}
       </Button>

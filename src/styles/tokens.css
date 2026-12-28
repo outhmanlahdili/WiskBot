@@ -42,7 +42,7 @@
   --border-strong: rgba(24, 24, 27, 0.15);
   --border-focus: #398133;
 
-  --thinking-base: #5e5e66;
+  --thinking-base: var(--text-secondary);
   --thinking-sheen: #141416;
 
   /* Syntax Highlighting — Light (on --bg-code / --bg-code-inset) */
@@ -158,7 +158,7 @@
   --border-strong: rgba(255, 255, 255, 0.15);
   --border-focus: #5cc26c;
 
-  --thinking-base: #808088;
+  --thinking-base: var(--text-secondary);
   --thinking-sheen: #f0f0f2;
 
   /* Syntax Highlighting — Dark (on --bg-code / --bg-code-inset) */

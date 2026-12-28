@@ -129,7 +129,7 @@
   margin: 0 auto 10px;
   overflow-x: auto;
   padding: 2px;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 
 .room-members button {
@@ -222,17 +222,34 @@
   margin-left: auto;
   font-size: 12px;
   color: var(--text-muted);
+  max-width: 100%;
 }
 
 .room-workflow__progress {
   overflow: auto;
   white-space: nowrap;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: var(--bg-sidebar);
+  padding: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  scrollbar-width: none;
 }
 
 .room-workflow strong, .room-workflow [aria-current] {
   color: var(--text-primary);
   font-weight: 600;
+}
+
+.room-workflow:has(.room-workflow__progress) {
+  padding: 4px 6px 4px 10px;
+  background: var(--bg-bubble);
+  border-radius: var(--radius-lg);
+}
+
+.room-workflow > :is(svg, button) {
+  flex-shrink: 0;
+}
+
+.room-workflow__progress:focus-visible {
+  outline: 2px solid var(--border-focus);
+  border-radius: var(--radius-sm);
 }

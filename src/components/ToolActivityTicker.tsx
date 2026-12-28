@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight } from "@/components/icons";
+import { AlertTriangle, Brain, Check, ChevronRight } from "@/components/icons";
 import type { ActiveToolActivity, ToolCallRecord } from "@/types/bot";
 import {
   describeActiveTool,
@@ -108,7 +108,7 @@ export function ToolActivityTicker({
   const activeMeta = activeTool
     ? describeActiveTool(activeTool.tool, activeTool.arguments_preview)
     : null;
-  const ActiveIcon = activeMeta?.icon ?? null;
+  const ActiveIcon = activeMeta?.icon ?? (isWorking || !tools.length ? Brain : summary.issueCount ? AlertTriangle : Check);
 
   let stepKey = "phase:thinking";
   let verb = phase || "Thinking";
@@ -159,17 +159,15 @@ export function ToolActivityTicker({
 
   const morphContent = (
     <span key={stepKey} className="activity-ticker__morph">
-      {ActiveIcon && activeMeta && (
-        <span className="activity-ticker__icon" aria-hidden="true">
-          <ActiveIcon size={14} strokeWidth={1.5} />
-        </span>
-      )}
+      <span className="activity-ticker__icon" data-warning={!!issueLabel} aria-hidden="true">
+        <ActiveIcon size={14} strokeWidth={1.5} />
+      </span>
       <span
         className={`activity-ticker__verb${shimmer ? " thinking-status__label--shimmer" : ""}`}
       >
         {verb}
       </span>
-      {target && <span className="activity-ticker__target">{target}</span>}
+      {target && <span className="activity-ticker__target" title={target}>{target}</span>}
     </span>
   );
 
@@ -191,7 +189,7 @@ export function ToolActivityTicker({
           <span className="activity-ticker__meta">
             {showElapsed && <span>· {formatDuration(elapsed)}</span>}
             {showStepCount && <span>· {stepCountLabel}</span>}
-            {issueLabel && <span className="activity-ticker__issue">· {issueLabel}</span>}
+            {issueLabel && <span>· {issueLabel}</span>}
           </span>
           <span className="activity-ticker__chevron" aria-hidden="true">
             <ChevronRight size={13} strokeWidth={1.5} />
@@ -224,7 +222,7 @@ export function ToolActivityTicker({
               onOpenWorkspace={onOpenWorkspace}
             />
           ))}
-          {activeMeta && ActiveIcon && (
+          {activeMeta && (
             <div className="activity-timeline__live" role="status" aria-live="polite">
               <span className="activity-ticker__icon" aria-hidden="true">
                 <ActiveIcon size={14} strokeWidth={1.5} />

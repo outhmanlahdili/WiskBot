@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
+  Brain,
+  FileText,
+  SlidersHorizontal,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -39,7 +43,6 @@ import { defaultModelFor, providerLabel, providerOptions } from "../utils/provid
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { ProviderLogo } from "./ProviderLogo";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
-import { Badge } from "@/components/ui/badge-clean";
 import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
@@ -588,9 +591,10 @@ export function RightInspector({
       <header className="inspector__profile">
         <div className="inspector__profile-actions">
           {anyDirty && (
-            <Badge tone="warning" dot title="Unsaved changes">
+            <span className="inspector-unsaved" title="Unsaved changes">
+              <AlertTriangle size={13} aria-hidden="true" />
               Unsaved
-            </Badge>
+            </span>
           )}
           <Tooltip>
             <TooltipTrigger asChild>
@@ -638,7 +642,7 @@ export function RightInspector({
           onClick={() => selectPrimary("details")}
         >
           <span>Details</span>
-          {detailsDirty && <span className="inspector-pill__dot" aria-label="Unsaved changes" />}
+          {detailsDirty && <span role="img" aria-label="Unsaved changes">*</span>}
         </button>
         <button
           type="button"
@@ -653,7 +657,7 @@ export function RightInspector({
           {enabledRoutinesCount > 0 && (
             <span className="inspector-pill__count">{enabledRoutinesCount}</span>
           )}
-          {builderDirty && <span className="inspector-pill__dot" aria-label="Unsaved changes" />}
+          {builderDirty && <span role="img" aria-label="Unsaved changes">*</span>}
         </button>
         <button
           type="button"
@@ -665,7 +669,7 @@ export function RightInspector({
           onClick={() => selectPrimary("files")}
         >
           <span>Files</span>
-          {filesDirty && <span className="inspector-pill__dot" aria-label="Unsaved changes" />}
+          {filesDirty && <span role="img" aria-label="Unsaved changes">*</span>}
         </button>
       </div>
 
@@ -713,7 +717,10 @@ export function RightInspector({
                     aria-expanded={expandedGroup === "identity"}
                     onClick={() => toggleGroup("identity")}
                   >
-                    <span className="inspector-summary-row__label">Name &amp; role</span>
+                    <span className="inspector-summary-row__label">
+                      <Bot size={14} aria-hidden="true" />
+                      Name &amp; role
+                    </span>
                     <span className="inspector-summary-row__right">
                       <span className="inspector-summary-row__val">{role || "Assistant"}</span>
                       {expandedGroup === "identity" ? (
@@ -730,7 +737,10 @@ export function RightInspector({
                     aria-expanded={expandedGroup === "model"}
                     onClick={() => toggleGroup("model")}
                   >
-                    <span className="inspector-summary-row__label">Model</span>
+                    <span className="inspector-summary-row__label">
+                      <SlidersHorizontal size={14} aria-hidden="true" />
+                      Model
+                    </span>
                     <span className="inspector-summary-row__right">
                       <span
                         className="inspector-summary-row__val inspector-summary-row__val--mono inline-flex items-center gap-1.5"
@@ -753,7 +763,10 @@ export function RightInspector({
                     aria-expanded={expandedGroup === "workspace"}
                     onClick={() => toggleGroup("workspace")}
                   >
-                    <span className="inspector-summary-row__label">Workspace</span>
+                    <span className="inspector-summary-row__label">
+                      <FolderOpen size={14} aria-hidden="true" />
+                      Workspace
+                    </span>
                     <span className="inspector-summary-row__right">
                       <span
                         className={`inspector-summary-row__val ${
@@ -776,7 +789,10 @@ export function RightInspector({
                     aria-expanded={expandedGroup === "workspace"}
                     onClick={() => toggleGroup("workspace")}
                   >
-                    <span className="inspector-summary-row__label">Permissions</span>
+                    <span className="inspector-summary-row__label">
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      Permissions
+                    </span>
                     <span className="inspector-summary-row__right">
                       <span className="inspector-summary-row__val">{permissionSummary}</span>
                       {expandedGroup === "workspace" ? (
@@ -809,7 +825,10 @@ export function RightInspector({
                       onTabChange("skill");
                     }}
                   >
-                    <span className="inspector-summary-row__label">Instructions</span>
+                    <span className="inspector-summary-row__label">
+                      <FileText size={14} aria-hidden="true" />
+                      Instructions
+                    </span>
                     <span className="inspector-summary-row__right">
                       <span className="inspector-summary-row__val inspector-summary-row__val--muted">
                         {skillSummary}
@@ -826,7 +845,10 @@ export function RightInspector({
                       onTabChange("memory");
                     }}
                   >
-                    <span className="inspector-summary-row__label">Memory</span>
+                    <span className="inspector-summary-row__label">
+                      <Brain size={14} aria-hidden="true" />
+                      Memory
+                    </span>
                     <span className="inspector-summary-row__right">
                       <span className="inspector-summary-row__val inspector-summary-row__val--muted">
                         {memorySummary}
@@ -840,7 +862,10 @@ export function RightInspector({
                     className="inspector-summary-row"
                     onClick={() => selectPrimary("routines")}
                   >
-                    <span className="inspector-summary-row__label">Routines</span>
+                    <span className="inspector-summary-row__label">
+                      <Clock size={14} aria-hidden="true" />
+                      Routines
+                    </span>
                     <span className="inspector-summary-row__right">
                       <span
                         className={`inspector-summary-row__val ${
@@ -1297,10 +1322,6 @@ export function RightInspector({
                     Execution Mode
                   </span>
                   <span className="routine-daemon-state">
-                    <span
-                      className={`status-dot ${executionTarget === "local" || daemonStatus?.online ? "" : "status-dot--muted"}`}
-                      aria-hidden="true"
-                    />
                     <span>{executionTarget === "local" ? "Desktop" : daemonStatus?.online ? "Daemon Online" : "Daemon Offline"}</span>
                   </span>
                 </div>
@@ -1425,7 +1446,7 @@ export function RightInspector({
                             />
                           </div>
                           <div className="routine-item__badges">
-                            {!isSavedUnchanged && <span className="badge badge--warn">Unsaved</span>}
+                            {!isSavedUnchanged && <span>Unsaved</span>}
                             <code className="routine-item__cron">{routine.cron}</code>
                           </div>
                         </div>
@@ -1686,7 +1707,7 @@ export function RightInspector({
                   }}
                 >
                   <span>{fileTab.label}</span>
-                  {dirty && <span className="inspector-pill__dot" aria-label="Unsaved changes" />}
+                  {dirty && <span role="img" aria-label="Unsaved changes">*</span>}
                 </button>
               );
             })}

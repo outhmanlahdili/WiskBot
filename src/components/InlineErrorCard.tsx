@@ -129,6 +129,22 @@ export function InlineErrorCard({
           <p className="inline-error-card__desc">{classified.guidance}</p>
         </div>
 
+        {hasSeparateDetails && (
+          <button
+            type="button"
+            className="inline-error-card__details-toggle"
+            aria-expanded={showDetails}
+            onClick={() => setShowDetails((prev) => !prev)}
+          >
+            <span>Details</span>
+            <ChevronRight
+              size={12}
+              strokeWidth={1.5}
+              className={showDetails ? "inline-error-card__chev--open" : undefined}
+              aria-hidden="true"
+            />
+          </button>
+        )}
         <button
           type="button"
           className="inline-error-card__close"
@@ -165,51 +181,32 @@ export function InlineErrorCard({
         </div>
       )}
 
-      <div className="inline-error-card__footer">
-        <div className="inline-error-card__actions">
-          {canRetry && (
-            <button
-              type="button"
-              className="inline-error-card__retry"
-              disabled={busy}
-              onClick={onRetry}
-            >
-              <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" />
-              <span>Try again</span>
-            </button>
-          )}
-          {onSwitchModel && <button
-            type="button"
-            className="inline-error-card__link"
-            aria-expanded={showPicker}
-            onClick={() => setShowPicker(open => !open)}
-          >
-            Change model
-          </button>}
-          {(showDetails || !hasSeparateDetails || classified.title === "API key required") && <button
-            type="button"
-            className="inline-error-card__link"
-            onClick={onOpenProviderSettings}
-          >
-            <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
-            <span>Providers &amp; keys</span>
-          </button>}
-        </div>
-
-        {hasSeparateDetails && (
+      <div className="inline-error-card__actions">
+        {onSwitchModel && <button
+          type="button"
+          className="inline-error-card__link"
+          aria-expanded={showPicker}
+          onClick={() => setShowPicker(open => !open)}
+        >
+          Change model
+        </button>}
+        {(showDetails || !hasSeparateDetails || classified.title === "API key required") && <button
+          type="button"
+          className="inline-error-card__link"
+          onClick={onOpenProviderSettings}
+        >
+          <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
+          <span>Providers &amp; keys</span>
+        </button>}
+        {canRetry && (
           <button
             type="button"
-            className="inline-error-card__details-toggle"
-            aria-expanded={showDetails}
-            onClick={() => setShowDetails((prev) => !prev)}
+            className="inline-error-card__retry"
+            disabled={busy}
+            onClick={onRetry}
           >
-            <span>Details</span>
-            <ChevronRight
-              size={12}
-              strokeWidth={1.5}
-              className={showDetails ? "inline-error-card__chev--open" : undefined}
-              aria-hidden="true"
-            />
+            <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" />
+            <span>Try again</span>
           </button>
         )}
       </div>

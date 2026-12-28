@@ -8,16 +8,65 @@
   overflow-wrap: anywhere;
 }
 
-.output-links { margin-top: 8px; }
+.output-links {
+  margin-top: 8px;
+  max-width: min(100%, 560px);
+}
+
+.output-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+}
+
+.output-actions [role="status"] {
+  grid-column: 1 / -1;
+}
+
+.output-actions [role="status"]:empty {
+  display: none;
+}
+
+.output-actions button {
+  justify-content: center;
+}
+
+.output-actions .output-save {
+  background: var(--brand-forest);
+  color: var(--text-on-brand);
+}
+
+.output-chip {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-bubble);
+}
+
+.output-chip svg, .output-chip__action {
+  flex-shrink: 0;
+}
+
+.output-chip__action {
+  margin-left: auto;
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-control-active);
+  font-size: 12px;
+}
+
+.output-chip small {
+  max-width: 35%;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
 .output-chip, .output-actions button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
   border-radius: 10px;
-  background: var(--bg-sidebar);
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 600;
   max-width: 100%;
   cursor: pointer;
 }
@@ -25,15 +74,18 @@
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
-.output-chip small { color: var(--text-secondary); font-size: 12px; }
-.output-chip:hover, .output-actions button:enabled:hover { background: var(--bg-surface-hover); }
-.output-actions button:disabled { opacity: .5; }
+.output-actions button:not(.output-save) { background: var(--bg-bubble); }
+.output-chip:hover, .output-actions button:not(.output-save):enabled:hover { background: var(--bg-surface-hover); }
+.output-actions .output-save:enabled:hover { background: var(--brand-forest-hover); }
+.output-actions button:disabled { color: var(--text-muted); background: var(--bg-bubble); cursor: not-allowed; }
 .output-dialog[data-slot="dialog-content"] {
   width: min(960px, 94vw);
   max-width: none;
   height: 84vh;
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
+  background: var(--bg-surface);
+  border: 0;
 }
 .output-body {
   overflow: auto;
