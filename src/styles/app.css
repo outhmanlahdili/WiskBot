@@ -196,6 +196,11 @@ h4,
   fill: var(--bot-svg-fill-dark);
 }
 
+/* Keep the texture soft at sizes where individual fibers are smaller than a pixel. */
+:is(.bot-avatar--xs, .bot-avatar--sm) .bot-avatar__fur {
+  opacity: 0.58;
+}
+
 .bot-avatar__eye {
   fill: var(--bot-svg-eye);
   transition: fill 220ms var(--ease-out);

@@ -219,7 +219,7 @@ export function BotAvatar({
           {/* Relief from Bloub's plush circle texture (MIT). See bloub-avatar-license.txt. */}
           <pattern id={furId} width="1" height="1" patternContentUnits="objectBoundingBox">
             <rect width="1" height="1" className="bot-avatar__coat" />
-            <image href={furTexture} width="1" height="1" preserveAspectRatio="none" />
+            <image className="bot-avatar__fur" href={furTexture} width="1" height="1" preserveAspectRatio="none" />
           </pattern>
           <mask id={maskId}>
             <rect x="-60" y="-60" width="120" height="120" fill="#ffffff" />
