@@ -5,8 +5,8 @@ import { outputPaths, parseCsv } from "../lib/deliverables";
 import type { ToolCallRecord } from "../types/bot";
 import { describeTool } from "./ToolCallBlock";
 import { MarkdownMessage } from "./MarkdownMessage";
-import { Copy, FileSpreadsheet, FileText, FolderOpen, Save } from "./icons";
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "./ui/dialog";
+import { Copy, ExternalLink, FileSpreadsheet, FileText, FolderOpen, Maximize, Minimize, Save, X } from "./icons";
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "./ui/dialog";
 import "../styles/deliverables.css";
 
 type Preview = { path: string; kind: "html" | "md" | "csv"; content: string };
@@ -60,6 +60,7 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
   const [file, setFile] = useState<Preview>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
   useEffect(() => {
     let stopped = false;
@@ -82,7 +83,7 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
   }, [botId, relativePath, retryTick]);
 
   const body = useMemo(() => {
-    if (!file) return <p role="status">{error || "Loading preview..."}</p>;
+    if (!file) return error ? null : <p role="status">Loading preview...</p>;
     try { return renderPreview(file); }
     catch (e) { return <p role="alert">{message(e)}</p>; }
   }, [file, error]);
@@ -93,32 +94,48 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
     catch (e) { setNotice(message(e)); }
   }
 
+  const FileIcon = relativePath.toLowerCase().endsWith(".csv") ? FileSpreadsheet : FileText;
+  const sizeLabel = expanded ? "Restore preview" : "Expand preview";
   return <>
-    <DialogTitle className="truncate pr-8" title={relativePath}>{relativePath}</DialogTitle>
-    {file && error && (
-      <p role="alert" className="field__hint">
-        {error}{" "}
-        <button type="button" className="underline" onClick={() => setRetryTick(t => t + 1)}>
-          Retry
+    <header className="output-toolbar">
+      <DialogTitle className="output-title" title={relativePath}>
+        <FileIcon size={18} aria-hidden="true" />
+        <span className="truncate">{relativePath}</span>
+      </DialogTitle>
+      <div className="output-actions">
+        <button type="button" title="Open" aria-label="Open" disabled={!file}
+          onClick={() => void act(openWorkspacePath(botId, relativePath, false))}>
+          <ExternalLink size={16} aria-hidden="true" /><span>Open</span>
         </button>
-      </p>
-    )}
-    <div className="output-body">{body}</div>
-    <div className="output-actions">
-      <button type="button" disabled={!file} onClick={() => void act(openWorkspacePath(botId, relativePath, false))}>
-        <FileText size={16} aria-hidden="true" />Open
+        <button type="button" title="Open folder" aria-label="Open folder" disabled={!file}
+          onClick={() => void act(openWorkspacePath(botId, relativePath, true))}>
+          <FolderOpen size={16} aria-hidden="true" /><span>Open folder</span>
+        </button>
+        <button type="button" title="Copy path" aria-label="Copy path" disabled={!file}
+          onClick={() => file && void act(navigator.clipboard.writeText(file.path), "Path copied")}>
+          <Copy size={16} aria-hidden="true" /><span>Copy path</span>
+        </button>
+        <button type="button" className="output-save" disabled={!file}
+          onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}>
+          <Save size={16} aria-hidden="true" />Save copy
+        </button>
+      </div>
+      <button type="button" className="output-expand" title={sizeLabel} aria-label={sizeLabel}
+        aria-pressed={expanded} onClick={() => setExpanded(prev => !prev)}>
+        {expanded ? <Minimize size={16} aria-hidden="true" /> : <Maximize size={16} aria-hidden="true" />}
       </button>
-      <button type="button" disabled={!file} onClick={() => void act(openWorkspacePath(botId, relativePath, true))}>
-        <FolderOpen size={16} aria-hidden="true" />Open folder
-      </button>
-      <button type="button" disabled={!file} onClick={() => file && void act(navigator.clipboard.writeText(file.path), "Path copied")}>
-        <Copy size={16} aria-hidden="true" />Copy path
-      </button>
-      <button type="button" className="output-save" disabled={!file} onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}>
-        <Save size={16} aria-hidden="true" />Save copy
-      </button>
+      <DialogClose title="Close preview" aria-label="Close preview">
+        <X size={16} aria-hidden="true" />
+      </DialogClose>
+    </header>
+    <div className="output-feedback">
+      {error && <p role="alert">
+        {error}{" "}
+        <button type="button" className="underline" onClick={() => setRetryTick(t => t + 1)}>Retry</button>
+      </p>}
       <span role="status">{notice}</span>
     </div>
+    <div className="output-body">{body}</div>
   </>;
 }
 
@@ -184,7 +201,7 @@ export function Deliverables({ botId, tools, answer }: {
         {relativePath.includes("/") && <small className="truncate">{relativePath.slice(0, relativePath.lastIndexOf("/"))}</small>}
         <span className="output-chip__action">Preview</span>
       </DialogTrigger>
-      <DialogContent className="output-dialog" aria-describedby={undefined}>
+      <DialogContent showCloseButton={false} className="output-dialog" aria-describedby={undefined}>
         <LivePreview botId={botId} relativePath={relativePath} />
       </DialogContent>
     </Dialog>

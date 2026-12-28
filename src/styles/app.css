@@ -7877,7 +7877,7 @@ textarea.composer-pill__input:focus-visible {
   --radius: var(--radius-md);
 }
 
-:root[data-theme="dark"] .approval-card .approval-card__footer-actions {
+:root[data-theme="dark"] :is(.approval-card .approval-card__footer-actions, .output-toolbar, .inline-error-card) {
   --tactile-primary-fg: #fff;
   --tactile-primary-bg: color-mix(in srgb, var(--brand-forest) 60%, var(--brand-forest-deep));
   --tactile-primary-bg-hover: color-mix(in srgb, var(--brand-forest) 70%, var(--brand-forest-deep));
@@ -8078,12 +8078,12 @@ textarea.composer-pill__input:focus-visible {
 }
 
 .inline-error-card__retry {
-  background: var(--brand-forest);
-  color: var(--text-on-brand);
+  background: var(--tactile-primary-bg);
+  color: var(--tactile-primary-fg);
 }
 
 .inline-error-card__retry:hover:not(:disabled) {
-  background: var(--brand-forest-hover);
+  background: var(--tactile-primary-bg-hover);
 }
 
 .inline-error-card__retry:disabled {
@@ -9166,7 +9166,7 @@ textarea[data-slot="textarea"]:disabled {
 }
 
 /* Let the existing button variants inherit flat card surfaces. */
-:is(.approval-card, .connector-drawer, .routine-item, .browser-controls, .room-workflow, .catch-up) {
+:is(.approval-card, .connector-drawer, .routine-item, .browser-controls, .room-workflow, .catch-up, .output-toolbar, .inline-error-card) {
   --tactile-primary-bg: var(--brand-forest);
   --tactile-primary-bg-hover: var(--brand-forest-hover);
   --tactile-primary-bg-pressed: var(--brand-forest);

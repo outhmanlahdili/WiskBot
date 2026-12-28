@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode, type Ref, type RefObject, type SVGProps } from "react";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
+  ArrowUpRight01Icon,
   BrainIcon,
   CircleIcon as HugeCircleIcon,
   CommandIcon,
@@ -10,6 +11,8 @@ import {
   InboxIcon,
   InformationCircleIcon,
   LaptopIcon,
+  ExpandIcon,
+  ShrinkIcon,
   ServerStack01Icon,
   Shield01Icon,
   StopIcon,
@@ -182,6 +185,7 @@ export const Clock = makeAnimatedIcon(Clock01, "Clock");
 export const Command = makeFallbackIcon(CommandIcon, "Command", "nudge");
 export const Copy = makeAnimatedIcon(Copy01, "Copy");
 export const Dice = makeFallbackIcon(DiceFaces05Icon, "Dice", "tilt");
+export const ExternalLink = makeFallbackIcon(ArrowUpRight01Icon, "ExternalLink", "nudge");
 export const FileEdit = makeAnimatedIcon(PencilEdit02, "FileEdit");
 export const FileSpreadsheet = makeFallbackIcon(Csv02Icon, "FileSpreadsheet", "nudge");
 export const FileText = makeFallbackIcon(File02Icon, "FileText", "nudge");
@@ -190,6 +194,8 @@ export const Inbox = makeFallbackIcon(InboxIcon, "Inbox", "nudge");
 export const Info = makeFallbackIcon(InformationCircleIcon, "Info", "pulse", false);
 export const KeyRound = makeAnimatedIcon(Key01, "KeyRound");
 export const Laptop = makeFallbackIcon(LaptopIcon, "Laptop", "nudge");
+export const Maximize = makeFallbackIcon(ExpandIcon, "Maximize", "pulse");
+export const Minimize = makeFallbackIcon(ShrinkIcon, "Minimize", "pulse");
 export const MessageSquare = makeAnimatedIcon(Message01, "MessageSquare");
 export const Moon = makeAnimatedIcon(Moon02, "Moon");
 export const MoreHorizontal = makeAnimatedIcon(AnimatedMoreHorizontal, "MoreHorizontal");
