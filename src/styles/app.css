@@ -7877,6 +7877,13 @@ textarea.composer-pill__input:focus-visible {
   --radius: var(--radius-md);
 }
 
+:root[data-theme="dark"] .approval-card .approval-card__footer-actions {
+  --tactile-primary-fg: #fff;
+  --tactile-primary-bg: color-mix(in srgb, var(--brand-forest) 60%, var(--brand-forest-deep));
+  --tactile-primary-bg-hover: color-mix(in srgb, var(--brand-forest) 70%, var(--brand-forest-deep));
+  --tactile-primary-bg-pressed: var(--brand-forest-deep);
+}
+
 .approval-card__kbd {
   margin-left: 6px;
   font: 500 11px var(--font-sans);
