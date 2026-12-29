@@ -1423,6 +1423,7 @@ pub async fn send_chat_message(
         let mut nudged_missing_files = false;
         let mut nudged_uncalled_connectors = false;
         let mut nudged_promised_action = false;
+        let mut nudged_empty_reply = false;
 
         for turn in 0..max_turns {
             if cancel_token.is_cancelled() {
@@ -1593,6 +1594,17 @@ pub async fn send_chat_message(
                     (text, res.tool_calls)
                 }
                 Err(err) => {
+                    if !nudged_empty_reply
+                        && turn + 1 < max_turns
+                        && is_recoverable_malformed_tool_error(&err)
+                    {
+                        nudged_empty_reply = true;
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::User,
+                            "[System check] Your previous tool call was rejected as malformed by the provider. Retry now with valid JSON arguments (call one tool at a time when writing file contents), or reply clearly in plain text.".to_string(),
+                        ));
+                        continue;
+                    }
                     last_turn_text = turn_accumulated;
                     loop_error = Some(err);
                     break;
@@ -1621,6 +1633,17 @@ pub async fn send_chat_message(
 
             match action {
                 TurnAction::FinalAnswer(text) => {
+                    if !nudged_empty_reply && turn + 1 < max_turns && text.trim().is_empty() {
+                        nudged_empty_reply = true;
+                        let prompt = if collected_tools.is_empty() {
+                            "[System check] Your previous turn returned no visible response or tool call. Either invoke the needed tool(s) now with valid JSON arguments (one at a time if writing code), or reply clearly to the user."
+                        } else {
+                            "[System check] Your previous turn returned no visible text. Summarize the completed tool results clearly for the user now."
+                        };
+                        conversation_messages
+                            .push(ProviderMessage::text(ChatRole::User, prompt.to_string()));
+                        continue;
+                    }
                     if !nudged_uncalled_connectors && turn + 1 < max_turns {
                         let missing_conn = crate::connectors::missing_requested_connectors(
                             &tool_specs,
@@ -4504,4 +4527,30 @@ fn detects_narrated_tool_action_without_calling() {
         &ran,
         &spec,
     ));
+}
+
+fn is_recoverable_malformed_tool_error(err: &CoreError) -> bool {
+    matches!(
+        err,
+        CoreError::Provider { message, .. }
+            if message.contains("MALFORMED_FUNCTION_CALL")
+                || message.contains("UNEXPECTED_TOOL_CALL")
+    )
+}
+
+#[test]
+fn detects_recoverable_malformed_tool_errors() {
+    assert!(is_recoverable_malformed_tool_error(&CoreError::Provider {
+        provider: "google_ai_studio".to_string(),
+        message: "The model produced an invalid tool call (MALFORMED_FUNCTION_CALL).".to_string(),
+    }));
+    assert!(is_recoverable_malformed_tool_error(&CoreError::Provider {
+        provider: "google_ai_studio".to_string(),
+        message: "The model produced an invalid tool call (UNEXPECTED_TOOL_CALL).".to_string(),
+    }));
+    assert!(!is_recoverable_malformed_tool_error(&CoreError::Provider {
+        provider: "google_ai_studio".to_string(),
+        message: "HTTP 429: quota exceeded".to_string(),
+    }));
+    assert!(!is_recoverable_malformed_tool_error(&CoreError::Cancelled));
 }

@@ -2412,6 +2412,36 @@ pub(crate) fn parse_gemini_sse_line(line: &str) -> Result<Vec<StreamDelta>, Core
     parse_gemini_sse_line_with_tools(line, &mut ToolCallAccumulator::default())
 }
 
+fn check_gemini_finish_reason(value: &serde_json::Value) -> Result<(), CoreError> {
+    if let Some(reason) = value
+        .pointer("/candidates/0/finishReason")
+        .and_then(|v| v.as_str())
+    {
+        if matches!(
+            reason,
+            "SAFETY"
+                | "RECITATION"
+                | "BLOCKLIST"
+                | "PROHIBITED_CONTENT"
+                | "SPII"
+                | "MALFORMED_FUNCTION_CALL"
+                | "UNEXPECTED_TOOL_CALL"
+        ) {
+            let message = match reason {
+                "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" => format!(
+                    "The model produced an invalid tool call ({reason}). Try again or switch models."
+                ),
+                _ => format!("Response blocked by provider filter ({reason})."),
+            };
+            return Err(CoreError::Provider {
+                provider: "google_ai_studio".to_string(),
+                message,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_gemini_sse_line_with_tools(
     line: &str,
     acc: &mut ToolCallAccumulator,
@@ -2454,37 +2484,13 @@ pub(crate) fn parse_gemini_sse_line_with_tools(
         .and_then(|v| v.as_array())
         .filter(|p| !p.is_empty())
     else {
-        if let Some(reason) = value
-            .pointer("/candidates/0/finishReason")
-            .and_then(|v| v.as_str())
-        {
-            if matches!(
-                reason,
-                "SAFETY"
-                    | "RECITATION"
-                    | "BLOCKLIST"
-                    | "PROHIBITED_CONTENT"
-                    | "SPII"
-                    | "MALFORMED_FUNCTION_CALL"
-                    | "UNEXPECTED_TOOL_CALL"
-            ) {
-                let message = match reason {
-                    "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" => format!(
-                        "The model produced an invalid tool call ({reason}). Try again or switch models."
-                    ),
-                    _ => format!("Response blocked by provider filter ({reason})."),
-                };
-                return Err(CoreError::Provider {
-                    provider: "google_ai_studio".to_string(),
-                    message,
-                });
-            }
-        }
+        check_gemini_finish_reason(&value)?;
         return Ok(Vec::new());
     };
 
     let mut reasoning = String::new();
     let mut text_out = String::new();
+    let mut emitted_function_call = false;
     for part in parts {
         if let Some(fc) = part.get("functionCall") {
             let name = fc
@@ -2499,6 +2505,7 @@ pub(crate) fn parse_gemini_sse_line_with_tools(
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             acc.push_complete_with_sig(None, name, args, thought_sig);
+            emitted_function_call = true;
             continue;
         }
         let Some(text) = part.get("text").and_then(|v| v.as_str()) else {
@@ -2512,6 +2519,10 @@ pub(crate) fn parse_gemini_sse_line_with_tools(
         } else {
             text_out.push_str(text);
         }
+    }
+
+    if text_out.is_empty() && !emitted_function_call {
+        check_gemini_finish_reason(&value)?;
     }
 
     let mut deltas = Vec::new();
@@ -3063,5 +3074,18 @@ mod tests {
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         assert_eq!(resp.text().await.unwrap(), "ok");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn gemini_sse_thought_only_with_malformed_function_call_errors() {
+        let mut acc = ToolCallAccumulator::default();
+        let line = r#"data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"planning..."}]},"finishReason":"MALFORMED_FUNCTION_CALL"}]}"#;
+        let err = parse_gemini_sse_line_with_tools(line, &mut acc).unwrap_err();
+        match err {
+            CoreError::Provider { message, .. } => {
+                assert!(message.contains("MALFORMED_FUNCTION_CALL"), "got: {message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }
