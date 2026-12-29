@@ -217,7 +217,7 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
           <div key={row.id} className="inspector-connector-row">
             <div className="inspector-connector-row__lead">
               <span className="inspector-connector-row__logo" aria-hidden="true">
-                <ConnectorLogo service={row.id} size={15} />
+                <ConnectorLogo service={row.id} size={17} />
               </span>
               <div className="inspector-connector-row__text">
                 <span className="inspector-connector-row__name">{row.name}</span>
@@ -261,11 +261,6 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
           {error}
         </p>
       )}
-
-      <button type="button" className="inspector-summary-row" onClick={onOpenConnectors}>
-        <span className="inspector-summary-row__label">Manage connectors</span>
-        <ChevronRight size={14} strokeWidth={1.6} aria-hidden="true" />
-      </button>
     </div>
   );
 }

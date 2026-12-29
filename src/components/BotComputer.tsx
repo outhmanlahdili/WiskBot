@@ -202,7 +202,7 @@ export function BotComputer({
             <span className="bot-computer__title">Linux computer</span>
             <span className="bot-computer__status" data-tone={statusTone} role="status">
               <span className="bot-computer__dot" aria-hidden="true" />
-              <span>{statusText}</span>
+              <span>{statusTone === "off" ? "Off · Private Docker workspace" : statusText}</span>
             </span>
           </div>
         </div>
@@ -215,12 +215,6 @@ export function BotComputer({
           onChange={(e) => onSandboxChange(e.target.checked)}
         />
       </div>
-
-      {!sandbox && !needsSave && (
-        <p className="bot-computer__desc">
-          Run Python and shell commands in a private Docker container with its own files.
-        </p>
-      )}
 
       {needsSave && (
         <div className="bot-computer__notice" role="status">

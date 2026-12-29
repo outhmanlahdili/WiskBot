@@ -74,7 +74,7 @@ const SCHEDULE_PRESETS = [
 
 type PrimarySection = "details" | "routines" | "files";
 type FileSubTab = "skill" | "memory" | "config";
-type EditGroup = "identity" | "model" | "workspace" | "danger" | null;
+type EditGroup = "identity" | "model" | "workspace" | "permissions" | "danger" | null;
 
 const FILE_SUBTABS: Array<{ id: FileSubTab; label: string }> = [
   { id: "skill", label: "SKILL.md" },
@@ -568,6 +568,18 @@ export function RightInspector({
     setExpandedGroup((prev) => (prev === group ? null : group));
   }
 
+  useEffect(() => {
+    if (!expandedGroup || expandedGroup === "danger") return;
+    const row = document.querySelector<HTMLElement>("#inspector-panel-details .inspector-summary-row--open");
+    const panel = row?.nextElementSibling;
+    const form = row?.closest("form");
+    if (!row || !panel || !form) return;
+    const bounds = form.getBoundingClientRect();
+    if (row.getBoundingClientRect().top < bounds.top || panel.getBoundingClientRect().bottom > bounds.bottom) {
+      row.scrollIntoView({ block: "start" });
+    }
+  }, [expandedGroup]);
+
   if (!bot) {
     return (
       <aside className="inspector" aria-label="Bot inspector">
@@ -608,13 +620,7 @@ export function RightInspector({
     : allowedRoot.trim()
       ? folderBasename(allowedRoot)
       : "Default outputs";
-  const permissionSummary = readFiles
-    ? networkEnabled
-      ? "Auto-read · Web · Ask writes"
-      : "Auto-read · Ask writes"
-    : networkEnabled
-      ? "Web · Ask files"
-      : "Ask all";
+  const permissionSummary = [readFiles ? "Auto-read" : "Ask to read", networkEnabled ? "Web on" : "Web off"].join(" · ");
 
   return (
     <aside className="inspector" aria-label="Bot inspector">
@@ -649,16 +655,18 @@ export function RightInspector({
           mood={bot.status.kind === "invalid_config" ? "error" : mood}
           decorative
         />
-        <h2 className="inspector__profile-name">{displayName}</h2>
-        <p className="inspector__profile-role">{role || "Local assistant"}</p>
-        <button
-          type="button"
-          className="inspector__folder-link"
-          onClick={() => selectPrimary("files")}
-          title="Open bot files on disk"
-        >
-          bots/{bot.id}/
-        </button>
+        <div className="inspector__profile-text">
+          <h2 className="inspector__profile-name" title={displayName}>{displayName}</h2>
+          <button
+            type="button"
+            className="inspector__folder-link"
+            onClick={() => selectPrimary("files")}
+            title={"Open bot files · bots/" + bot.id + "/"}
+          >
+            <FolderOpen size={13} aria-hidden="true" />
+            <span className="truncate">bots/{bot.id}/</span>
+          </button>
+        </div>
       </header>
 
       <div className="inspector__tabs-bar" role="tablist" aria-label="Inspector sections">
@@ -739,7 +747,7 @@ export function RightInspector({
           ) : (
             <>
               <div className="inspector-block">
-                <span className="inspector-block__title">Bot</span>
+                <span className="inspector-block__title">Bot settings</span>
                 <div className="inspector-summary-group" aria-label="Bot summary">
                   <button
                     type="button"
@@ -752,7 +760,7 @@ export function RightInspector({
                       Name &amp; role
                     </span>
                     <span className="inspector-summary-row__right">
-                      <span className="inspector-summary-row__val">{role || "Assistant"}</span>
+                      <span className="inspector-summary-row__val" title={role}>{role || "Assistant"}</span>
                       {expandedGroup === "identity" ? (
                         <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
                       ) : (
@@ -760,6 +768,49 @@ export function RightInspector({
                       )}
                     </span>
                   </button>
+                  {expandedGroup === "identity" && (
+                    <div className="inspector-section__body">
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-name-input">
+                          Name
+                        </label>
+                        <Input
+                          id="bot-name-input"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          required
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-role-input">
+                          Role
+                        </label>
+                        <Input
+                          id="bot-role-input"
+                          value={role}
+                          onChange={(e) => setRole(e.target.value)}
+                          placeholder="e.g. Software Engineer & Debugger"
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-desc-input">
+                          Description
+                        </label>
+                        <Textarea
+                          id="bot-desc-input"
+                          value={description}
+                          onChange={(e) => setDescription(e.target.value)}
+                          placeholder="Short summary of what this bot handles"
+                        />
+                      </div>
+
+                      <div className="field">
+                        <AvatarPicker value={avatarId} onChange={setAvatarId} compact showLabels />
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="button"
@@ -774,7 +825,7 @@ export function RightInspector({
                     <span className="inspector-summary-row__right">
                       <span
                         className="inspector-summary-row__val inspector-summary-row__val--mono inline-flex items-center gap-1.5"
-                        title={providerLabel(providers, provider)}
+                        title={providerLabel(providers, provider) + " · " + modelId}
                       >
                         <ProviderLogo provider={provider} size={13} />
                         <span className="truncate">{modelId}</span>
@@ -786,6 +837,108 @@ export function RightInspector({
                       )}
                     </span>
                   </button>
+                  {expandedGroup === "model" && (
+                    <div className="inspector-section__body">
+                      <div className="field-row">
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-provider-select">
+                            Provider
+                          </label>
+                          <Select
+                            value={provider}
+                            onValueChange={(nextProvider) => {
+                              const prevDefault = defaultModelFor(providers, provider);
+                              setProvider(nextProvider);
+                              if (!modelId.trim() || modelId === prevDefault) {
+                                setModelId(defaultModelFor(providers, nextProvider));
+                              }
+                            }}
+                          >
+                            <SelectTrigger id="bot-provider-select" className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {allProviders.map((opt) => (
+                                <SelectItem key={opt.value} value={opt.value}>
+                                  <span className="provider-option-row">
+                                    <ProviderLogo provider={opt.value} size={14} />
+                                    <span className="truncate">{opt.label}</span>
+                                  </span>
+                                </SelectItem>
+                              ))}
+                              {isCustomProvider && (
+                                <SelectItem value={provider}>
+                                  <span className="provider-option-row">
+                                    <ProviderLogo provider={provider} size={14} />
+                                    <span className="truncate">{provider} (Custom)</span>
+                                  </span>
+                                </SelectItem>
+                              )}
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-model-input">
+                            Model ID
+                          </label>
+                          <Input
+                            id="bot-model-input"
+                            value={modelId}
+                            onChange={(e) => setModelId(e.target.value)}
+                            placeholder="llama3.2"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="field-row">
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-baseurl-input">
+                            Endpoint URL
+                          </label>
+                          <Input
+                            id="bot-baseurl-input"
+                            value={baseUrl}
+                            onChange={(e) => setBaseUrl(e.target.value)}
+                            placeholder="Provider default"
+                          />
+                        </div>
+
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-ctx-input">
+                            Context Window
+                          </label>
+                          <Input
+                            id="bot-ctx-input"
+                            type="number"
+                            min={1024}
+                            max={2000000}
+                            step={1024}
+                            value={contextWindow}
+                            onChange={(e) => setContextWindow(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="field">
+                        <span className="field__label">Thinking</span>
+                        <SegmentedControl<ReasoningEffort>
+                          size="sm"
+                          variant="tray"
+                          fullWidth
+                          aria-label="Thinking effort"
+                          value={reasoningEffort}
+                          onChange={(next) => setReasoningEffort(next)}
+                          options={[
+                            { value: "off", label: "Off" },
+                            { value: "low", label: "Low" },
+                            { value: "medium", label: "Med" },
+                            { value: "high", label: "High" },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="button"
@@ -799,6 +952,7 @@ export function RightInspector({
                     </span>
                     <span className="inspector-summary-row__right">
                       <span
+                        title={sandbox ? "/work" : allowedRoot || workspaceSummary}
                         className={`inspector-summary-row__val ${
                           sandbox || allowedRoot.trim() ? "" : "inspector-summary-row__val--muted"
                         }`}
@@ -812,31 +966,180 @@ export function RightInspector({
                       )}
                     </span>
                   </button>
+                  {expandedGroup === "workspace" && (
+                    <div className="inspector-section__body">
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-workspace-input">
+                          {sandbox ? "Host Workspace Folder (Optional)" : "Allowed Workspace Folder"}
+                        </label>
+                        <div className="key-input-row">
+                          <Input
+                            id="bot-workspace-input"
+                            value={allowedRoot}
+                            onChange={(e) => {
+                              verifyReqRef.current += 1;
+                              setAllowedRoot(e.target.value);
+                              setDirCheck(null);
+                            }}
+                            placeholder="e.g. C:\Users\you\Projects\my-app"
+                          />
+                          <ActionButton
+                            type="button"
+                            variant="secondary"
+                            size="lg"
+                            loading={checkingDir}
+                            disabled={!allowedRoot.trim()}
+                            icon={<FolderOpen size={14} strokeWidth={1.5} />}
+                            onClick={async () => {
+                              if (!isTauriRuntime()) {
+                                setDirCheck({
+                                  valid: false,
+                                  canonical_path: null,
+                                  message: "Directory verification requires the Tauri desktop app.",
+                                });
+                                return;
+                              }
+                              const reqId = ++verifyReqRef.current;
+                              const inputSnapshot = allowedRoot.trim();
+                              setCheckingDir(true);
+                              try {
+                                const res = await verifyDirectoryPath(inputSnapshot);
+                                if (verifyReqRef.current !== reqId) return;
+                                setDirCheck(res);
+                                if (res.valid && res.canonical_path) {
+                                  setAllowedRoot(res.canonical_path);
+                                }
+                              } catch (err) {
+                                if (verifyReqRef.current !== reqId) return;
+                                setDirCheck({
+                                  valid: false,
+                                  canonical_path: null,
+                                  message: formatBackendError(err),
+                                });
+                              } finally {
+                                if (verifyReqRef.current === reqId) {
+                                  setCheckingDir(false);
+                                }
+                              }
+                            }}
+                          >
+                            {checkingDir ? "Checking" : "Verify"}
+                          </ActionButton>
+                        </div>
+                        {dirCheck ? (
+                          <span
+                            className={`field__hint ${
+                              dirCheck.valid ? "field__hint--ok" : "field__hint--error"
+                            }`}
+                          >
+                            {dirCheck.valid
+                              ? detailsDirty
+                                ? "Valid folder — click Save Changes to apply."
+                                : "Valid folder ready for scoped tools."
+                              : dirCheck.message}
+                          </span>
+                        ) : (
+                          <span className="field__hint">
+                            {sandbox
+                              ? "Not required while Linux computer is enabled. File tools and offline shell commands use /work inside the container."
+                              : "Leave blank to use this bot's local outputs folder. Shell commands require a custom folder."}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="button"
-                    className={`inspector-summary-row ${expandedGroup === "workspace" ? "inspector-summary-row--open" : ""}`}
-                    aria-expanded={expandedGroup === "workspace"}
-                    onClick={() => toggleGroup("workspace")}
+                    className={`inspector-summary-row ${expandedGroup === "permissions" ? "inspector-summary-row--open" : ""}`}
+                    aria-expanded={expandedGroup === "permissions"}
+                    onClick={() => toggleGroup("permissions")}
                   >
                     <span className="inspector-summary-row__label">
                       <ShieldCheck size={14} aria-hidden="true" />
                       Permissions
                     </span>
                     <span className="inspector-summary-row__right">
-                      <span className="inspector-summary-row__val">{permissionSummary}</span>
-                      {expandedGroup === "workspace" ? (
+                      <span className="inspector-summary-row__val inspector-summary-row__val--wrap">{permissionSummary}</span>
+                      {expandedGroup === "permissions" ? (
                         <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
                       ) : (
                         <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
                       )}
                     </span>
                   </button>
+                  {expandedGroup === "permissions" && (
+                    <div className="inspector-section__body">
+                      <div className="field-row">
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-read-policy">
+                            Read files
+                          </label>
+                          <Select
+                            value={readFiles ? "auto" : "ask"}
+                            onValueChange={(v) => setReadFiles(v === "auto")}
+                          >
+                            <SelectTrigger id="bot-read-policy" className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="auto">Auto-allow in scope</SelectItem>
+                              <SelectItem value="ask">Ask first</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-memory-policy">
+                            MEMORY.md
+                          </label>
+                          <Select
+                            value={updateMemoryMode === "allow" ? "ask" : updateMemoryMode}
+                            onValueChange={(v) => setUpdateMemoryMode(v as PermissionMode)}
+                          >
+                            <SelectTrigger id="bot-memory-policy" className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="ask">Ask first</SelectItem>
+                              <SelectItem value="deny">Deny</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+
+                      <div className="field">
+                        <label className="field__label" htmlFor="bot-web-policy">
+                          Web search &amp; fetch (0 DH)
+                        </label>
+                        <Select
+                          value={networkEnabled ? "allow" : "deny"}
+                          onValueChange={(v) => setNetworkEnabled(v === "allow")}
+                        >
+                          <SelectTrigger id="bot-web-policy" className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="allow">Allow web search &amp; fetch</SelectItem>
+                            <SelectItem value="deny">Offline only</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="safety-strip">
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        <span>
+                          {sandbox
+                            ? "Bots need your approval for every file write, memory edit, and Linux shell command."
+                            : "Bots need your approval for every file write, memory edit and shell command."}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div className="inspector-block">
-                <span className="inspector-block__title">Computer</span>
                 <BotComputer
                   botId={bot.id}
                   sandbox={sandbox}
@@ -853,7 +1156,12 @@ export function RightInspector({
               </div>
 
               <div className="inspector-block">
-                <span className="inspector-block__title">Connectors</span>
+                <div className="inspector-block__heading">
+                  <span className="inspector-block__title">Connectors</span>
+                  <button type="button" className="inspector-manage" aria-label="Manage connectors" onClick={onOpenConnectors}>
+                    Manage <ChevronRight size={13} aria-hidden="true" />
+                  </button>
+                </div>
                 <BotConnectorsList
                   key={bot.id}
                   botId={bot.id}
@@ -934,335 +1242,6 @@ export function RightInspector({
                   </button>
                 </div>
               </div>
-
-              {/* Active inline editor — opened from the summary rows above (no duplicate accordion clutter) */}
-              {expandedGroup === "workspace" && (
-                <div className="inspector-section">
-                  <button
-                    type="button"
-                    className="inspector-section__toggle"
-                    aria-expanded="true"
-                    onClick={() => toggleGroup("workspace")}
-                  >
-                    <span>Workspace &amp; Tool Safety</span>
-                    <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                  <div className="inspector-section__body">
-                    <div className="field">
-                      <label className="field__label" htmlFor="bot-workspace-input">
-                        {sandbox ? "Host Workspace Folder (Optional)" : "Allowed Workspace Folder"}
-                      </label>
-                      <div className="key-input-row">
-                        <Input
-                          id="bot-workspace-input"
-                          value={allowedRoot}
-                          onChange={(e) => {
-                            verifyReqRef.current += 1;
-                            setAllowedRoot(e.target.value);
-                            setDirCheck(null);
-                          }}
-                          placeholder="e.g. C:\Users\you\Projects\my-app"
-                        />
-                        <ActionButton
-                          type="button"
-                          variant="secondary"
-                          size="lg"
-                          loading={checkingDir}
-                          disabled={!allowedRoot.trim()}
-                          icon={<FolderOpen size={14} strokeWidth={1.5} />}
-                          onClick={async () => {
-                            if (!isTauriRuntime()) {
-                              setDirCheck({
-                                valid: false,
-                                canonical_path: null,
-                                message: "Directory verification requires the Tauri desktop app.",
-                              });
-                              return;
-                            }
-                            const reqId = ++verifyReqRef.current;
-                            const inputSnapshot = allowedRoot.trim();
-                            setCheckingDir(true);
-                            try {
-                              const res = await verifyDirectoryPath(inputSnapshot);
-                              if (verifyReqRef.current !== reqId) return;
-                              setDirCheck(res);
-                              if (res.valid && res.canonical_path) {
-                                setAllowedRoot(res.canonical_path);
-                              }
-                            } catch (err) {
-                              if (verifyReqRef.current !== reqId) return;
-                              setDirCheck({
-                                valid: false,
-                                canonical_path: null,
-                                message: formatBackendError(err),
-                              });
-                            } finally {
-                              if (verifyReqRef.current === reqId) {
-                                setCheckingDir(false);
-                              }
-                            }
-                          }}
-                        >
-                          {checkingDir ? "Checking" : "Verify"}
-                        </ActionButton>
-                      </div>
-                      {dirCheck ? (
-                        <span
-                          className={`field__hint ${
-                            dirCheck.valid ? "field__hint--ok" : "field__hint--error"
-                          }`}
-                        >
-                          {dirCheck.valid
-                            ? detailsDirty
-                              ? "Valid folder — click Save Changes to apply."
-                              : "Valid folder ready for scoped tools."
-                            : dirCheck.message}
-                        </span>
-                      ) : (
-                        <span className="field__hint">
-                          {sandbox
-                            ? "Not required while Linux computer is enabled. File tools and offline shell commands use /work inside the container."
-                            : "Leave blank to use this bot's local outputs folder. Shell commands require a custom folder."}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="field-row">
-                      <div className="field">
-                        <label className="field__label" htmlFor="bot-read-policy">
-                          Read files
-                        </label>
-                        <Select
-                          value={readFiles ? "auto" : "ask"}
-                          onValueChange={(v) => setReadFiles(v === "auto")}
-                        >
-                          <SelectTrigger id="bot-read-policy" className="w-full">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="auto">Auto-allow in scope</SelectItem>
-                            <SelectItem value="ask">Ask first</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-
-                      <div className="field">
-                        <label className="field__label" htmlFor="bot-memory-policy">
-                          MEMORY.md
-                        </label>
-                        <Select
-                          value={updateMemoryMode === "allow" ? "ask" : updateMemoryMode}
-                          onValueChange={(v) => setUpdateMemoryMode(v as PermissionMode)}
-                        >
-                          <SelectTrigger id="bot-memory-policy" className="w-full">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="ask">Ask first</SelectItem>
-                            <SelectItem value="deny">Deny</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-
-                    <div className="field">
-                      <label className="field__label" htmlFor="bot-web-policy">
-                        Web search &amp; fetch (0 DH)
-                      </label>
-                      <Select
-                        value={networkEnabled ? "allow" : "deny"}
-                        onValueChange={(v) => setNetworkEnabled(v === "allow")}
-                      >
-                        <SelectTrigger id="bot-web-policy" className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="allow">Allow web search &amp; fetch</SelectItem>
-                          <SelectItem value="deny">Offline only</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="safety-strip">
-                      <ShieldCheck size={14} aria-hidden="true" />
-                      <span>
-                        {sandbox
-                          ? "Bots need your approval for every file write, memory edit, and Linux shell command."
-                          : "Bots need your approval for every file write, memory edit and shell command."}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {expandedGroup === "model" && (
-                <div className="inspector-section">
-                  <button
-                    type="button"
-                    className="inspector-section__toggle"
-                    aria-expanded="true"
-                    onClick={() => toggleGroup("model")}
-                  >
-                    <span>Model Routing</span>
-                    <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                  <div className="inspector-section__body">
-                    <div className="field-row">
-                      <div className="field">
-                        <label className="field__label" htmlFor="bot-provider-select">
-                          Provider
-                        </label>
-                        <Select
-                          value={provider}
-                          onValueChange={(nextProvider) => {
-                            const prevDefault = defaultModelFor(providers, provider);
-                            setProvider(nextProvider);
-                            if (!modelId.trim() || modelId === prevDefault) {
-                              setModelId(defaultModelFor(providers, nextProvider));
-                            }
-                          }}
-                        >
-                          <SelectTrigger id="bot-provider-select" className="w-full">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {allProviders.map((opt) => (
-                              <SelectItem key={opt.value} value={opt.value}>
-                                <span className="provider-option-row">
-                                  <ProviderLogo provider={opt.value} size={14} />
-                                  <span className="truncate">{opt.label}</span>
-                                </span>
-                              </SelectItem>
-                            ))}
-                            {isCustomProvider && (
-                              <SelectItem value={provider}>
-                                <span className="provider-option-row">
-                                  <ProviderLogo provider={provider} size={14} />
-                                  <span className="truncate">{provider} (Custom)</span>
-                                </span>
-                              </SelectItem>
-                            )}
-                          </SelectContent>
-                        </Select>
-                      </div>
-
-                      <div className="field">
-                        <label className="field__label" htmlFor="bot-model-input">
-                          Model ID
-                        </label>
-                        <Input
-                          id="bot-model-input"
-                          value={modelId}
-                          onChange={(e) => setModelId(e.target.value)}
-                          placeholder="llama3.2"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="field-row">
-                      <div className="field">
-                        <label className="field__label" htmlFor="bot-baseurl-input">
-                          Endpoint URL
-                        </label>
-                        <Input
-                          id="bot-baseurl-input"
-                          value={baseUrl}
-                          onChange={(e) => setBaseUrl(e.target.value)}
-                          placeholder="Provider default"
-                        />
-                      </div>
-
-                      <div className="field">
-                        <label className="field__label" htmlFor="bot-ctx-input">
-                          Context Window
-                        </label>
-                        <Input
-                          id="bot-ctx-input"
-                          type="number"
-                          min={1024}
-                          max={2000000}
-                          step={1024}
-                          value={contextWindow}
-                          onChange={(e) => setContextWindow(e.target.value)}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="field">
-                      <span className="field__label">Thinking</span>
-                      <SegmentedControl<ReasoningEffort>
-                        size="sm"
-                        variant="tray"
-                        fullWidth
-                        aria-label="Thinking effort"
-                        value={reasoningEffort}
-                        onChange={(next) => setReasoningEffort(next)}
-                        options={[
-                          { value: "off", label: "Off" },
-                          { value: "low", label: "Low" },
-                          { value: "medium", label: "Med" },
-                          { value: "high", label: "High" },
-                        ]}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {expandedGroup === "identity" && (
-                <div className="inspector-section">
-                  <button
-                    type="button"
-                    className="inspector-section__toggle"
-                    aria-expanded="true"
-                    onClick={() => toggleGroup("identity")}
-                  >
-                    <span>Identity &amp; Avatar</span>
-                    <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                  <div className="inspector-section__body">
-                    <div className="field">
-                      <label className="field__label" htmlFor="bot-name-input">
-                        Name
-                      </label>
-                      <Input
-                        id="bot-name-input"
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    <div className="field">
-                      <label className="field__label" htmlFor="bot-role-input">
-                        Role
-                      </label>
-                      <Input
-                        id="bot-role-input"
-                        value={role}
-                        onChange={(e) => setRole(e.target.value)}
-                        placeholder="e.g. Software Engineer & Debugger"
-                      />
-                    </div>
-
-                    <div className="field">
-                      <label className="field__label" htmlFor="bot-desc-input">
-                        Description
-                      </label>
-                      <Textarea
-                        id="bot-desc-input"
-                        value={description}
-                        onChange={(e) => setDescription(e.target.value)}
-                        placeholder="Short summary of what this bot handles"
-                      />
-                    </div>
-
-                    <div className="field">
-                      <AvatarPicker value={avatarId} onChange={setAvatarId} compact showLabels />
-                    </div>
-                  </div>
-                </div>
-              )}
 
               {detailsDirty && (
                 <div className="inspector__footer-bar inspector__footer-bar--sticky">
