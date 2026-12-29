@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { isTauriRuntime, openWorkspacePath } from "../api/bots";
+import { isTauriRuntime, openExternalUrl, openWorkspacePath } from "../api/bots";
 import { outputPaths, parseCsv } from "../lib/deliverables";
 import type { ToolCallRecord } from "../types/bot";
 import { describeTool } from "./ToolCallBlock";
@@ -11,26 +11,88 @@ import "../styles/deliverables.css";
 
 type Preview = { path: string; kind: "html" | "md" | "csv"; content: string };
 
-function safePage(content: string) {
-  // Template contents are inert. Remove navigation, including within the sandbox itself.
+function makePreviewToken(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 18)}`;
+}
+
+function safeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function safePage(content: string, nonce: string) {
+  // Template contents are inert. Strip scripts, unsafe tags, and non-http(s) links.
   const template = document.createElement("template");
   template.innerHTML = content;
   template.content.querySelectorAll(
     "meta,base,link,script,template,iframe,frame,object,embed,animate,set,foreignObject,noscript",
   ).forEach(node => node.remove());
   for (const node of template.content.querySelectorAll("*")) {
+    node.removeAttribute("data-wisk-href");
+    const isAnchor = node.tagName === "A" && node.namespaceURI === "http://www.w3.org/1999/xhtml";
+    let safeHref: string | null = null;
     for (const attr of Array.from(node.attributes)) {
-      if (/^on|^(href|action|formaction|ping|target|srcdoc)$/i.test(attr.localName)) node.removeAttributeNode(attr);
+      if (/^on|^(action|formaction|ping|target|srcdoc|xlink:href)$/i.test(attr.localName)) {
+        node.removeAttributeNode(attr);
+      } else if (attr.localName.toLowerCase() === "href") {
+        if (isAnchor) {
+          safeHref = safeHttpUrl(attr.value);
+        }
+        if (!safeHref) {
+          node.removeAttributeNode(attr);
+        }
+      }
+    }
+    if (safeHref) {
+      node.setAttribute("href", safeHref);
+      node.setAttribute("data-wisk-href", safeHref);
+      node.setAttribute("rel", "noopener noreferrer");
+      if (!node.hasAttribute("title")) {
+        node.setAttribute("title", safeHref);
+      }
     }
   }
-  return '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'; frame-src \'none\'">' +
-    '<meta name="referrer" content="no-referrer">' + template.innerHTML;
+  const bridge =
+    `<script nonce="${nonce}">` +
+    `document.addEventListener("click",function(e){` +
+    `var a=e.target&&e.target.closest?e.target.closest("a[data-wisk-href]"):null;` +
+    `if(!a)return;e.preventDefault();` +
+    `parent.postMessage({type:"wiskbot:open-link",token:"${nonce}",url:a.getAttribute("data-wisk-href")},"*");` +
+    `});` +
+    `</script>`;
+  return (
+    `<!doctype html>` +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'; script-src 'nonce-${nonce}'">` +
+    `<meta name="referrer" content="no-referrer">` +
+    `<style>a[data-wisk-href]{cursor:pointer;}</style>` +
+    template.innerHTML +
+    bridge
+  );
 }
 
-function renderPreview(file: Preview) {
+function renderPreview(file: Preview, iframeRef: RefObject<HTMLIFrameElement | null>, linkToken: string) {
   if (!file.content) return <p>This file is empty.</p>;
   if (file.kind === "html") {
-    return <iframe title="HTML preview" sandbox="" referrerPolicy="no-referrer" srcDoc={safePage(file.content)} />;
+    return (
+      <iframe
+        ref={iframeRef}
+        title="HTML preview"
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        srcDoc={safePage(file.content, linkToken)}
+      />
+    );
   }
   if (file.kind === "md") return <MarkdownMessage content={file.content} />;
   const { rows, truncated } = parseCsv(file.content);
@@ -62,6 +124,20 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
   const [notice, setNotice] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const linkToken = useMemo(() => makePreviewToken(), []);
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      const data = event.data as { type?: unknown; token?: unknown; url?: unknown } | null;
+      if (!data || typeof data !== "object") return;
+      if (data.type !== "wiskbot:open-link" || data.token !== linkToken || typeof data.url !== "string") return;
+      const valid = safeHttpUrl(data.url);
+      if (valid) void act(openExternalUrl(valid));
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [linkToken]);
   useEffect(() => {
     let stopped = false;
     let timer: number;
@@ -84,9 +160,9 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
 
   const body = useMemo(() => {
     if (!file) return error ? null : <p role="status">Loading preview...</p>;
-    try { return renderPreview(file); }
+    try { return renderPreview(file, iframeRef, linkToken); }
     catch (e) { return <p role="alert">{message(e)}</p>; }
-  }, [file, error]);
+  }, [file, error, linkToken]);
 
   async function act(operation: Promise<unknown>, success = "") {
     setNotice("");
