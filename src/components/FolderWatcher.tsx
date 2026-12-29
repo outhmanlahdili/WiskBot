@@ -15,7 +15,6 @@ export function FolderWatcher({ bot }: { bot: string }) {
   const [status, setStatus] = useState<Status>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     if (!isTauriRuntime() || pending) return;
@@ -48,7 +47,6 @@ export function FolderWatcher({ bot }: { bot: string }) {
   if (!isTauriRuntime()) return null;
   const busy = pending || status?.busy;
   const ready = !!watch?.folder && !!watch?.prompt.trim();
-  const expanded = editing || !!watch?.folder || !!watch?.enabled;
   const summaryStatus = error ? "Needs attention" : !watch ? "Loading…" : watch.enabled ? "On" : "Off";
   return (
     <details className="routine-disclosure">
@@ -62,10 +60,9 @@ export function FolderWatcher({ bot }: { bot: string }) {
         <Switch
           placement="end" size="sm" label="Watch folder"
           description="Watch new and changed files on this PC"
-          checked={watch?.enabled ?? false} disabled={busy || !watch || (expanded && !watch.enabled && !ready)}
+          checked={watch?.enabled ?? false} disabled={busy || !watch || (!watch.enabled && !ready)}
           onChange={() => {
             if (!watch) return;
-            if (!watch.enabled && !ready) { setEditing(true); return; }
             const next = { ...watch, enabled: !watch.enabled };
             void run(async () => {
               setStatus(await invoke<Status>("folder_watch_save", { bot, watch: next }));
@@ -83,7 +80,7 @@ export function FolderWatcher({ bot }: { bot: string }) {
             {watch.folder ? "Change folder" : "Choose folder"}
           </Button>
         )}
-        {watch && expanded && (
+        {watch && (
           <>
             {watch.folder && <p className="watch-folder" title={watch.folder}>
               <FolderOpen size={14} aria-hidden="true" />

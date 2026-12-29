@@ -319,7 +319,7 @@ export function GitHubWorkflow({
       <summary>
         <ConnectorLogo service="github" size={18} />
         <span>GitHub issue watch</span>
-        <small>{draft ? "Review" : assigned.access === "off" ? "Off" : "On"}</small>
+        <small>{tone === "error" ? "Needs attention" : draft ? "Review" : assigned.access === "off" ? "Off" : "On"}</small>
         <ChevronRight size={15} aria-hidden="true" />
       </summary>
       <section className="routine-item">
