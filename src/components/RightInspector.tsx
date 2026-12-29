@@ -625,6 +625,25 @@ export function RightInspector({
   return (
     <aside className="inspector" aria-label="Bot inspector">
       <header className="inspector__profile">
+        <BotAvatar
+          avatarId={avatarId}
+          name={displayName}
+          size="lg"
+          mood={bot.status.kind === "invalid_config" ? "error" : mood}
+          decorative
+        />
+        <div className="inspector__profile-text">
+          <h2 className="inspector__profile-name" title={displayName}>{displayName}</h2>
+          <button
+            type="button"
+            className="inspector__folder-link"
+            onClick={() => selectPrimary("files")}
+            title={"Open bot files · bots/" + bot.id + "/"}
+          >
+            <FolderOpen size={13} aria-hidden="true" />
+            <span className="truncate">bots/{bot.id}/</span>
+          </button>
+        </div>
         <div className="inspector__profile-actions">
           {anyDirty && (
             <span className="inspector-unsaved" title="Unsaved changes">
@@ -646,26 +665,6 @@ export function RightInspector({
             </TooltipTrigger>
             <TooltipContent>Close inspector (Ctrl+\)</TooltipContent>
           </Tooltip>
-        </div>
-
-        <BotAvatar
-          avatarId={avatarId}
-          name={displayName}
-          size="lg"
-          mood={bot.status.kind === "invalid_config" ? "error" : mood}
-          decorative
-        />
-        <div className="inspector__profile-text">
-          <h2 className="inspector__profile-name" title={displayName}>{displayName}</h2>
-          <button
-            type="button"
-            className="inspector__folder-link"
-            onClick={() => selectPrimary("files")}
-            title={"Open bot files · bots/" + bot.id + "/"}
-          >
-            <FolderOpen size={13} aria-hidden="true" />
-            <span className="truncate">bots/{bot.id}/</span>
-          </button>
         </div>
       </header>
 
