@@ -206,8 +206,8 @@ struct StreamTimeouts {
     max_thinking_secs: u64,
 }
 
-fn stream_timeouts_for_effort(effort: ReasoningEffort) -> StreamTimeouts {
-    match effort {
+fn stream_timeouts_for_effort(effort: ReasoningEffort, has_tools: bool) -> StreamTimeouts {
+    let base = match effort {
         ReasoningEffort::Off | ReasoningEffort::Low => StreamTimeouts {
             header_secs: 50,
             idle_secs: 45,
@@ -223,6 +223,17 @@ fn stream_timeouts_for_effort(effort: ReasoningEffort) -> StreamTimeouts {
             idle_secs: 90,
             max_thinking_secs: 150,
         },
+    };
+    if has_tools {
+        // Tool-calling streams (notably Gemini SSE) buffer full functionCall JSON
+        // payloads server-side before emitting a chunk, so give them extra headroom.
+        StreamTimeouts {
+            header_secs: base.header_secs.max(120),
+            idle_secs: base.idle_secs.max(90),
+            max_thinking_secs: base.max_thinking_secs.max(120),
+        }
+    } else {
+        base
     }
 }
 
@@ -1542,7 +1553,7 @@ where
         body["tools"] = json!(openai_tools_json(tools));
     }
 
-    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort);
+    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort, !tools.is_empty());
     let response = match send_cancellable(
         client.post(&url).json(&body),
         &cfg.provider,
@@ -1613,7 +1624,7 @@ where
         req
     };
 
-    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort);
+    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort, !tools.is_empty());
     let response =
         match send_cancellable(make_req(&body), &cfg.provider, &cancel, timeouts.header_secs).await
         {
@@ -1785,7 +1796,7 @@ where
             .json(payload)
     };
 
-    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort);
+    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort, !tools.is_empty());
     let response =
         match send_cancellable(make_req(&body), &cfg.provider, &cancel, timeouts.header_secs).await
         {
@@ -1944,7 +1955,7 @@ where
         req = req.header("x-api-key", key);
     }
 
-    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort);
+    let timeouts = stream_timeouts_for_effort(cfg.reasoning_effort, !tools.is_empty());
     let response = send_cancellable(req, &cfg.provider, &cancel, timeouts.header_secs).await?;
     let provider_name = cfg.provider.clone();
     stream_lines_from_response_with_tools(
@@ -2907,12 +2918,19 @@ mod tests {
             None
         );
 
-        let low_t = stream_timeouts_for_effort(ReasoningEffort::Low);
+        let low_t = stream_timeouts_for_effort(ReasoningEffort::Low, false);
         assert_eq!((low_t.header_secs, low_t.idle_secs, low_t.max_thinking_secs), (50, 45, 60));
-        let med_t = stream_timeouts_for_effort(ReasoningEffort::Medium);
+        let med_t = stream_timeouts_for_effort(ReasoningEffort::Medium, false);
         assert_eq!((med_t.header_secs, med_t.idle_secs, med_t.max_thinking_secs), (60, 60, 90));
-        let high_t = stream_timeouts_for_effort(ReasoningEffort::High);
+        let high_t = stream_timeouts_for_effort(ReasoningEffort::High, false);
         assert_eq!((high_t.header_secs, high_t.idle_secs, high_t.max_thinking_secs), (90, 90, 150));
+
+        let low_tools = stream_timeouts_for_effort(ReasoningEffort::Low, true);
+        assert_eq!((low_tools.header_secs, low_tools.idle_secs, low_tools.max_thinking_secs), (120, 90, 120));
+        let med_tools = stream_timeouts_for_effort(ReasoningEffort::Medium, true);
+        assert_eq!((med_tools.header_secs, med_tools.idle_secs, med_tools.max_thinking_secs), (120, 90, 120));
+        let high_tools = stream_timeouts_for_effort(ReasoningEffort::High, true);
+        assert_eq!((high_tools.header_secs, high_tools.idle_secs, high_tools.max_thinking_secs), (120, 90, 150));
 
         let openai_reasoning = ProviderRequestConfig {
             provider: "openai".into(),

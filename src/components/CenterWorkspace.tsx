@@ -1689,26 +1689,35 @@ export function CenterWorkspace({
                 );
               })()}
 
-              {streamError && !isStreaming && (
-                <InlineErrorCard
-                  botName={displayName}
-                  message={streamError.message}
-                  busy={busy}
-                  canRetry={Boolean(streamError.lastPrompt)}
-                  providers={providers}
-                  activeProvider={activeProvider}
-                  activeModel={activeModel}
-                  modelChoices={modelChoices}
-                  onRetry={() => {
-                    if (streamError.lastPrompt) {
-                      void submitMessage(streamError.lastPrompt, false);
-                    }
-                  }}
-                  onDismiss={onDismissStreamError}
-                  onSwitchModel={room ? undefined : (provider, modelId) => void onSwitchModel(provider, modelId)}
-                  onOpenProviderSettings={onOpenProviderSettings}
-                />
-              )}
+              {streamError && !isStreaming && (() => {
+                const retryPrompt =
+                  streamError.lastPrompt.trim() ||
+                  [...messages]
+                    .reverse()
+                    .find((m) => m.role === "user" && m.content.trim().length > 0)
+                    ?.content.trim() ||
+                  "";
+                return (
+                  <InlineErrorCard
+                    botName={displayName}
+                    message={streamError.message}
+                    busy={busy}
+                    canRetry={Boolean(retryPrompt)}
+                    providers={providers}
+                    activeProvider={activeProvider}
+                    activeModel={activeModel}
+                    modelChoices={modelChoices}
+                    onRetry={() => {
+                      if (retryPrompt) {
+                        void submitMessage(retryPrompt, false);
+                      }
+                    }}
+                    onDismiss={onDismissStreamError}
+                    onSwitchModel={room ? undefined : (provider, modelId) => void onSwitchModel(provider, modelId)}
+                    onOpenProviderSettings={onOpenProviderSettings}
+                  />
+                );
+              })()}
             </div>
           )}
 
