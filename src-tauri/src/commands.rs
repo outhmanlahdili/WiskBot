@@ -1402,6 +1402,7 @@ pub async fn send_chat_message(
     let session_reads_bg = Arc::clone(&state.session_allowed_reads);
     let bot_id_bg = bot_id.clone();
     let stream_id_bg = stream_id.clone();
+    let user_prompt_bg = ack.user_message.content.clone();
     let mut conversation_messages: Vec<ProviderMessage> = prepared.messages;
 
     tauri::async_runtime::spawn(async move {
@@ -1413,6 +1414,7 @@ pub async fn send_chat_message(
         let mut loop_error: Option<CoreError> = None;
         let mut task_edits_allowed = false;
         let mut hit_turn_limit = true;
+        let mut nudged_missing_files = false;
 
         for turn in 0..max_turns {
             if cancel_token.is_cancelled() {
@@ -1577,6 +1579,46 @@ pub async fn send_chat_message(
 
             match action {
                 TurnAction::FinalAnswer(text) => {
+                    if !nudged_missing_files
+                        && turn + 1 < max_turns
+                        && !sandbox_enabled
+                        && tool_specs.iter().any(|s| s.name == "write_file")
+                    {
+                        let bot_id_check = bot_id_bg.clone();
+                        let reply_check = text.clone();
+                        let prompt_check = user_prompt_bg.clone();
+                        let tools_check = collected_tools.clone();
+                        let missing = with_store(Arc::clone(&store_bg), move |store| {
+                            Ok::<_, ErrorPayload>(
+                                wiskbot_core::deliverables::missing_claimed_deliverables(
+                                    store,
+                                    &bot_id_check,
+                                    &reply_check,
+                                    &prompt_check,
+                                    &tools_check,
+                                ),
+                            )
+                        })
+                        .await
+                        .unwrap_or_default();
+                        if !missing.is_empty() {
+                            nudged_missing_files = true;
+                            let missing_list = missing
+                                .iter()
+                                .map(|p| format!("`{p}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            conversation_messages
+                                .push(ProviderMessage::text(ChatRole::Assistant, text));
+                            conversation_messages.push(ProviderMessage::text(
+                                ChatRole::User,
+                                format!(
+                                    "[System check] You referenced {missing_list} in your reply, but those file(s) do not exist on disk yet. Call `write_file` now to create each missing file before answering, or correct your reply to list only files that were actually written."
+                                ),
+                            ));
+                            continue;
+                        }
+                    }
                     hit_turn_limit = false;
                     final_text = text;
                     break;

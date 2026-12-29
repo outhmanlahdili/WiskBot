@@ -124,7 +124,7 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
             available.push(r#"- `search_files`: {"tool":"search_files","arguments":{"query":"search text","path":"."}}"#);
         }
         if perms.write_files != crate::models::PermissionMode::Deny {
-            available.push("For requested pages, documents or tables, write a real .html (self-contained HTML and inline CSS, no scripts), .md or .csv file. After success, cite its relative path in backticks.");
+            available.push("For requested pages, documents or tables, write each requested file with `write_file` (for .html use self-contained HTML and inline CSS, no scripts). If the user asks for multiple files, call `write_file` for every single one before finishing — never claim a file was created unless its `write_file` call succeeded in this turn, then cite only the written relative paths in backticks.");
             available.push(r#"- `write_file` (requires approval): {"tool":"write_file","arguments":{"path":"relative/file.txt","content":"..."}}"#);
             available.push(r#"- `edit_file` (preferred for small edits; requires approval): {"tool":"edit_file","arguments":{"path":"relative/file.txt","old_text":"exact old","new_text":"new"}}"#);
         }

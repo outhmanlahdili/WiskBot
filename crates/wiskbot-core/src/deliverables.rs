@@ -115,6 +115,145 @@ pub fn preview(path: &Path) -> Result<Preview, CoreError> {
     })
 }
 
+/// Extracts unique, safe relative deliverable paths (`.html`, `.md`, `.csv`) cited in inline
+/// backticks, ignoring triple-backtick fenced code blocks and bot brain files.
+pub fn extract_cited_deliverables(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut in_fence = false;
+
+    while i < bytes.len() {
+        if bytes[i] == b'`' && bytes.get(i..i + 3) == Some(b"```") {
+            in_fence = !in_fence;
+            i += 3;
+            continue;
+        }
+        if !in_fence && bytes[i] == b'`' {
+            let start = i + 1;
+            if let Some(rel_end) = text[start..].find('`') {
+                let raw = text[start..start + rel_end].trim();
+                let cleaned = raw
+                    .trim_start_matches("./")
+                    .trim_start_matches(".\\")
+                    .trim();
+                if is_safe_deliverable_citation(cleaned) && !out.iter().any(|p| p == cleaned) {
+                    out.push(cleaned.to_string());
+                }
+                i = start + rel_end + 1;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+
+    out
+}
+
+fn is_safe_deliverable_citation(s: &str) -> bool {
+    if s.is_empty()
+        || s.len() > 180
+        || s.contains("://")
+        || s.contains(':')
+        || s.starts_with('/')
+        || s.starts_with('\\')
+        || s.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let normalized = s.replace('\\', "/");
+    if normalized.split('/').any(|seg| seg == "..") {
+        return false;
+    }
+    if is_sensitive_filename(s) {
+        return false;
+    }
+    let path = Path::new(s);
+    if output_kind(path).is_none() {
+        return false;
+    }
+    let lower_base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
+    !matches!(
+        lower_base.as_str(),
+        "skill.md" | "memory.md" | "config.json" | "agents.md" | "readme.md"
+    )
+}
+
+/// Returns cited deliverable paths that do not exist in the bot's workspace when the reply
+/// appears to claim they were created. Returns empty if any write/edit was denied/blocked
+/// or if the reply explicitly negates creation.
+pub fn missing_claimed_deliverables(
+    store: &BotStore,
+    bot_id: &str,
+    reply: &str,
+    user_prompt: &str,
+    collected_tools: &[crate::ToolCallRecord],
+) -> Vec<String> {
+    if collected_tools.iter().any(|r| {
+        matches!(r.tool.as_str(), "write_file" | "edit_file")
+            && matches!(
+                r.decision,
+                crate::ApprovalOutcome::Denied | crate::ApprovalOutcome::Blocked
+            )
+    }) {
+        return Vec::new();
+    }
+
+    let cited = extract_cited_deliverables(reply);
+    if cited.is_empty() {
+        return Vec::new();
+    }
+
+    let lower_reply = reply.to_ascii_lowercase();
+    const NEGATIONS: &[&str] = &[
+        "not found",
+        "does not exist",
+        "doesn't exist",
+        "couldn't find",
+        "could not find",
+        "cannot create",
+        "unable to",
+        "didn't create",
+        "did not create",
+        "not created",
+    ];
+    if NEGATIONS.iter().any(|p| lower_reply.contains(p)) {
+        return Vec::new();
+    }
+
+    let has_successful_write = collected_tools.iter().any(|r| r.tool == "write_file" && r.ok);
+    const CLAIM_PHRASES: &[&str] = &[
+        "created",
+        "saved",
+        "wrote",
+        "written",
+        "generated",
+        "built",
+        "ready",
+        "find the",
+        "can find",
+        "here is",
+        "here's",
+    ];
+    let reply_claims = CLAIM_PHRASES.iter().any(|p| lower_reply.contains(p));
+    let lower_prompt = user_prompt.to_ascii_lowercase();
+
+    let mut missing = Vec::new();
+    for path in cited {
+        let should_check =
+            has_successful_write || (reply_claims && lower_prompt.contains(&path.to_ascii_lowercase()));
+        if should_check && store.workspace_file(bot_id, &path).is_err() {
+            missing.push(path);
+        }
+    }
+    missing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +349,73 @@ mod tests {
             fs::write(&file, bytes).unwrap();
             assert!(preview(&file).is_err());
         }
+    }
+
+    #[test]
+    fn extracts_only_safe_non_fenced_non_brain_deliverables() {
+        let text = "Created `./vps-comparison.csv` and `vps-report.html`, updated `SKILL.md`, `MEMORY.md`, `README.md`, `../escape.html`, `https://x.com/a.html`, and ```html\n`fenced-only.html`\n``` plus `vps-report.html`.";
+        assert_eq!(
+            extract_cited_deliverables(text),
+            vec!["vps-comparison.csv", "vps-report.html"]
+        );
+    }
+
+    #[test]
+    fn detects_missing_claimed_deliverables_and_skips_denied_or_negated() {
+        let data = tempfile::tempdir().unwrap();
+        let store = BotStore::new(data.path().into());
+        store.init_and_seed().unwrap();
+        let root = default_root(data.path(), "wisk").unwrap();
+        fs::write(root.join("vps-comparison.csv"), "a,b\n1,2\n").unwrap();
+
+        let ok_write = crate::ToolCallRecord {
+            id: "tool_1".into(),
+            tool: "write_file".into(),
+            arguments_preview: "Path: vps-comparison.csv".into(),
+            risk_level: crate::ToolRiskLevel::High,
+            decision: crate::ApprovalOutcome::ApprovedOnce,
+            ok: true,
+            output: "Wrote 8 bytes".into(),
+        };
+        let reply = "I've created both files: `vps-comparison.csv` and `vps-report.html`.";
+        assert_eq!(
+            missing_claimed_deliverables(&store, "wisk", reply, "", &[ok_write.clone()]),
+            vec!["vps-report.html"]
+        );
+
+        let denied_write = crate::ToolCallRecord {
+            id: "tool_2".into(),
+            tool: "write_file".into(),
+            arguments_preview: "Path: vps-report.html".into(),
+            risk_level: crate::ToolRiskLevel::High,
+            decision: crate::ApprovalOutcome::Denied,
+            ok: false,
+            output: "Denied".into(),
+        };
+        assert!(
+            missing_claimed_deliverables(&store, "wisk", reply, "", &[ok_write.clone(), denied_write])
+                .is_empty()
+        );
+
+        assert!(missing_claimed_deliverables(
+            &store,
+            "wisk",
+            "I couldn't find `vps-report.html` in the workspace.",
+            "Check vps-report.html",
+            &[ok_write],
+        )
+        .is_empty());
+
+        // Single-file hallucinated claim with no write_file tool call at all.
+        assert_eq!(
+            missing_claimed_deliverables(
+                &store,
+                "wisk",
+                "I've saved `vps-report.html` for you.",
+                "Save the report in vps-report.html",
+                &[],
+            ),
+            vec!["vps-report.html"]
+        );
     }
 }
