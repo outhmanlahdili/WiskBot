@@ -1,6 +1,7 @@
 mod commands;
 mod connectors;
 mod github;
+mod initiative;
 mod interactive;
 mod google;
 mod daemon_client;
@@ -8,6 +9,7 @@ mod local_scheduler;
 mod folder_watcher;
 mod local_inference;
 mod notion;
+mod open_loops;
 mod proactive;
 mod sandbox;
 mod secrets;
@@ -217,6 +219,7 @@ pub fn run() {
             proactive::get_check_in,
             proactive::save_check_in,
             proactive::get_proactive_inbox,
+            initiative::initiative_decide,
             folder_watcher::folder_watch_status,
             folder_watcher::folder_watch_save,
             folder_watcher::folder_watch_check,

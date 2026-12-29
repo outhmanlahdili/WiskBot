@@ -19,6 +19,8 @@ const LIMIT: usize = 64 * 1024;
 pub struct Settings {
     enabled: bool,
     local_time: String,
+    #[serde(default)]
+    initiative: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -45,6 +47,7 @@ impl Default for CheckIn {
             settings: Settings {
                 enabled: false,
                 local_time: "09:00".into(),
+                initiative: false,
             },
             last_delivered_date: None,
             latest_brief: None,
@@ -83,6 +86,11 @@ fn save(dir: &Path, check_in: &CheckIn) -> Result<(), CoreError> {
     write_string_safely(&dir.join(FILE), &raw)
 }
 
+pub(crate) fn initiative_enabled(dir: &Path) -> Result<bool, CoreError> {
+    let check_in = load(dir)?;
+    Ok(check_in.settings.enabled && check_in.settings.initiative)
+}
+
 pub(crate) fn bot_dir(store: &BotStore, id: &str) -> Result<std::path::PathBuf, CoreError> {
     let dir = safe_bot_dir(store.bots_dir(), id)?;
     ensure_contained_bot_dir(store.bots_dir(), &dir, id)?;
@@ -114,11 +122,16 @@ pub async fn get_check_in(
 #[tauri::command]
 pub async fn save_check_in(
     bot: String,
-    settings: Settings,
+    mut settings: Settings,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Settings, ErrorPayload> {
     parse_time(&settings.local_time)?;
-    Ok(with_store(state.store.clone(), move |store| {
+    if !settings.enabled {
+        settings.initiative = false;
+    }
+    let trigger_bot = (settings.enabled && settings.initiative).then(|| bot.clone());
+    let saved = with_store(state.store.clone(), move |store| {
         let dir = bot_dir(store, &bot)?;
         with_file_lock(&dir.join(".wiskbot.lock"), || {
             local_config(store, &bot)?;
@@ -128,7 +141,13 @@ pub async fn save_check_in(
             Ok(check_in.settings)
         })
     })
-    .await?)
+    .await?;
+    if let Some(bot_id) = trigger_bot {
+        tauri::async_runtime::spawn(async move {
+            crate::initiative::poll(&app, &[bot_id]).await;
+        });
+    }
+    Ok(saved)
 }
 
 #[derive(Default, Serialize)]
@@ -137,6 +156,7 @@ pub struct Inbox {
     gmail_drafts: Vec<(String, crate::gmail_watch::Draft)>,
     gmail_issues: Vec<(String, String)>,
     github_review: Option<crate::github::ReviewSummary>,
+    initiatives: Vec<(String, crate::initiative::InboxView)>,
     unavailable: Vec<String>,
 }
 
@@ -167,6 +187,11 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
                         }
                     }
                     Err(_) => inbox.unavailable.push(format!("{} Gmail drafts", bot.name)),
+                }
+                match bot_dir(store, &bot.id).and_then(|dir| crate::initiative::inbox_view(&dir)) {
+                    Ok(Some(view)) => inbox.initiatives.push((bot.id.clone(), view)),
+                    Ok(None) => {}
+                    Err(_) => inbox.unavailable.push(format!("{} initiative", bot.name)),
                 }
             }
             match bot_dir(store, &bot.id).and_then(|dir| load(&dir)) {
@@ -252,27 +277,35 @@ pub async fn poll(app: &AppHandle) {
         let now = Local::now();
         let mut delivered = false;
         let mut needs_attention = false;
+        let mut delivered_bots = Vec::new();
         for bot in store.list_bots()? {
             if let Ok(Some(brief)) = deliver(store, &data_dir, &bot.id, now) {
                 delivered = true;
+                delivered_bots.push(bot.id);
                 needs_attention |= brief.approvals > 0
                     || brief.github_review
                     || brief.failed > 0
                     || brief.sources_unavailable;
             }
         }
-        Ok((delivered, needs_attention))
+        Ok((delivered, needs_attention, delivered_bots))
     })
     .await;
-    if let Ok((true, needs_attention)) = result {
-        let _ = app.emit("proactive-inbox-changed", ());
-        if needs_attention {
-            crate::tray::notify_text(
-                app,
-                "A bot check-in needs your attention. Review it in the WiskBot Inbox.",
-            );
+    let forced_bots = match result {
+        Ok((true, needs_attention, bots)) => {
+            let _ = app.emit("proactive-inbox-changed", ());
+            if needs_attention {
+                crate::tray::notify_text(
+                    app,
+                    "A bot check-in needs your attention. Review it in the WiskBot Inbox.",
+                );
+            }
+            bots
         }
-    }
+        Ok((false, _, bots)) => bots,
+        Err(_) => Vec::new(),
+    };
+    crate::initiative::poll(app, &forced_bots).await;
 }
 
 #[cfg(test)]

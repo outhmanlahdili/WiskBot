@@ -6078,6 +6078,70 @@ button.creator-btn--primary:disabled {
   color: var(--text-secondary);
 }
 
+.proactive-inbox__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.proactive-inbox__card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card-subtle);
+}
+
+.proactive-inbox__card-head,
+.proactive-inbox__muted {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.proactive-inbox__muted {
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card-subtle);
+}
+
+.proactive-inbox__card-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.proactive-inbox__card strong,
+.proactive-inbox__card small,
+.proactive-inbox__muted strong,
+.proactive-inbox__muted small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.proactive-inbox__card strong,
+.proactive-inbox__muted strong {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.proactive-inbox__card small,
+.proactive-inbox__muted small {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.proactive-inbox__text {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 /* Redesigned Minimal Sidebar */
 .sidebar__top-bar {
   display: flex;

@@ -175,6 +175,81 @@ async fn read_optional(request: RequestBuilder, token: &str) -> Result<Option<Va
         .map_err(|_| "Unexpected Google API response.".into())
 }
 
+pub(crate) struct ReadSession {
+    service: Service,
+    http: Client,
+    token: String,
+    _operation: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl ReadSession {
+    fn check_read_allowed(state: &AppState, bot: &str, service: Service) -> Result<()> {
+        let cfg = authorized(state, bot, service)?;
+        if !cfg.permissions.network {
+            return Err("Network access is disabled for this bot.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn open(state: &AppState, bot: &str, service: Service) -> Result<Self> {
+        Self::check_read_allowed(state, bot, service)?;
+        let _operation = service.operation()?;
+        let http = client()?;
+        let token = oauth::access_token(&http, service, &state.data_dir).await?;
+        Self::check_read_allowed(state, bot, service)?;
+        Ok(Self {
+            service,
+            http,
+            token,
+            _operation,
+        })
+    }
+
+    pub(crate) async fn get_calendar_events(
+        &self,
+        state: &AppState,
+        bot: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Option<Value>> {
+        if !matches!(self.service, Service::Calendar) {
+            return Err("Google Calendar session required.".into());
+        }
+        Self::check_read_allowed(state, bot, Service::Calendar)?;
+        let out = read_optional(self.http.get(CALENDAR_EVENTS).query(query), &self.token).await?;
+        Self::check_read_allowed(state, bot, Service::Calendar)?;
+        Ok(out)
+    }
+
+    pub(crate) async fn get_gmail(
+        &self,
+        state: &AppState,
+        bot: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Option<Value>> {
+        if !matches!(self.service, Service::Gmail) {
+            return Err("Gmail session required.".into());
+        }
+        if !path.starts_with('/')
+            || path.contains("..")
+            || path.contains('?')
+            || path.contains('#')
+            || path.contains('\\')
+            || path.chars().any(char::is_control)
+        {
+            return Err("Invalid Gmail API path.".into());
+        }
+        Self::check_read_allowed(state, bot, Service::Gmail)?;
+        let out = read_optional(
+            self.http.get(format!("{GMAIL}{path}")).query(query),
+            &self.token,
+        )
+        .await?;
+        Self::check_read_allowed(state, bot, Service::Gmail)?;
+        Ok(out)
+    }
+}
+
 async fn fetch_account_email(http: &Client, service: Service, token: &str) -> Option<String> {
     match service {
         Service::Gmail => {
@@ -454,7 +529,7 @@ pub(crate) async fn tool_calendar_events(
     Ok(format!("Upcoming events:\n{}", lines.join("\n")))
 }
 
-fn message_id(id: &str) -> Result<&str> {
+pub(crate) fn message_id(id: &str) -> Result<&str> {
     if id.is_empty()
         || id.len() > 128
         || !id
@@ -466,7 +541,7 @@ fn message_id(id: &str) -> Result<&str> {
     Ok(id)
 }
 
-fn header(message: &Value, wanted: &str) -> String {
+pub(crate) fn header(message: &Value, wanted: &str) -> String {
     message["payload"]["headers"]
         .as_array()
         .into_iter()

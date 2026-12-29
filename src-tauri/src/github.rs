@@ -295,9 +295,9 @@ pub struct WatchStatus {
 #[derive(Serialize)]
 pub(crate) struct ReviewSummary {
     pub(crate) bot_id: String,
-    repo: String,
-    number: u64,
-    title: String,
+    pub(crate) repo: String,
+    pub(crate) number: u64,
+    pub(crate) title: String,
 }
 
 pub(crate) fn pending_review(data_dir: &Path) -> Result<Option<ReviewSummary>> {

@@ -6,7 +6,7 @@ import { Button } from "./ui/button-clean";
 import { Input } from "./ui/input";
 import { Switch } from "./ui/switch-clean";
 
-type Settings = { enabled: boolean; local_time: string };
+type Settings = { enabled: boolean; local_time: string; initiative?: boolean };
 
 export function DailyCheckIn({ bot }: { bot: string }) {
   const [saved, setSaved] = useState<Settings>();
@@ -28,12 +28,12 @@ export function DailyCheckIn({ bot }: { bot: string }) {
     return () => { active = false; };
   }, [bot]);
 
-  async function save(enabled: boolean, localTime: string) {
+  async function save(enabled: boolean, localTime: string, initiative: boolean) {
     setSaving(true);
     setError("");
     try {
       const settings = await invoke<Settings>("save_check_in", {
-        bot, settings: { enabled, local_time: localTime },
+        bot, settings: { enabled, local_time: localTime, initiative: enabled && initiative },
       });
       setSaved(settings);
       setTime(settings.local_time);
@@ -45,7 +45,16 @@ export function DailyCheckIn({ bot }: { bot: string }) {
   }
 
   if (!isTauriRuntime()) return null;
-  const summaryStatus = error ? "Needs attention" : !saved ? "Loading…" : saved.enabled ? "On" : "Off";
+  const initiativeEnabled = Boolean(saved?.initiative);
+  const summaryStatus = error
+    ? "Needs attention"
+    : !saved
+      ? "Loading…"
+      : saved.enabled
+        ? initiativeEnabled
+          ? "On · Initiative"
+          : "On"
+        : "Off";
   return (
     <details className="routine-disclosure">
       <summary>
@@ -62,8 +71,21 @@ export function DailyCheckIn({ bot }: { bot: string }) {
           description="Send an Inbox brief while WiskBot is open or in the tray."
           checked={saved?.enabled ?? false}
           disabled={!saved || saving || (!saved.enabled && !time)}
-          onChange={() => { if (saved) void save(!saved.enabled, saved.enabled ? saved.local_time : time); }}
+          onChange={() => {
+            if (saved) void save(!saved.enabled, saved.enabled ? saved.local_time : time, false);
+          }}
         />
+        {saved?.enabled && (
+          <Switch
+            placement="end"
+            size="sm"
+            label="Teammate initiative"
+            description="Adds a daily brief and checks every 2h while WiskBot is open. Approved proposals are saved locally only; sends and actions require separate approval."
+            checked={initiativeEnabled}
+            disabled={saving}
+            onChange={() => void save(true, saved.local_time, !initiativeEnabled)}
+          />
+        )}
         {saved && (
           <div className="routine-item__footer">
             <label className="field">
@@ -79,7 +101,7 @@ export function DailyCheckIn({ bot }: { bot: string }) {
             {saved.enabled && (
               <Button type="button" size="sm" variant="secondary"
                 disabled={saving || !time || time === saved.local_time}
-                onClick={() => void save(true, time)}>
+                onClick={() => void save(true, time, initiativeEnabled)}>
                 {saving ? "Saving…" : "Save time"}
               </Button>
             )}
