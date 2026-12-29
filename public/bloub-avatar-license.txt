@@ -1,7 +1,7 @@
-The WiskBot avatar fur is derived from dist/plush/assets/shape-circle.webp
-in @meowsora/bloub 2.0.2 (https://github.com/meowsora/bloub).
-Plush artwork by Synthetify Labs. WiskBot resampled the texture and converted
-its brightness to a transparent shading layer for WiskBot's SVG shapes.
+WiskBot renders animated hairy plush bot avatars using @meowsora/bloub-core 3.0.1
+(https://github.com/meowsora/bloub).
+The plush material adapts the fiber, lighting, and touch models from
+MeowSora/bloub-plush and MeowSora/bloub.
 
 MIT License
 

@@ -159,8 +159,9 @@ h4,
   }
 }
 
-/* Animated SVG Character Avatars */
+/* Animated Bloub v3 Procedural Plush Character Avatars */
 .bot-avatar {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -171,6 +172,24 @@ h4,
   user-select: none;
 }
 
+.bot-avatar__canvas {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: block;
+  pointer-events: none;
+}
+
+.bot-avatar--interactive .bot-avatar__canvas {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.bot-avatar--interactive .bot-avatar__canvas:active {
+  cursor: grabbing;
+}
+
 .bot-avatar__svg {
   width: 100%;
   height: 100%;
@@ -179,26 +198,14 @@ h4,
 }
 
 .bot-avatar__body {
+  fill: var(--bot-svg-fill);
   stroke: var(--bot-svg-rim);
-  transition: stroke 220ms var(--ease-out);
+  transition: fill 220ms var(--ease-out), stroke 220ms var(--ease-out);
 }
 
 :root[data-theme="dark"] .bot-avatar__body {
-  stroke: var(--bot-svg-rim-dark);
-}
-
-.bot-avatar__coat {
-  fill: var(--bot-svg-fill);
-  transition: fill 220ms var(--ease-out);
-}
-
-:root[data-theme="dark"] .bot-avatar__coat {
   fill: var(--bot-svg-fill-dark);
-}
-
-/* Keep the texture soft at sizes where individual fibers are smaller than a pixel. */
-:is(.bot-avatar--xs, .bot-avatar--sm) .bot-avatar__fur {
-  opacity: 0.58;
+  stroke: var(--bot-svg-rim-dark);
 }
 
 .bot-avatar__eye {
@@ -206,13 +213,46 @@ h4,
   transition: fill 220ms var(--ease-out);
 }
 
-.bot-avatar__orbit {
-  stroke: var(--bot-svg-fill);
-  transition: stroke 220ms var(--ease-out);
+.bot-avatar__pip {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--bg-canvas);
+  pointer-events: none;
+  z-index: 2;
 }
 
-:root[data-theme="dark"] .bot-avatar__orbit {
-  stroke: var(--bot-svg-fill-dark);
+.bot-avatar__pip--amber {
+  background: #f59e0b;
+}
+
+.bot-avatar__pip--red {
+  background: #e5484d;
+}
+
+.bot-avatar--xs .bot-avatar__pip,
+.bot-avatar--sm .bot-avatar__pip {
+  width: 6px;
+  height: 6px;
+  top: -1px;
+  right: -1px;
+}
+
+.bot-avatar--lg .bot-avatar__pip {
+  width: 10px;
+  height: 10px;
+  top: 0;
+  right: 0;
+}
+
+.bot-avatar--xl .bot-avatar__pip {
+  width: 12px;
+  height: 12px;
+  top: 2px;
+  right: 2px;
 }
 
 .bot-avatar--xs {
@@ -242,9 +282,7 @@ h4,
 
 @media (prefers-reduced-motion: reduce) {
   .bot-avatar__body,
-  .bot-avatar__coat,
-  .bot-avatar__eye,
-  .bot-avatar__orbit {
+  .bot-avatar__eye {
     transition: none;
   }
 }
