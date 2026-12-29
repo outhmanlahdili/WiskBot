@@ -1422,6 +1422,7 @@ pub async fn send_chat_message(
         let mut hit_turn_limit = true;
         let mut nudged_missing_files = false;
         let mut nudged_uncalled_connectors = false;
+        let mut nudged_promised_action = false;
 
         for turn in 0..max_turns {
             if cancel_token.is_cancelled() {
@@ -1649,6 +1650,23 @@ pub async fn send_chat_message(
                             ));
                             continue;
                         }
+                    }
+                    if !nudged_promised_action
+                        && turn + 1 < max_turns
+                        && promises_tool_action_without_calling(
+                            &text,
+                            &collected_tools,
+                            &tool_specs,
+                        )
+                    {
+                        nudged_promised_action = true;
+                        conversation_messages
+                            .push(ProviderMessage::text(ChatRole::Assistant, text));
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::User,
+                            "[System check] You wrote that you will call tools, but you did not emit any native tool calls in that turn. Do NOT narrate tool calls or paste code blocks instead of writing files — invoke the actual enabled tool(s) now via native tool calling (or clearly tell the user if `run_command` needs a custom Workspace folder in Right Inspector → Details → Workspace).".to_string(),
+                        ));
+                        continue;
                     }
                     if !nudged_missing_files
                         && turn + 1 < max_turns
@@ -4407,4 +4425,83 @@ fn only_accept_one_leading_reaction_line() {
     for text in ["[[react:tool]]", "Example\n[[react:👍]]"] {
         assert_eq!(split_reaction(text), (None, text));
     }
+}
+
+fn promises_tool_action_without_calling(
+    reply: &str,
+    collected_tools: &[ToolCallRecord],
+    tool_specs: &[ToolSpec],
+) -> bool {
+    if !collected_tools.is_empty() || tool_specs.is_empty() || reply.trim_end().ends_with('?') {
+        return false;
+    }
+    let lower = reply.to_lowercase();
+    [
+        "i will now call",
+        "i'll now call",
+        "will now call the tool",
+        "call the tools to",
+        "let me call the",
+        "i will call the",
+        "i'll call the",
+        "`update_plan` to track",
+        "i will now create",
+        "i'll now create",
+        "i will now write",
+        "i'll now write",
+        "i will now run",
+        "i'll now run",
+        "then i will run the test",
+        "now let me run",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+#[test]
+fn detects_narrated_tool_action_without_calling() {
+    let spec = vec![ToolSpec {
+        name: "write_file".to_string(),
+        description: String::new(),
+        parameters: serde_json::json!({}),
+    }];
+    assert!(promises_tool_action_without_calling(
+        "I will now call the tools to create these files. Then I will run the test.",
+        &[],
+        &spec,
+    ));
+    assert!(promises_tool_action_without_calling(
+        "`update_plan` to track the steps:\n1. Create calc.js",
+        &[],
+        &spec,
+    ));
+    assert!(!promises_tool_action_without_calling(
+        "Here is how a calculator works in JavaScript.",
+        &[],
+        &spec,
+    ));
+    assert!(!promises_tool_action_without_calling(
+        "I will now call the tools — should I continue?",
+        &[],
+        &spec,
+    ));
+    assert!(!promises_tool_action_without_calling(
+        "I will now call the tools to create these files.",
+        &[],
+        &[],
+    ));
+    let ran = vec![ToolCallRecord {
+        id: "t1".to_string(),
+        tool: "write_file".to_string(),
+        arguments_preview: String::new(),
+        risk_level: ToolRiskLevel::Medium,
+        decision: ApprovalOutcome::ApprovedOnce,
+        ok: true,
+        output: "ok".to_string(),
+    }];
+    assert!(!promises_tool_action_without_calling(
+        "I will now call the tools to create these files.",
+        &ran,
+        &spec,
+    ));
 }

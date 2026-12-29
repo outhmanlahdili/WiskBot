@@ -141,6 +141,8 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
             } else {
                 available.push("- `run_command` (requires approval): run a shell command in the workspace.");
             }
+        } else if !perms.sandbox {
+            available.push("- Note: `run_command` is currently disabled (either because no custom Allowed Workspace Folder is set in Right Inspector → Details → Workspace, or Shell commands is set to Deny in Details → Permissions). If the user asks to run a command or tests, tell them this clearly instead of pretending to run it.");
         }
     }
     if perms.network {
@@ -180,7 +182,7 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
         )
     } else {
         format!(
-            "## Local Tools\nUse your native function/tool calling capability directly (you may call multiple tools in one step). Never write tool calls as plain text, JSON blocks, or [[wiskbot_tool]] tags. Do not ask for permission in plain text before calling approval-gated tools (like `write_file`, `edit_file`, `run_command`, `update_memory`, `gmail_send_message`, or `github_comment_issue`) — call the tool directly and WiskBot will show the inline approval card automatically. For multi-step tasks (3+ steps), share progress with `update_plan`.\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
+            "## Local Tools\nUse your native function/tool calling capability directly (you may call multiple tools in one step). Never write tool calls as plain text, JSON blocks, or [[wiskbot_tool]] tags. Never narrate 'I will now call the tools' in plain text and stop — emit the actual native tool call(s) immediately in the same turn. Do not ask for permission in plain text before calling approval-gated tools (like `write_file`, `edit_file`, `run_command`, `update_memory`, `gmail_send_message`, or `github_comment_issue`) — call the tool directly and WiskBot will show the inline approval card automatically. For multi-step tasks (3+ steps), share progress with `update_plan`.\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
             available.join("\n")
         )
     }
@@ -461,5 +463,27 @@ mod tests {
             .expect("last")
             .content
             .contains("Turn 7:"));
+    }
+
+    #[test]
+    fn tools_prompt_warns_against_narrating_calls_and_notes_disabled_run_command() {
+        let mut bot = sample_bot(8192);
+        {
+            let cfg = bot.config.as_mut().unwrap();
+            cfg.permissions.allowed_root = Some("C:\\tmp\\proj".to_string());
+            cfg.permissions.shell_exec = crate::models::PermissionMode::Deny;
+        }
+        // Compact local profile still gets the disabled run_command note.
+        let compact_prompt = build_system_prompt(&bot);
+        assert!(compact_prompt.contains("`run_command` is currently disabled"));
+        // Non-compact (frontier/balanced) profile gets both warnings.
+        {
+            let cfg = bot.config.as_mut().unwrap();
+            cfg.model.provider = "google_ai_studio".to_string();
+            cfg.model.model_id = "gemini-3.1-flash-lite".to_string();
+        }
+        let prompt = build_system_prompt(&bot);
+        assert!(prompt.contains("Never narrate 'I will now call the tools'"));
+        assert!(prompt.contains("`run_command` is currently disabled"));
     }
 }
