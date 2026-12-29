@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
+import { ConnectorLogo } from "./ConnectorLogo";
+import { ChevronRight } from "./icons";
 import { Button } from "./ui/button-clean";
 import { Input } from "./ui/input";
 import { Switch } from "./ui/switch-clean";
@@ -74,41 +76,55 @@ export function GmailWatcher({ bot, onOpenConnectors }: {
   }
 
   if (!isTauriRuntime()) return null;
+  const summaryStatus =
+    error || watch?.error ? "Needs attention" :
+    !watch || !access ? "Loading…" :
+    !access.connected ? "Not connected" :
+    !access.read_only ? "Needs access" :
+    watch.enabled ? "On" : "Off";
   return (
-    <section className="routine-item" aria-label="Gmail watcher">
-      <Switch size="sm" placement="end" label="Gmail watcher"
-        description="Draft replies locally for new matching email."
-        checked={watch?.enabled ?? false}
-        disabled={pending || !watch || (!watch.enabled && (!subject.trim() || !access?.connected || !access.read_only))}
-        onChange={() => void run(false)}
-      />
-      {watch && !watch.enabled && <>
-        <label className="field">
-          <span className="field__label">Subject contains</span>
-          <Input value={subject} placeholder="Invoice" maxLength={120} disabled={pending}
-            onChange={(event) => setSubject(event.target.value)}
-            onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
-        </label>
-        {access && !access.connected ? (
-          <Button type="button" size="sm" variant="secondary" onClick={onOpenConnectors}>Connect Gmail</Button>
-        ) : access && !access.read_only ? (
-          <p className="field__hint">Enable Gmail for this bot under Details → Connectors.</p>
-        ) : (
-          <p className="field__hint">Turn on to watch new arrivals with Ollama or LM Studio. Review replies in Inbox and send manually in Gmail.</p>
-        )}
-      </>}
-      {watch?.enabled && <>
-        <p className="routine-item__prompt break-words">Subject contains “{watch.subject}”</p>
-        <p className="field__hint break-words">{watch.account} · Every 2 minutes · Pause to edit</p>
-        <div className="routine-item__footer">
-          <span className="field__hint" role="status">
-            {pending ? "Working…" : watch.checked_at && `Last check ${new Date(watch.checked_at).toLocaleString()}`}
-          </span>
-          <Button type="button" size="sm" variant="secondary" disabled={pending}
-            onClick={() => void run(true)}>Check now</Button>
-        </div>
-      </>}
-      {(error || watch?.error) && <p className="field__hint break-words" role="alert">{error || watch?.error}</p>}
-    </section>
+    <details className="routine-disclosure">
+      <summary>
+        <ConnectorLogo service="gmail" size={18} />
+        <span>Gmail watcher</span>
+        <small>{summaryStatus}</small>
+        <ChevronRight size={15} aria-hidden="true" />
+      </summary>
+      <section className="routine-item" aria-label="Gmail watcher">
+        <Switch size="sm" placement="end" label="Watch incoming email"
+          description="Draft replies locally for new matching email."
+          checked={watch?.enabled ?? false}
+          disabled={pending || !watch || (!watch.enabled && (!subject.trim() || !access?.connected || !access.read_only))}
+          onChange={() => void run(false)}
+        />
+        {watch && !watch.enabled && <>
+          <label className="field">
+            <span className="field__label">Subject contains</span>
+            <Input value={subject} placeholder="Invoice" maxLength={120} disabled={pending}
+              onChange={(event) => setSubject(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
+          </label>
+          {access && !access.connected ? (
+            <Button type="button" size="sm" variant="secondary" onClick={onOpenConnectors}>Connect Gmail</Button>
+          ) : access && !access.read_only ? (
+            <p className="field__hint">Enable Gmail for this bot under Details → Connectors.</p>
+          ) : (
+            <p className="field__hint">Turn on to watch new arrivals with Ollama or LM Studio. Review replies in Inbox and send manually in Gmail.</p>
+          )}
+        </>}
+        {watch?.enabled && <>
+          <p className="routine-item__prompt break-words">Subject contains “{watch.subject}”</p>
+          <p className="field__hint break-words">{watch.account} · Every 2 minutes · Pause to edit</p>
+          <div className="routine-item__footer">
+            <span className="field__hint" role="status">
+              {pending ? "Working…" : watch.checked_at && `Last check ${new Date(watch.checked_at).toLocaleString()}`}
+            </span>
+            <Button type="button" size="sm" variant="secondary" disabled={pending}
+              onClick={() => void run(true)}>Check now</Button>
+          </div>
+        </>}
+        {(error || watch?.error) && <p className="field__hint break-words" role="alert">{error || watch?.error}</p>}
+      </section>
+    </details>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import "../styles/routines.css";
 import {
   AlertTriangle,
   Bot,
@@ -1318,14 +1319,16 @@ export function RightInspector({
           onSubmit={handleSaveDetails}
           onKeyDown={handleFormKeyDown}
         >
-          <GitHubWorkflow key={bot.id} bot={bot.id} view="routines" />
-          {bot.config?.execution_target === "local" && executionTarget === "local" && (
-            <>
-              <DailyCheckIn key={`check-in-${bot.id}`} bot={bot.id} />
-              <GmailWatcher key={`gmail-${bot.id}`} bot={bot.id} onOpenConnectors={onOpenConnectors} />
-              <FolderWatcher key={`folder-${bot.id}`} bot={bot.id} />
-            </>
-          )}
+          <div className="routine-directory">
+            {bot.config?.execution_target === "local" && executionTarget === "local" && (
+              <>
+                <GmailWatcher key={`gmail-${bot.id}`} bot={bot.id} onOpenConnectors={onOpenConnectors} />
+                <FolderWatcher key={`folder-${bot.id}`} bot={bot.id} />
+                <DailyCheckIn key={`check-in-${bot.id}`} bot={bot.id} />
+              </>
+            )}
+            <GitHubWorkflow key={bot.id} bot={bot.id} view="routines" />
+          </div>
           {!bot.config ? (
             <p className="field__hint">
               Repair <code>config.json</code> in the Files tab before managing routines.

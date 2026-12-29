@@ -1,0 +1,63 @@
+.routine-directory {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  flex: none;
+}
+
+.routine-directory:empty {
+  display: none;
+}
+
+.routine-disclosure {
+  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+
+.routine-disclosure > summary {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto 15px;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: inherit;
+  list-style: none;
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.routine-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.routine-disclosure > summary:hover {
+  background: var(--bg-surface-hover);
+}
+
+.routine-disclosure > summary:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.routine-disclosure > summary small {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.routine-disclosure > summary > :last-child {
+  color: var(--text-secondary);
+}
+
+.routine-disclosure[open] > summary > :last-child {
+  rotate: 90deg;
+}
+
+.routine-disclosure > .routine-item {
+  padding-top: 4px;
+  background: transparent;
+}

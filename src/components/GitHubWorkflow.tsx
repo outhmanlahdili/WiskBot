@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
 import { Button } from "@/components/ui/button-clean";
 import { ConnectorLogo } from "./ConnectorLogo";
-import { AlertTriangle, Check, PencilEdit, X } from "./icons";
+import { AlertTriangle, Check, ChevronRight, PencilEdit, X } from "./icons";
 
 type Access = "off" | "read_only" | "writes_ask_first";
 
@@ -315,30 +315,34 @@ export function GitHubWorkflow({
   if (!assigned) return null;
 
   return (
-    <section className="field">
-      <span className="field__label flex items-center gap-1.5">
-        <ConnectorLogo service="github" size={14} />
+    <details className="routine-disclosure">
+      <summary>
+        <ConnectorLogo service="github" size={18} />
         <span>GitHub issue watch</span>
-      </span>
-      <p className="field__hint">
-        {assigned.repo} ·{" "}
-        {draft ? "Review draft in chat" : assigned.access === "off" ? "Off" : assigned.notice}
-      </p>
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        disabled={busy || Boolean(draft) || assigned.access === "off"}
-        loading={busy}
-        onClick={() => void run("github_check", {}, "Checked repository.", "Checking GitHub…", "ok")}
-      >
-        Check now
-      </Button>
-      {message && (
-        <div className="connector-feedback" data-tone={tone} role="status">
-          <span>{message}</span>
-        </div>
-      )}
-    </section>
+        <small>{draft ? "Review" : assigned.access === "off" ? "Off" : "On"}</small>
+        <ChevronRight size={15} aria-hidden="true" />
+      </summary>
+      <section className="routine-item">
+        <p className="field__hint">
+          {assigned.repo} ·{" "}
+          {draft ? "Review draft in chat" : assigned.access === "off" ? "Off" : assigned.notice}
+        </p>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={busy || Boolean(draft) || assigned.access === "off"}
+          loading={busy}
+          onClick={() => void run("github_check", {}, "Checked repository.", "Checking GitHub…", "ok")}
+        >
+          Check now
+        </Button>
+        {message && (
+          <div className="connector-feedback" data-tone={tone} role="status">
+            <span>{message}</span>
+          </div>
+        )}
+      </section>
+    </details>
   );
 }
