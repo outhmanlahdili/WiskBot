@@ -321,6 +321,41 @@ pub fn is_sensitive_filename(path_str: &str) -> bool {
         || file_name.ends_with(".p12")
 }
 
+fn strip_builtin_tool_namespace(name: &str) -> &str {
+    let trimmed = name.trim();
+    if let Some((_, suffix)) = trimmed.rsplit_once([':', '.']) {
+        if matches!(
+            suffix,
+            "read_file"
+                | "list_dir"
+                | "find_files"
+                | "search_files"
+                | "write_file"
+                | "edit_file"
+                | "run_command"
+                | "update_memory"
+                | "web_search"
+                | "web_fetch"
+                | "browser"
+                | "web_browse"
+                | "mcp_call"
+                | "update_plan"
+                | "github_list_issues"
+                | "github_get_issue"
+                | "github_comment_issue"
+                | "notion_list_pages"
+                | "notion_read_page"
+                | "calendar_list_events"
+                | "gmail_list_messages"
+                | "gmail_read_message"
+                | "gmail_send_message"
+        ) {
+            return suffix;
+        }
+    }
+    trimmed
+}
+
 impl ToolCall {
     pub fn from_native(name: &str, arguments: serde_json::Value) -> Result<Self, CoreError> {
         let mut normalized_args = match arguments {
@@ -338,8 +373,8 @@ impl ToolCall {
             }
             other => other,
         };
-        let tool_key = name.trim();
-        if let Some((server_id, tool_name)) = crate::mcp::parse_mcp_qualified_name(tool_key) {
+        let raw_key = name.trim();
+        if let Some((server_id, tool_name)) = crate::mcp::parse_mcp_qualified_name(raw_key) {
             let call = ToolCall::McpCall {
                 server_id: server_id.to_string(),
                 tool_name: tool_name.to_string(),
@@ -348,6 +383,7 @@ impl ToolCall {
             call.validate()?;
             return Ok(call);
         }
+        let tool_key = strip_builtin_tool_namespace(raw_key);
         normalize_native_tool_args(tool_key, &mut normalized_args);
         // Unit variants (e.g. notion_list_pages) fail serde adjacent-tag deserialization if "arguments" is present.
         let payload = if tool_key == "notion_list_pages" {
@@ -3629,5 +3665,31 @@ mod tests {
         .unwrap();
         assert!(out.starts_with("Exit code: 0"), "unexpected output: {out}");
         assert!(out.contains("hello world"), "missing quoted payload: {out}");
+    }
+
+    #[test]
+    fn from_native_strips_model_namespace_on_builtin_tools() {
+        let write = ToolCall::from_native(
+            "wisk_bot:write_file",
+            serde_json::json!({ "path": "calc.js", "content": "1" }),
+        )
+        .unwrap();
+        assert!(matches!(write, ToolCall::WriteFile { .. }));
+
+        let run = ToolCall::from_native(
+            "default_api:run_command",
+            serde_json::json!({ "command": "node --test" }),
+        )
+        .unwrap();
+        assert!(matches!(run, ToolCall::RunCommand { .. }));
+
+        let notion = ToolCall::from_native(
+            "functions.notion_list_pages",
+            serde_json::json!({}),
+        )
+        .unwrap();
+        assert!(matches!(notion, ToolCall::NotionListPages));
+
+        assert!(ToolCall::from_native("wisk_bot:unknown_tool", serde_json::json!({})).is_err());
     }
 }
