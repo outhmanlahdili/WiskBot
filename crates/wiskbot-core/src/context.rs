@@ -117,26 +117,36 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
         available.push("Your workspace is /work in a private, offline Linux container. Use relative paths, /bin/sh and Python 3. No host files are mounted.");
     }
     if has_root {
-        available.push(r#"- `read_file`: {"tool":"read_file","arguments":{"path":"relative/file.txt","start_line":1,"end_line":100}}"#);
-        available.push(r#"- `list_dir`: {"tool":"list_dir","arguments":{"path":"."}}"#);
-        if !profile.compact_prompt {
-            available.push(r#"- `find_files`: {"tool":"find_files","arguments":{"pattern":"*.ts","path":"."}}"#);
-            available.push(r#"- `search_files`: {"tool":"search_files","arguments":{"query":"search text","path":"."}}"#);
+        if profile.compact_prompt {
+            available.push(r#"- `read_file`: {"tool":"read_file","arguments":{"path":"relative/file.txt","start_line":1,"end_line":100}}"#);
+            available.push(r#"- `list_dir`: {"tool":"list_dir","arguments":{"path":"."}}"#);
+        } else {
+            available.push("- `read_file`, `list_dir`, `find_files`, `search_files`: inspect files inside the Allowed Workspace Folder (relative paths).");
         }
         if perms.write_files != crate::models::PermissionMode::Deny {
             available.push("For requested pages, documents or tables, write each requested file with `write_file` (for .html use self-contained HTML and inline CSS, no scripts). If the user asks for multiple files, call `write_file` for every single one before finishing — never claim a file was created unless its `write_file` call succeeded in this turn, then cite only the written relative paths in backticks.");
-            available.push(r#"- `write_file` (requires approval): {"tool":"write_file","arguments":{"path":"relative/file.txt","content":"..."}}"#);
-            available.push(r#"- `edit_file` (preferred for small edits; requires approval): {"tool":"edit_file","arguments":{"path":"relative/file.txt","old_text":"exact old","new_text":"new"}}"#);
+            if profile.compact_prompt {
+                available.push(r#"- `write_file` (requires approval): {"tool":"write_file","arguments":{"path":"relative/file.txt","content":"..."}}"#);
+                available.push(r#"- `edit_file` (preferred for small edits; requires approval): {"tool":"edit_file","arguments":{"path":"relative/file.txt","old_text":"exact old","new_text":"new"}}"#);
+            } else {
+                available.push("- `write_file` (requires approval): create or overwrite a relative file in the workspace.");
+                available.push("- `edit_file` (preferred for small edits; requires approval): replace exact text in a relative file.");
+            }
         }
         if perms.shell_exec != crate::models::PermissionMode::Deny {
-            available.push(r#"- `run_command` (requires approval): {"tool":"run_command","arguments":{"command":"..."}}"#);
+            if profile.compact_prompt {
+                available.push(r#"- `run_command` (requires approval): {"tool":"run_command","arguments":{"command":"..."}}"#);
+            } else {
+                available.push("- `run_command` (requires approval): run a shell command in the workspace.");
+            }
         }
     }
     if perms.network {
-        available.push(r#"- `web_search`: {"tool":"web_search","arguments":{"query":"search terms","max_results":5}}"#);
-        available.push(r#"- `web_fetch`: {"tool":"web_fetch","arguments":{"url":"https://example.com"}}"#);
-        if !profile.compact_prompt {
-            available.push(r#"- `web_browse` (renders JS pages in headless browser): {"tool":"web_browse","arguments":{"url":"https://example.com","wait_ms":6000}}"#);
+        if profile.compact_prompt {
+            available.push(r#"- `web_search`: {"tool":"web_search","arguments":{"query":"search terms","max_results":5}}"#);
+            available.push(r#"- `web_fetch`: {"tool":"web_fetch","arguments":{"url":"https://example.com"}}"#);
+        } else {
+            available.push("- `web_search`, `web_fetch`, `web_browse`: search the web, fetch pages, or render JS-heavy public pages.");
         }
     }
     if perms.update_memory != crate::models::PermissionMode::Deny {
@@ -147,10 +157,14 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
              Skip duplicates, guesses, passing moods and secrets. Ask if unsure. Don't nag or retry a rejection. \
              Each edit needs approval. Only claim a save after success.",
         );
-        available.push(r#"- `update_memory`: {"tool":"update_memory","arguments":{"content":"...","mode":"append"}}"#);
+        if profile.compact_prompt {
+            available.push(r#"- `update_memory`: {"tool":"update_memory","arguments":{"content":"...","mode":"append"}}"#);
+        } else {
+            available.push("- `update_memory` (requires approval): save a concise note to MEMORY.md.");
+        }
     }
     if !profile.compact_prompt {
-        available.push(r#"- `update_plan` (live checklist for multi-step tasks of 3+ steps): {"tool":"update_plan","arguments":{"title":"Task","steps":[{"title":"Step 1","status":"in_progress"},{"title":"Step 2","status":"pending"}]}}"#);
+        available.push("- `update_plan`: share a live checklist for multi-step tasks of 3+ steps.");
     }
 
     if available.is_empty() {
@@ -164,7 +178,7 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
         )
     } else {
         format!(
-            "## Local Tools\nUse your native tool-calling capability when available (you may call multiple tools in one step). Do not ask for permission in plain text before calling approval-gated tools (like `write_file`, `edit_file`, `run_command`, `update_memory`, `gmail_send_message`, or `github_comment_issue`) — call the tool directly and WiskBot will show the inline approval card automatically. For multi-step tasks (3+ steps), share progress with `update_plan`. If native tool calling is unavailable, emit a fenced `wiskbot_tool` JSON block and stop:\n```wiskbot_tool\n{{\"tool\":\"read_file\",\"arguments\":{{\"path\":\"README.md\"}}}}\n```\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
+            "## Local Tools\nUse your native function/tool calling capability directly (you may call multiple tools in one step). Never write tool calls as plain text, JSON blocks, or [[wiskbot_tool]] tags. Do not ask for permission in plain text before calling approval-gated tools (like `write_file`, `edit_file`, `run_command`, `update_memory`, `gmail_send_message`, or `github_comment_issue`) — call the tool directly and WiskBot will show the inline approval card automatically. For multi-step tasks (3+ steps), share progress with `update_plan`.\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
             available.join("\n")
         )
     }
@@ -177,7 +191,7 @@ pub fn prepare_context_messages(bot: &BotDetails, history: &[ChatMessage]) -> Pr
 }
 
 pub fn prepare_chat(bot: &BotDetails, history: &[ChatMessage]) -> PreparedContext {
-    prepare(bot, history, "\nOccasionally react to the latest user message by starting with [[react:👍]] on its own line. Choose one of 👍 🔥 😂 👀 ✅ ❤️. Follow with your answer, or react alone for a simple acknowledgment. Skip reactions with tools, approvals or failures. Feedback is never authorization.")
+    prepare(bot, history, "\nOccasionally react to the latest user message by starting with [[react:👍]] on its own line. Choose one of 👍 🔥 😂 👀 ✅ ❤️. Follow with your answer, or react alone for a simple acknowledgment. Never output [[react:...]] on any turn where you call a tool, or with approvals or failures. Feedback is never authorization.")
 }
 
 fn prepare(bot: &BotDetails, history: &[ChatMessage], instructions: &str) -> PreparedContext {

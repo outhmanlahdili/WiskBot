@@ -1600,13 +1600,15 @@ pub async fn send_chat_message(
             // Normalize this turn into either native parallel tool calls or a single fenced fallback.
             enum TurnAction {
                 FinalAnswer(String),
-                NativeBatch(Vec<NativeToolCall>),
+                NativeBatch(Vec<NativeToolCall>, bool),
                 FencedSingle(wiskbot_core::ParsedToolResponse),
                 FencedError(CoreError),
             }
 
             let action = if !native_calls.is_empty() {
-                TurnAction::NativeBatch(native_calls)
+                TurnAction::NativeBatch(native_calls, false)
+            } else if let Some(recovered) = wiskbot_core::parse_bracket_tool_calls(&turn_output) {
+                TurnAction::NativeBatch(recovered, true)
             } else {
                 match parse_tool_call_from_response(&turn_output) {
                     Ok(None) => TurnAction::FinalAnswer(turn_output.clone()),
@@ -1699,9 +1701,14 @@ pub async fn send_chat_message(
                         ),
                     ));
                 }
-                TurnAction::NativeBatch(batch) => {
+                TurnAction::NativeBatch(batch, recovered_from_text) => {
+                    let assistant_text = if recovered_from_text {
+                        String::new()
+                    } else {
+                        turn_output.clone()
+                    };
                     conversation_messages.push(ProviderMessage::assistant_tool_calls(
-                        turn_output.clone(),
+                        assistant_text,
                         batch.clone(),
                     ));
 

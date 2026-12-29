@@ -84,7 +84,7 @@ pub use storage::BotStore;
 pub use tools::{
     builtin_tool_specs, builtin_tool_specs_for_profile, evaluate_tool_policy,
     evaluate_tool_policy_with_task, execute_command_tool, execute_sync_tool, execute_tool,
-    parse_tool_call_from_response, resolve_scoped_path, strip_verbatim_prefix,
+    parse_bracket_tool_calls, parse_tool_call_from_response, resolve_scoped_path, strip_verbatim_prefix,
     verify_workspace_root, verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome,
     NativeToolCall, ParsedToolResponse, PlanStep, PlanStepStatus, PolicyVerdict, ToolCall,
     ToolCallRecord, ToolRiskLevel, ToolSpec,

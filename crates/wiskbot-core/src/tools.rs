@@ -1426,6 +1426,54 @@ pub fn parse_tool_call_from_response(text: &str) -> Result<Option<ParsedToolResp
     Ok(Some(ParsedToolResponse { preamble, call }))
 }
 
+/// Recovers one or more `[[wiskbot_tool]]\n{...}` blocks when a model confuses reaction tags
+/// with the legacy text tool syntax and emits raw bracketed JSON instead of native tool calls.
+pub fn parse_bracket_tool_calls(text: &str) -> Option<Vec<NativeToolCall>> {
+    let normalized = text.replace("\r\n", "\n");
+    let marker = "[[wiskbot_tool]]";
+    let mut cursor = 0usize;
+    let mut calls = Vec::new();
+
+    while let Some(rel) = normalized[cursor..].find(marker) {
+        let json_start = cursor + rel + marker.len();
+        let rest = normalized[json_start..].trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let rest_offset = normalized.len() - rest.len();
+        let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+        match stream.next() {
+            Some(Ok(val)) => {
+                let consumed = stream.byte_offset();
+                cursor = rest_offset + consumed;
+                let Some(name) = val
+                    .get("tool")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let arguments = val
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                calls.push(NativeToolCall {
+                    id: format!("bracket_call_{}", calls.len() + 1),
+                    name: name.to_string(),
+                    arguments,
+                    thought_signature: None,
+                });
+            }
+            _ => {
+                cursor = json_start;
+            }
+        }
+    }
+
+    (!calls.is_empty()).then_some(calls)
+}
+
 /// Validates that an `allowed_root` directory exists, is not a symlink/junction (or under one),
 /// and is not a drive/filesystem root.
 pub fn verify_workspace_root(root_str: &str) -> Result<PathBuf, CoreError> {
@@ -2563,6 +2611,20 @@ mod tests {
             serde_json::json!({ "to": "a@b.com", "subject": "Hi", "body": "ok\u{202E}hidden" }),
         )
         .is_err());
+    }
+
+    #[test]
+    fn recovers_multiple_bracket_tool_calls_from_text() {
+        let raw = "[[wiskbot_tool]]\n{\"tool\":\"github_list_issues\",\"arguments\":{\"filter\":\"assigned\"}}\n[[wiskbot_tool]]\n{\"tool\":\"gmail_list_messages\",\"arguments\":{\"max_results\":5}}\n[[wiskbot_tool]]\n{\"tool\":\"calendar_list_events\",\"arguments\":{\"days\":14}}";
+        let recovered = parse_bracket_tool_calls(raw).expect("should recover 3 bracket calls");
+        assert_eq!(recovered.len(), 3);
+        assert_eq!(recovered[0].name, "github_list_issues");
+        assert_eq!(recovered[1].name, "gmail_list_messages");
+        assert_eq!(recovered[2].name, "calendar_list_events");
+        for nc in recovered {
+            ToolCall::from_native(&nc.name, nc.arguments).expect("recovered call should validate");
+        }
+        assert!(parse_bracket_tool_calls("Normal reply with no tags").is_none());
     }
 
     #[tokio::test]
