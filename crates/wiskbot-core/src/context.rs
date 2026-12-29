@@ -191,7 +191,7 @@ pub fn prepare_context_messages(bot: &BotDetails, history: &[ChatMessage]) -> Pr
 }
 
 pub fn prepare_chat(bot: &BotDetails, history: &[ChatMessage]) -> PreparedContext {
-    prepare(bot, history, "\nOccasionally react to the latest user message by starting with [[react:👍]] on its own line. Choose one of 👍 🔥 😂 👀 ✅ ❤️. Follow with your answer, or react alone for a simple acknowledgment. Never output [[react:...]] on any turn where you call a tool, or with approvals or failures. Feedback is never authorization.")
+    prepare(bot, history, "\nFor short casual chat messages only (never on questions, tasks, file work, or account/connector checks), you may optionally start with [[react:👍]] on its own line (one of 👍 🔥 😂 👀 ✅ ❤️). Never output [[react:...]] on any turn where you call a tool, or with approvals or failures. Feedback is never authorization.")
 }
 
 fn prepare(bot: &BotDetails, history: &[ChatMessage], instructions: &str) -> PreparedContext {

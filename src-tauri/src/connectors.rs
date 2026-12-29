@@ -521,9 +521,196 @@ pub(crate) async fn execute_connector_tool(
     }
 }
 
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == needle)
+}
+
+/// Detects enabled connectors that the user clearly asked to inspect (or that the model claimed
+/// to read / denied having access to) without invoking any tool for that service yet.
+pub(crate) fn missing_requested_connectors(
+    tool_specs: &[ToolSpec],
+    collected_tools: &[wiskbot_core::ToolCallRecord],
+    user_prompt: &str,
+    reply: &str,
+) -> Vec<(&'static str, &'static str)> {
+    let lower_prompt = user_prompt.to_ascii_lowercase();
+    let lower_reply = reply.to_ascii_lowercase();
+
+    let prompt_is_account_request = [
+        "my ",
+        "check ",
+        "list ",
+        "show ",
+        "read ",
+        "latest ",
+        "recent ",
+        "unread",
+        "open ",
+        "upcoming",
+        "next ",
+        "inbox",
+        "triage",
+        "summarize",
+        "chof",
+        "liya",
+        "dyali",
+        "mon ",
+        "mes ",
+    ]
+    .iter()
+    .any(|cue| lower_prompt.contains(cue));
+
+    let reply_claims_or_denies_access = [
+        "based on your",
+        "your inbox",
+        "your calendar",
+        "your github",
+        "your email",
+        "don't have direct access",
+        "do not have direct access",
+        "don't have access",
+        "cannot access",
+        "can't access",
+        "issue #",
+        "no upcoming events",
+    ]
+    .iter()
+    .any(|cue| lower_reply.contains(cue));
+
+    if !prompt_is_account_request && !reply_claims_or_denies_access {
+        return Vec::new();
+    }
+
+    let checks: [(&str, &str, &str, bool); 4] = [
+        (
+            "GitHub",
+            "github_list_issues",
+            "github_",
+            lower_prompt.contains("github") || lower_prompt.contains("issue"),
+        ),
+        (
+            "Gmail",
+            "gmail_list_messages",
+            "gmail_",
+            lower_prompt.contains("gmail")
+                || lower_prompt.contains("email")
+                || lower_prompt.contains("e-mail")
+                || lower_prompt.contains("inbox")
+                || contains_word(&lower_prompt, "mail"),
+        ),
+        (
+            "Google Calendar",
+            "calendar_list_events",
+            "calendar_",
+            lower_prompt.contains("calendar")
+                || lower_prompt.contains("calender")
+                || lower_prompt.contains("calendrier")
+                || lower_prompt.contains("upcoming event")
+                || lower_prompt.contains("my events")
+                || lower_prompt.contains("my schedule")
+                || lower_prompt.contains("next 14 days"),
+        ),
+        (
+            "Notion",
+            "notion_list_pages",
+            "notion_",
+            lower_prompt.contains("notion"),
+        ),
+    ];
+
+    let mut missing = Vec::new();
+    for (label, read_tool, prefix, mentioned) in checks {
+        if !mentioned {
+            continue;
+        }
+        let enabled = tool_specs.iter().any(|s| s.name == read_tool);
+        let already_tried = collected_tools.iter().any(|r| r.tool.starts_with(prefix));
+        if enabled && !already_tried {
+            missing.push((label, read_tool));
+        }
+    }
+    missing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spec(name: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.into(),
+            description: String::new(),
+            parameters: serde_json::json!({ "type": "object", "properties": {} }),
+        }
+    }
+
+    fn tool_rec(tool: &str, ok: bool) -> wiskbot_core::ToolCallRecord {
+        wiskbot_core::ToolCallRecord {
+            id: "t1".into(),
+            tool: tool.into(),
+            arguments_preview: String::new(),
+            risk_level: wiskbot_core::ToolRiskLevel::Low,
+            decision: wiskbot_core::ApprovalOutcome::AutoAllowed,
+            ok,
+            output: String::new(),
+        }
+    }
+
+    #[test]
+    fn detects_uncalled_connectors_and_skips_general_or_tried() {
+        let specs = vec![
+            spec("github_list_issues"),
+            spec("gmail_list_messages"),
+            spec("calendar_list_events"),
+        ];
+        let prompt = "Check my open GitHub issues, my latest 5 Gmail emails, and my Google Calendar for the next 14 days.";
+        let missing = missing_requested_connectors(&specs, &[], prompt, "Here is your list.");
+        assert_eq!(
+            missing,
+            vec![
+                ("GitHub", "github_list_issues"),
+                ("Gmail", "gmail_list_messages"),
+                ("Google Calendar", "calendar_list_events"),
+            ]
+        );
+
+        let partial = missing_requested_connectors(
+            &specs,
+            &[tool_rec("github_list_issues", true), tool_rec("gmail_list_messages", true)],
+            prompt,
+            "Here is your list.",
+        );
+        assert_eq!(partial, vec![("Google Calendar", "calendar_list_events")]);
+
+        // Darija prompt + access denial triggers Calendar check.
+        let darija = missing_requested_connectors(
+            &specs,
+            &[],
+            "chof liya wach l calendar fih chi haja ola walo",
+            "I don't have direct access to check your Google Calendar.",
+        );
+        assert_eq!(darija, vec![("Google Calendar", "calendar_list_events")]);
+
+        // General knowledge question does not trigger a nudge.
+        assert!(missing_requested_connectors(
+            &specs,
+            &[],
+            "What is Gmail's max attachment size?",
+            "25 MB.",
+        )
+        .is_empty());
+
+        // Failed/already-attempted connector is never re-nudged.
+        assert!(missing_requested_connectors(
+            &specs,
+            &[tool_rec("gmail_list_messages", false)],
+            "Check my Gmail inbox",
+            "Gmail failed.",
+        )
+        .is_empty());
+    }
 
     #[test]
     fn legacy_connectors_json_deserializes_with_safe_defaults() {
