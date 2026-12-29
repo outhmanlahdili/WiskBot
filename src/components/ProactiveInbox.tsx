@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
 import type { BotRoutineStatus, BotSummary, QueuedApproval, ToolApprovalRequest } from "../types/bot";
-import { ChevronRight, Inbox as InboxIcon } from "./icons";
+import { BotAvatar } from "./BotAvatar";
+import { ChevronRight, Inbox as InboxIcon, RotateCcw } from "./icons";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/chatcn/popover";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
@@ -50,16 +51,42 @@ type Props = {
   onOpen: (id: string, destination: Destination) => void;
 };
 
-function Row({ title, detail, onClick }: { title: string; detail: ReactNode; onClick: () => void }) {
+function Row({
+  title,
+  detail,
+  avatar,
+  onClick,
+}: {
+  title: string;
+  detail: ReactNode;
+  avatar?: { avatarId?: string; name: string };
+  onClick: () => void;
+}) {
   return (
     <li>
       <PopoverClose asChild>
         <button type="button" className="proactive-inbox__row" onClick={onClick}>
-          <span>
-            <strong>{title}</strong>
-            <small>{detail}</small>
+          <span className="proactive-inbox__row-lead">
+            {avatar && (
+              <BotAvatar
+                avatarId={avatar.avatarId}
+                name={avatar.name}
+                size="xs"
+                animated={false}
+                decorative
+              />
+            )}
+            <span className="proactive-inbox__row-body">
+              <strong>{title}</strong>
+              <small>{detail}</small>
+            </span>
           </span>
-          <ChevronRight size={15} aria-hidden="true" />
+          <ChevronRight
+            size={14}
+            strokeWidth={1.5}
+            className="proactive-inbox__chevron"
+            aria-hidden="true"
+          />
         </button>
       </PopoverClose>
     </li>
@@ -218,7 +245,11 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
     }
   }
 
-  const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? id;
+  const botInfo = (id: string) => {
+    const found = bots.find((bot) => bot.id === id);
+    return { name: found?.name ?? id, avatarId: found?.avatar_id };
+  };
+  const botName = (id: string) => botInfo(id).name;
   const currentApprovals = [
     ...Object.entries(active).flatMap(([id, item]) => item ? [{ id, ...item, title: "Tool approval" }] : []),
     ...queued.map((item) => ({ id: item.bot_id, ...item, title: item.routine_name || "Background approval" })),
@@ -272,125 +303,165 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
         <TooltipContent side="right">Inbox</TooltipContent>
       </Tooltip>
       <PopoverContent side="right" align="start" sideOffset={12} className="proactive-inbox">
-        <PopoverTitle className="proactive-inbox__title">Inbox</PopoverTitle>
-        {error && <div className="proactive-inbox__feedback" role="alert">
-          <p>{error}</p>
-          <Button type="button" size="sm" variant="ghost" onClick={refresh}>Retry</Button>
-        </div>}
-        {Boolean(inbox?.unavailable.length) && <p className="proactive-inbox__feedback" role="status">
-          Could not load check-in activity for {inbox?.unavailable.join(", ")}.
-        </p>}
-        {!inbox && !error && <p className="proactive-inbox__feedback" role="status">Loading check-ins…</p>}
-        {count > 0 && <section aria-label="Needs review">
-          <h3>Needs review</h3>
-          <ul>
-            {currentApprovals.map((item) => (
-              <Row key={item.request_id} title={item.title} detail={`${botName(item.bot_id)} · ${item.tool}`}
-                onClick={() => onOpen(item.id, "review")} />
-            ))}
-            {github && <Row title={github.title || "GitHub draft ready"}
-              detail={`${botName(github.bot_id)} · ${github.repo} #${github.number}`}
-              onClick={() => onOpen(github.bot_id, "review")} />}
-            {inbox?.gmail_drafts.map(([id, draft]) => (
-              <Row key={`${id}:${draft.account}:${draft.message}`} title={draft.subject}
-                detail={`${botName(id)} · Gmail reply · ${draft.from}`}
-                onClick={() => setReview([id, draft])} />
-            ))}
-            {inbox?.gmail_issues.map(([id, issue]) => (
-              <Row key={`gmail-error:${id}`} title={`${botName(id)} · Gmail watcher`}
-                detail={issue} onClick={() => onOpen(id, "routines")} />
-            ))}
-            {initiativeProposals.map(({ bot, item }) => (
-              <Row key={`proposal:${bot}:${item.key}`}
-                title={item.title || "Proposal"}
-                detail={item.topic ? `${botName(bot)} · Proposal · ${item.topic}` : `${botName(bot)} · Proposal`}
-                onClick={() => setProposalReview({ bot, item })} />
-            ))}
-          </ul>
-        </section>}
-        {initiativeBriefs.length > 0 && <section aria-label="Teammate briefs">
-          <h3>Teammate briefs</h3>
-          <ul className="proactive-inbox__list">
-            {initiativeBriefs.map(({ bot, summary }) => (
-              <li key={`brief:${bot}`} className="proactive-inbox__card">
-                <strong>{botName(bot)}</strong>
-                <p className="proactive-inbox__text">{summary}</p>
-              </li>
-            ))}
-          </ul>
-        </section>}
-        {initiativeAccepted.length > 0 && <section aria-label="Approved proposals">
-          <h3>Approved proposals</h3>
-          <ul className="proactive-inbox__list">
-            {initiativeAccepted.map(({ bot, item }) => {
-              const id = `done:${bot}:${item.key}`;
-              return (
-                <li key={id} className="proactive-inbox__card">
-                  <div className="proactive-inbox__card-head">
-                    <div className="proactive-inbox__card-meta">
-                      <strong>{item.title || "Saved proposal"}</strong>
-                      <small>{item.topic ? `${botName(bot)} · ${item.topic}` : botName(bot)}</small>
+        <div className="proactive-inbox__header">
+          <div className="proactive-inbox__title-group">
+            <PopoverTitle className="proactive-inbox__title">Inbox</PopoverTitle>
+            {count > 0 && (
+              <span className="proactive-inbox__count" aria-label={`${count} awaiting review`}>
+                {count}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="proactive-inbox__refresh"
+            onClick={refresh}
+            aria-label="Refresh inbox"
+            title="Refresh"
+          >
+            <RotateCcw size={14} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="proactive-inbox__body">
+          {error && <div className="proactive-inbox__feedback" role="alert">
+            <p>{error}</p>
+            <Button type="button" size="sm" variant="ghost" onClick={refresh}>Retry</Button>
+          </div>}
+          {Boolean(inbox?.unavailable.length) && <p className="proactive-inbox__feedback" role="status">
+            Could not load check-in activity for {inbox?.unavailable.join(", ")}.
+          </p>}
+          {!inbox && !error && <p className="proactive-inbox__feedback" role="status">Loading check-ins…</p>}
+          {count > 0 && <section aria-label="Needs review">
+            <h3>Needs review</h3>
+            <ul>
+              {currentApprovals.map((item) => (
+                <Row key={item.request_id} title={item.title} detail={`${botName(item.bot_id)} · ${item.tool}`}
+                  avatar={botInfo(item.bot_id)}
+                  onClick={() => onOpen(item.id, "review")} />
+              ))}
+              {github && <Row title={github.title || "GitHub draft ready"}
+                detail={`${botName(github.bot_id)} · ${github.repo} #${github.number}`}
+                avatar={botInfo(github.bot_id)}
+                onClick={() => onOpen(github.bot_id, "review")} />}
+              {inbox?.gmail_drafts.map(([id, draft]) => (
+                <Row key={`${id}:${draft.account}:${draft.message}`} title={draft.subject}
+                  detail={`${botName(id)} · Gmail reply · ${draft.from}`}
+                  avatar={botInfo(id)}
+                  onClick={() => setReview([id, draft])} />
+              ))}
+              {inbox?.gmail_issues.map(([id, issue]) => (
+                <Row key={`gmail-error:${id}`} title={`${botName(id)} · Gmail watcher`}
+                  detail={issue} avatar={botInfo(id)} onClick={() => onOpen(id, "routines")} />
+              ))}
+              {initiativeProposals.map(({ bot, item }) => (
+                <Row key={`proposal:${bot}:${item.key}`}
+                  title={item.title || "Proposal"}
+                  detail={item.topic ? `${botName(bot)} · Proposal · ${item.topic}` : `${botName(bot)} · Proposal`}
+                  avatar={botInfo(bot)}
+                  onClick={() => setProposalReview({ bot, item })} />
+              ))}
+            </ul>
+          </section>}
+          {initiativeBriefs.length > 0 && <section aria-label="Teammate briefs">
+            <h3>Teammate briefs</h3>
+            <ul className="proactive-inbox__list">
+              {initiativeBriefs.map(({ bot, summary }) => {
+                const info = botInfo(bot);
+                return (
+                  <li key={`brief:${bot}`} className="proactive-inbox__card">
+                    <div className="proactive-inbox__card-brand">
+                      <BotAvatar avatarId={info.avatarId} name={info.name} size="xs" animated={false} decorative />
+                      <strong>{info.name}</strong>
                     </div>
-                    <Button type="button" size="xs" variant="secondary"
+                    <p className="proactive-inbox__text">{summary}</p>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>}
+          {initiativeAccepted.length > 0 && <section aria-label="Approved proposals">
+            <h3>Approved proposals</h3>
+            <ul className="proactive-inbox__list">
+              {initiativeAccepted.map(({ bot, item }) => {
+                const id = `done:${bot}:${item.key}`;
+                const info = botInfo(bot);
+                return (
+                  <li key={id} className="proactive-inbox__card">
+                    <div className="proactive-inbox__card-head">
+                      <div className="proactive-inbox__card-brand">
+                        <BotAvatar avatarId={info.avatarId} name={info.name} size="xs" animated={false} decorative />
+                        <div className="proactive-inbox__card-meta">
+                          <strong>{item.title || "Saved proposal"}</strong>
+                          <small>{item.topic ? `${info.name} · ${item.topic}` : info.name}</small>
+                        </div>
+                      </div>
+                      <Button type="button" size="xs" variant="secondary"
+                        disabled={busyKey === id}
+                        onClick={() => void decideInline(bot, item.key, "done")}>
+                        Done
+                      </Button>
+                    </div>
+                    <p className="proactive-inbox__text">{item.proposal}</p>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>}
+          {Boolean(inbox?.briefs.length) && <section aria-label="Daily check-ins">
+            <h3>Daily check-ins</h3>
+            <ul>{inbox?.briefs.map(([id, brief]) => (
+              <Row key={id} title={botName(id)}
+                avatar={botInfo(id)}
+                detail={<>
+                  <time dateTime={brief.created_at}>{new Date(brief.created_at).toLocaleString(undefined, {
+                    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+                  })}</time>{" · "}{briefSummary(brief)}
+                </>}
+                onClick={() => onOpen(id, brief.approvals || brief.github_review ? "review" : brief.failed ? "routines" : "chat")} />
+            ))}</ul>
+          </section>}
+          {recent.length > 0 && <section aria-label="Recent routines">
+            <h3>Recent routines</h3>
+            <ul>{recent.map(({ id, key, run, failed }) => (
+              <Row key={`${id}:${key}`} title={run.name}
+                avatar={botInfo(id)}
+                detail={`${botName(id)} · ${run.status === "interrupted" ? "Interrupted" : failed ? "Failed" : "Completed"}`}
+                onClick={() => onOpen(id, failed ? "routines" : "chat")} />
+            ))}</ul>
+          </section>}
+          {initiativeMuted.length > 0 && <section aria-label="Muted topics">
+            <h3>Muted topics</h3>
+            <ul className="proactive-inbox__list">
+              {initiativeMuted.map(({ bot, topic }) => {
+                const id = `unmute:${bot}:${topic}`;
+                return (
+                  <li key={id} className="proactive-inbox__muted">
+                    <div className="proactive-inbox__card-meta">
+                      <strong>{topic}</strong>
+                      <small>{botName(bot)}</small>
+                    </div>
+                    <Button type="button" size="xs" variant="ghost"
                       disabled={busyKey === id}
-                      onClick={() => void decideInline(bot, item.key, "done")}>
-                      Done
+                      onClick={() => void decideInline(bot, topic, "unmute")}>
+                      Unmute
                     </Button>
-                  </div>
-                  <p className="proactive-inbox__text">{item.proposal}</p>
-                </li>
-              );
-            })}
-          </ul>
-        </section>}
-        {Boolean(inbox?.briefs.length) && <section aria-label="Daily check-ins">
-          <h3>Daily check-ins</h3>
-          <ul>{inbox?.briefs.map(([id, brief]) => (
-            <Row key={id} title={botName(id)}
-              detail={<>
-                <time dateTime={brief.created_at}>{new Date(brief.created_at).toLocaleString(undefined, {
-                  month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-                })}</time>{" · "}{briefSummary(brief)}
-              </>}
-              onClick={() => onOpen(id, brief.approvals || brief.github_review ? "review" : brief.failed ? "routines" : "chat")} />
-          ))}</ul>
-        </section>}
-        {recent.length > 0 && <section aria-label="Recent routines">
-          <h3>Recent routines</h3>
-          <ul>{recent.map(({ id, key, run, failed }) => (
-            <Row key={`${id}:${key}`} title={run.name}
-              detail={`${botName(id)} · ${run.status === "interrupted" ? "Interrupted" : failed ? "Failed" : "Completed"}`}
-              onClick={() => onOpen(id, failed ? "routines" : "chat")} />
-          ))}</ul>
-        </section>}
-        {initiativeMuted.length > 0 && <section aria-label="Muted topics">
-          <h3>Muted topics</h3>
-          <ul className="proactive-inbox__list">
-            {initiativeMuted.map(({ bot, topic }) => {
-              const id = `unmute:${bot}:${topic}`;
-              return (
-                <li key={id} className="proactive-inbox__muted">
-                  <div className="proactive-inbox__card-meta">
-                    <strong>{topic}</strong>
-                    <small>{botName(bot)}</small>
-                  </div>
-                  <Button type="button" size="xs" variant="ghost"
-                    disabled={busyKey === id}
-                    onClick={() => void decideInline(bot, topic, "unmute")}>
-                    Unmute
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        </section>}
-        {inbox && !count && !hasInitiatives && !inbox.briefs.length && !recent.length && !inbox.unavailable.length && (
-          <p className="proactive-inbox__feedback">
-            {inbox.any_enabled
-              ? "You’re caught up. No new items right now — click Check now in Daily check-in to refresh."
-              : "You’re caught up. Turn on Daily check-in in a bot’s Routines tab to get its daily brief."}
-          </p>
-        )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>}
+          {inbox && !count && !hasInitiatives && !inbox.briefs.length && !recent.length && !inbox.unavailable.length && (
+            <div className="proactive-inbox__empty">
+              <InboxIcon size={20} strokeWidth={1.5} aria-hidden="true" />
+              <p>
+                {inbox.any_enabled
+                  ? "You’re caught up. No new items right now — click Check now in Daily check-in to refresh."
+                  : "You’re caught up. Turn on Daily check-in in a bot’s Routines tab to get its daily brief."}
+              </p>
+            </div>
+          )}
+        </div>
       </PopoverContent>
       {review && <GmailDraftReview bot={review[0]} draft={review[1]} onClose={() => setReview(undefined)} />}
       {proposalReview && (
