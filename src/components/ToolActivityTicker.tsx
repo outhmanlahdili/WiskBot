@@ -43,6 +43,7 @@ interface ToolActivityTickerProps {
   answerStarted?: boolean;
   paused?: boolean;
   botId?: string;
+  sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
 }
@@ -62,6 +63,7 @@ export function ToolActivityTicker({
   answerStarted = false,
   paused = false,
   botId,
+  sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
 }: ToolActivityTickerProps) {
@@ -218,6 +220,7 @@ export function ToolActivityTicker({
               key={tc.id}
               record={tc}
               botId={botId}
+              sandbox={sandbox}
               onOpenMemory={onOpenMemory}
               onOpenWorkspace={onOpenWorkspace}
             />

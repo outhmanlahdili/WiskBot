@@ -9,6 +9,7 @@ mod folder_watcher;
 mod local_inference;
 mod notion;
 mod proactive;
+mod sandbox;
 mod secrets;
 mod tray;
 
@@ -120,6 +121,7 @@ pub fn run() {
         .invoke_handler({
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             interactive::browser_control,
+            sandbox::sandbox_control,
             github::github_status,
             github::github_update_draft,
             github::oauth::github_oauth_app_status,

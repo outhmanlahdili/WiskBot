@@ -52,6 +52,7 @@ import { DailyCheckIn } from "./DailyCheckIn";
 import { GmailWatcher } from "./GmailWatcher";
 import { FolderWatcher } from "./FolderWatcher";
 import { BotConnectorsList } from "./BotConnectorsList";
+import { BotComputer } from "./BotComputer";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import {
   Select,
@@ -135,6 +136,7 @@ interface RightInspectorProps {
   rawConfigError: string | null;
   providers?: ProviderSettingsSummary[];
   daemonStatus: DaemonStatusResponse | null;
+  daemonSyncing: boolean;
   runningRoutines: Record<string, boolean>;
   runtime?: BotRoutineStatus;
   onRoutineControl: (botId: string, routineId?: string) => Promise<void>;
@@ -163,6 +165,7 @@ export function RightInspector({
   rawConfigError,
   providers,
   daemonStatus,
+  daemonSyncing,
   runningRoutines,
   runtime,
   onRoutineControl,
@@ -192,6 +195,7 @@ export function RightInspector({
   const [contextWindow, setContextWindow] = useState("8192");
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("low");
   const [allowedRoot, setAllowedRoot] = useState("");
+  const [sandbox, setSandbox] = useState(false);
   const [readFiles, setReadFiles] = useState(true);
   const [networkEnabled, setNetworkEnabled] = useState(true);
   const [updateMemoryMode, setUpdateMemoryMode] = useState<PermissionMode>("ask");
@@ -232,14 +236,19 @@ export function RightInspector({
     if (!focusWorkspaceNonce || focusWorkspaceNonce <= 0) return;
     setRoutinesActive(false);
     onTabChange("details");
-    setExpandedGroup("workspace");
+    const isSandboxed = Boolean(bot?.config?.permissions.sandbox);
+    if (!isSandboxed) {
+      setExpandedGroup("workspace");
+    }
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
-        const input = document.getElementById("bot-workspace-input") as HTMLInputElement | null;
-        if (input) {
-          input.scrollIntoView({ behavior: "smooth", block: "center" });
-          input.focus();
+        const target = isSandboxed
+          ? (document.getElementById("bot-sandbox-toggle") as HTMLElement | null)
+          : (document.getElementById("bot-workspace-input") as HTMLInputElement | null);
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+          target.focus();
         }
       });
     });
@@ -247,7 +256,7 @@ export function RightInspector({
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [focusWorkspaceNonce, onTabChange]);
+  }, [focusWorkspaceNonce, onTabChange, bot?.config?.permissions.sandbox]);
 
   useEffect(() => {
     if (!reviewRequest || reviewRequest.botId !== bot?.id || lastReviewRef.current === reviewRequest) return;
@@ -276,6 +285,7 @@ export function RightInspector({
     setContextWindow(String(cfg?.model.context_window ?? 8192));
     setReasoningEffort(cfg?.model.reasoning_effort ?? "low");
     setAllowedRoot(cfg?.permissions.allowed_root ?? "");
+    setSandbox(Boolean(cfg?.permissions.sandbox));
     setReadFiles(cfg?.permissions.read_files ?? true);
     setNetworkEnabled(cfg?.permissions.network ?? true);
     setUpdateMemoryMode(cfg?.permissions.update_memory ?? "ask");
@@ -382,6 +392,7 @@ export function RightInspector({
       contextWindow !== String(cfg.model.context_window ?? 8192) ||
       reasoningEffort !== (cfg.model.reasoning_effort ?? "low") ||
       allowedRoot !== (cfg.permissions.allowed_root ?? "") ||
+      sandbox !== Boolean(cfg.permissions.sandbox) ||
       readFiles !== cfg.permissions.read_files ||
       networkEnabled !== (cfg.permissions.network ?? true) ||
       updateMemoryMode !== (cfg.permissions.update_memory ?? "ask") ||
@@ -402,6 +413,7 @@ export function RightInspector({
     contextWindow,
     reasoningEffort,
     allowedRoot,
+    sandbox,
     readFiles,
     networkEnabled,
     updateMemoryMode,
@@ -516,6 +528,7 @@ export function RightInspector({
       permissions: {
         ...bot.config.permissions,
         allowed_root: allowedRoot.trim() ? allowedRoot.trim() : null,
+        sandbox,
         read_files: readFiles,
         network: networkEnabled,
         update_memory: updateMemoryMode,
@@ -590,7 +603,11 @@ export function RightInspector({
     bot.has_memory_md && bot.memory_md.trim().length > 0 ? "Saved" : "Nothing yet";
   const skillSummary =
     bot.has_skill_md && bot.skill_md.trim().length > 0 ? "Configured" : "None";
-  const workspaceSummary = allowedRoot.trim() ? folderBasename(allowedRoot) : "Default outputs";
+  const workspaceSummary = sandbox
+    ? "Linux /work"
+    : allowedRoot.trim()
+      ? folderBasename(allowedRoot)
+      : "Default outputs";
   const permissionSummary = readFiles
     ? networkEnabled
       ? "Auto-read · Web · Ask writes"
@@ -783,7 +800,7 @@ export function RightInspector({
                     <span className="inspector-summary-row__right">
                       <span
                         className={`inspector-summary-row__val ${
-                          allowedRoot.trim() ? "" : "inspector-summary-row__val--muted"
+                          sandbox || allowedRoot.trim() ? "" : "inspector-summary-row__val--muted"
                         }`}
                       >
                         {workspaceSummary}
@@ -816,6 +833,23 @@ export function RightInspector({
                     </span>
                   </button>
                 </div>
+              </div>
+
+              <div className="inspector-block">
+                <span className="inspector-block__title">Computer</span>
+                <BotComputer
+                  botId={bot.id}
+                  sandbox={sandbox}
+                  savedSandbox={Boolean(bot.config.permissions.sandbox)}
+                  executionTarget={executionTarget}
+                  savedExecutionTarget={bot.config.execution_target}
+                  daemonOnline={daemonStatus?.online}
+                  syncing={executionTarget === "remote" && daemonSyncing}
+                  configSyncVersion={configSyncVersion}
+                  disabled={busy}
+                  onSandboxChange={setSandbox}
+                  onExecutionTargetChange={setExecutionTarget}
+                />
               </div>
 
               <div className="inspector-block">
@@ -916,7 +950,7 @@ export function RightInspector({
                   <div className="inspector-section__body">
                     <div className="field">
                       <label className="field__label" htmlFor="bot-workspace-input">
-                        Allowed Workspace Folder
+                        {sandbox ? "Host Workspace Folder (Optional)" : "Allowed Workspace Folder"}
                       </label>
                       <div className="key-input-row">
                         <Input
@@ -986,7 +1020,9 @@ export function RightInspector({
                         </span>
                       ) : (
                         <span className="field__hint">
-                          Leave blank to use this bot's local outputs folder. Shell commands require a custom folder.
+                          {sandbox
+                            ? "Not required while Linux computer is enabled. File tools and offline shell commands use /work inside the container."
+                            : "Leave blank to use this bot's local outputs folder. Shell commands require a custom folder."}
                         </span>
                       )}
                     </div>
@@ -1050,7 +1086,9 @@ export function RightInspector({
                     <div className="safety-strip">
                       <ShieldCheck size={14} aria-hidden="true" />
                       <span>
-                        Bots need your approval for every file write, memory edit and shell command.
+                        {sandbox
+                          ? "Bots need your approval for every file write, memory edit, and Linux shell command."
+                          : "Bots need your approval for every file write, memory edit and shell command."}
                       </span>
                     </div>
                   </div>

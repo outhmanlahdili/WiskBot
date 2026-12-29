@@ -36,7 +36,7 @@ impl BotStore {
         let mut bot = self.get_bot(id)?;
         if let Some(cfg) = &mut bot.config {
             let perms = &mut cfg.permissions;
-            if cfg.execution_target == crate::ExecutionTarget::Local
+            if !perms.sandbox && cfg.execution_target == crate::ExecutionTarget::Local
                 && perms
                     .allowed_root
                     .as_deref()
@@ -63,6 +63,9 @@ impl BotStore {
             .get_bot(id)?
             .config
             .ok_or_else(|| CoreError::Validation("Invalid bot configuration".into()))?;
+        if cfg.permissions.sandbox {
+            return Err(CoreError::Validation("Use Computer > Files for sandbox files.".into()));
+        }
         let data = self.data_dir();
         let root = match cfg.permissions.allowed_root.as_deref().map(str::trim) {
             None | Some("") => default_root(data, id)?,

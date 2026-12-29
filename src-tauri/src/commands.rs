@@ -126,6 +126,7 @@ struct ToolApprovalRequiredEvent {
     arguments_preview: String,
     risk_level: ToolRiskLevel,
     allow_session_option: bool,
+    sandbox: bool,
     allow_task_edits_option: bool,
 }
 
@@ -379,7 +380,9 @@ pub async fn update_bot_config(
     state: State<'_, AppState>,
 ) -> Result<BotDetails, ErrorPayload> {
     let data_dir = state.data_dir.clone();
-    if let Some(root) = update.permissions.allowed_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(root) = update.permissions.allowed_root.as_deref().map(str::trim)
+        .filter(|s| !update.permissions.sandbox && !s.is_empty())
+    {
         let root_owned = root.to_string();
         tauri::async_runtime::spawn_blocking(move || {
             verify_workspace_root_with_data_dir(&root_owned, Some(&data_dir))
@@ -393,6 +396,7 @@ pub async fn update_bot_config(
         .map_err(ErrorPayload::from)?;
     }
 
+    crate::sandbox::stop_previous(&state, &bot_id, update.permissions.sandbox.then_some(update.execution_target)).await;
     with_store(Arc::clone(&state.store), move |store| {
         store
             .update_bot_config(&bot_id, update)
@@ -407,6 +411,11 @@ pub async fn save_raw_config(
     raw_json: String,
     state: State<'_, AppState>,
 ) -> Result<BotDetails, ErrorPayload> {
+    if let Ok(next) = serde_json::from_str::<wiskbot_core::BotConfig>(&raw_json) {
+        if next.id == bot_id && wiskbot_core::validation::validate_bot_config(&next).is_ok() {
+            crate::sandbox::stop_previous(&state, &bot_id, next.permissions.sandbox.then_some(next.execution_target)).await;
+        }
+    }
     with_store(Arc::clone(&state.store), move |store| {
         store
             .save_raw_config(&bot_id, &raw_json)
@@ -453,6 +462,7 @@ pub async fn delete_bot(app: tauri::AppHandle, bot_id: String, state: State<'_, 
     }
     crate::interactive::close(&app, &bot_id).await;
     let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
+    crate::sandbox::stop_previous(&state, &bot_id, None).await;
     if let Ok(mut guard) = state.session_allowed_reads.lock() {
         guard.remove(&bot_id);
     }
@@ -1332,6 +1342,8 @@ pub async fn send_chat_message(
         })
         .await?;
 
+    let sandbox_enabled = cfg.permissions.sandbox;
+    let computer = (sandbox_enabled, cfg.execution_target);
     let capability_profile = cfg.model.capability_profile();
     let max_turns = capability_profile.max_tool_turns;
     let max_tool_output_chars = capability_profile.max_tool_output_chars;
@@ -1438,9 +1450,11 @@ pub async fn send_chat_message(
                 Err(_) => Vec::new(),
             };
 
-            let mcp_tools = mcp_manager_bg
-                .active_tool_specs(&mcp_store_bg, cancel_token.clone())
-                .await;
+            let mcp_tools = if sandbox_enabled {
+                Vec::new()
+            } else {
+                mcp_manager_bg.active_tool_specs(&mcp_store_bg, cancel_token.clone()).await
+            };
             let mut mcp_added = 0usize;
             for mt in mcp_tools {
                 if mcp_added >= capability_profile.max_mcp_tools {
@@ -1662,11 +1676,11 @@ pub async fn send_chat_message(
                         let risk_level = call.risk_level();
 
                         let bot_id_perm = bot_id_bg.clone();
-                        let fresh_perms = match with_store(Arc::clone(&store_bg), move |store| {
+                        let (fresh_perms, fresh_target) = match with_store(Arc::clone(&store_bg), move |store| {
                             let details = store.runtime_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
                             details
                                 .config
-                                .map(|c| c.permissions)
+                                .map(|c| (c.permissions, c.execution_target))
                                 .ok_or_else(|| ErrorPayload {
                                     code: "INVALID_CONFIG".to_string(),
                                     message: "Bot config.json is invalid".to_string(),
@@ -1711,7 +1725,9 @@ pub async fn send_chat_message(
                                 task_edits_allowed && room_turn.is_none(),
                             )
                         };
-                        let verdict = if room_turn.is_none() {
+                        let verdict = if (sandbox_enabled || fresh_perms.sandbox) && matches!(&call, ToolCall::McpCall { .. }) {
+                            PolicyVerdict::Deny { reason: "Host MCP tools are unavailable to isolated computers.".into() }
+                        } else if room_turn.is_none() {
                             if let ToolCall::McpCall {
                                 server_id,
                                 tool_name: mcp_tool_key,
@@ -1814,7 +1830,7 @@ pub async fn send_chat_message(
                                 }
 
                                 let allow_task_edits_option =
-                                    room_turn.is_none() && call.is_workspace_edit();
+                                    !fresh_perms.sandbox && room_turn.is_none() && call.is_workspace_edit();
 
                                 let _ = events.emit(
                                     "tool-approval-required",
@@ -1826,6 +1842,7 @@ pub async fn send_chat_message(
                                         arguments_preview: ticket.as_ref().map(|t| t.review()).unwrap_or_else(|| args_preview.clone()),
                                         risk_level,
                                         allow_session_option,
+                                        sandbox: fresh_perms.sandbox,
                                         allow_task_edits_option,
                                     },
                                 );
@@ -1890,7 +1907,7 @@ pub async fn send_chat_message(
                                     {
                                         ApprovalOutcome::Denied
                                     }
-                                    Ok(ApprovalDecision::AllowSession) if ticket.is_some() => ApprovalOutcome::Denied,
+                                    Ok(ApprovalDecision::AllowSession) if ticket.is_some() || !allow_session_option => ApprovalOutcome::Denied,
                                     Ok(ApprovalDecision::AllowSession) if call.is_read_only() => {
                                         if let Ok(mut s) = session_reads_bg.lock() {
                                             s.insert(bot_id_bg.clone());
@@ -1898,7 +1915,7 @@ pub async fn send_chat_message(
                                         ApprovalOutcome::AllowedSession
                                     }
                                     Ok(ApprovalDecision::AllowTaskEdits)
-                                        if room_turn.is_none() && call.is_workspace_edit() =>
+                                        if !fresh_perms.sandbox && room_turn.is_none() && call.is_workspace_edit() =>
                                     {
                                         task_edits_allowed = true;
                                         ApprovalOutcome::AllowedTask
@@ -1958,12 +1975,12 @@ pub async fn send_chat_message(
                         }
 
                         let bot_id_recheck = bot_id_bg.clone();
-                        let latest_perms = match with_store(Arc::clone(&store_bg), move |store| {
+                        let (latest_perms, latest_target) = match with_store(Arc::clone(&store_bg), move |store| {
                             let details =
                                 store.runtime_bot(&bot_id_recheck).map_err(ErrorPayload::from)?;
                             details
                                 .config
-                                .map(|c| c.permissions)
+                                .map(|c| (c.permissions, c.execution_target))
                                 .ok_or_else(|| ErrorPayload {
                                     code: "INVALID_CONFIG".to_string(),
                                     message: "Bot config.json is invalid".to_string(),
@@ -1980,7 +1997,13 @@ pub async fn send_chat_message(
                             }
                         };
 
-                        let recheck_verdict = if ticket.is_some() {
+                        let recheck_verdict = if latest_perms.sandbox && matches!(&call, ToolCall::McpCall { .. }) {
+                            PolicyVerdict::Deny { reason: "Host MCP tools are unavailable to isolated computers.".into() }
+                        } else if wiskbot_core::sandbox::handles(&call)
+                            && (computer != (latest_perms.sandbox, latest_target) || computer != (fresh_perms.sandbox, fresh_target))
+                        {
+                            PolicyVerdict::Deny { reason: "Execution environment changed. Send the request again.".into() }
+                        } else if ticket.is_some() {
                             crate::interactive::recheck(latest_perms.network)
                         } else if call.is_connector_tool() {
                             crate::connectors::check_connector_tool_policy(
@@ -1993,7 +2016,12 @@ pub async fn send_chat_message(
                                 reason: "Connector tool unavailable.".into(),
                             })
                         } else {
-                            evaluate_tool_policy(&call, &latest_perms, false)
+                            match evaluate_tool_policy(&call, &latest_perms, false) {
+                                PolicyVerdict::RequireApproval { .. } if latest_perms.sandbox
+                                    && wiskbot_core::sandbox::handles(&call) && outcome != ApprovalOutcome::ApprovedOnce =>
+                                    PolicyVerdict::Deny { reason: "Computer action requires a new approval.".into() },
+                                policy => policy,
+                            }
                         };
                         if let PolicyVerdict::Deny { reason } = recheck_verdict {
                             let record = ToolCallRecord {
@@ -2061,6 +2089,11 @@ pub async fn send_chat_message(
                             .await
                         } else {
                             match &call {
+                            tool if latest_perms.sandbox && wiskbot_core::sandbox::handles(tool) => {
+                                crate::sandbox::execute(
+                                    &data_dir_bg, &bot_id_bg, &latest_target, tool, outcome, cancel_token.clone(),
+                                ).await
+                            }
                             ToolCall::RunCommand { command } => {
                                 execute_command_tool(
                                     command,
@@ -2267,11 +2300,11 @@ pub async fn send_chat_message(
                     let risk_level = parsed.call.risk_level();
 
                     let bot_id_perm = bot_id_bg.clone();
-                    let fresh_perms = match with_store(Arc::clone(&store_bg), move |store| {
+                    let (fresh_perms, fresh_target) = match with_store(Arc::clone(&store_bg), move |store| {
                         let details = store.runtime_bot(&bot_id_perm).map_err(ErrorPayload::from)?;
                         details
                             .config
-                            .map(|c| c.permissions)
+                            .map(|c| (c.permissions, c.execution_target))
                             .ok_or_else(|| ErrorPayload {
                                 code: "INVALID_CONFIG".to_string(),
                                 message: "Bot config.json is invalid".to_string(),
@@ -2316,7 +2349,9 @@ pub async fn send_chat_message(
                         )
                     };
 
-                    let verdict = if room_turn.is_none() {
+                    let verdict = if (sandbox_enabled || fresh_perms.sandbox) && matches!(&parsed.call, ToolCall::McpCall { .. }) {
+                        PolicyVerdict::Deny { reason: "Host MCP tools are unavailable to isolated computers.".into() }
+                    } else if room_turn.is_none() {
                         if let ToolCall::McpCall {
                             server_id,
                             tool_name: mcp_tool_key,
@@ -2418,7 +2453,7 @@ pub async fn send_chat_message(
                             }
 
                             let allow_task_edits_option =
-                                room_turn.is_none() && parsed.call.is_workspace_edit();
+                                !fresh_perms.sandbox && room_turn.is_none() && parsed.call.is_workspace_edit();
 
                             let _ = events.emit(
                                 "tool-approval-required",
@@ -2430,6 +2465,7 @@ pub async fn send_chat_message(
                                     arguments_preview: ticket.as_ref().map(|t| t.review()).unwrap_or_else(|| args_preview.clone()),
                                     risk_level,
                                     allow_session_option,
+                                    sandbox: fresh_perms.sandbox,
                                     allow_task_edits_option,
                                 },
                             );
@@ -2484,7 +2520,7 @@ pub async fn send_chat_message(
                             }
                             match decision_res {
                                 Ok(ApprovalDecision::ApproveOnce) => ApprovalOutcome::ApprovedOnce,
-                                Ok(ApprovalDecision::AllowSession) if room_turn.is_some() || ticket.is_some() => {
+                                Ok(ApprovalDecision::AllowSession) if room_turn.is_some() || ticket.is_some() || !allow_session_option => {
                                     ApprovalOutcome::Denied
                                 }
                                 Ok(ApprovalDecision::AllowSession)
@@ -2496,7 +2532,7 @@ pub async fn send_chat_message(
                                     ApprovalOutcome::AllowedSession
                                 }
                                 Ok(ApprovalDecision::AllowTaskEdits)
-                                    if room_turn.is_none() && parsed.call.is_workspace_edit() =>
+                                    if !fresh_perms.sandbox && room_turn.is_none() && parsed.call.is_workspace_edit() =>
                                 {
                                     task_edits_allowed = true;
                                     ApprovalOutcome::AllowedTask
@@ -2555,11 +2591,11 @@ pub async fn send_chat_message(
                     }
 
                     let bot_id_recheck = bot_id_bg.clone();
-                    let latest_perms = match with_store(Arc::clone(&store_bg), move |store| {
+                    let (latest_perms, latest_target) = match with_store(Arc::clone(&store_bg), move |store| {
                         let details = store.runtime_bot(&bot_id_recheck).map_err(ErrorPayload::from)?;
                         details
                             .config
-                            .map(|c| c.permissions)
+                            .map(|c| (c.permissions, c.execution_target))
                             .ok_or_else(|| ErrorPayload {
                                 code: "INVALID_CONFIG".to_string(),
                                 message: "Bot config.json is invalid".to_string(),
@@ -2575,7 +2611,13 @@ pub async fn send_chat_message(
                         }
                     };
 
-                    let recheck_verdict = if ticket.is_some() {
+                    let recheck_verdict = if latest_perms.sandbox && matches!(&parsed.call, ToolCall::McpCall { .. }) {
+                        PolicyVerdict::Deny { reason: "Host MCP tools are unavailable to isolated computers.".into() }
+                    } else if wiskbot_core::sandbox::handles(&parsed.call)
+                        && (computer != (latest_perms.sandbox, latest_target) || computer != (fresh_perms.sandbox, fresh_target))
+                    {
+                        PolicyVerdict::Deny { reason: "Execution environment changed. Send the request again.".into() }
+                    } else if ticket.is_some() {
                         crate::interactive::recheck(latest_perms.network)
                     } else if parsed.call.is_connector_tool() {
                         crate::connectors::check_connector_tool_policy(
@@ -2588,7 +2630,12 @@ pub async fn send_chat_message(
                             reason: "Connector tool unavailable.".into(),
                         })
                     } else {
-                        evaluate_tool_policy(&parsed.call, &latest_perms, false)
+                        match evaluate_tool_policy(&parsed.call, &latest_perms, false) {
+                            PolicyVerdict::RequireApproval { .. } if latest_perms.sandbox
+                                && wiskbot_core::sandbox::handles(&parsed.call) && outcome != ApprovalOutcome::ApprovedOnce =>
+                                PolicyVerdict::Deny { reason: "Computer action requires a new approval.".into() },
+                            policy => policy,
+                        }
                     };
                     if let PolicyVerdict::Deny { reason } = recheck_verdict {
                         let record = ToolCallRecord {
@@ -2657,6 +2704,11 @@ pub async fn send_chat_message(
                         .await
                     } else {
                         match &parsed.call {
+                        tool if latest_perms.sandbox && wiskbot_core::sandbox::handles(tool) => {
+                            crate::sandbox::execute(
+                                &data_dir_bg, &bot_id_bg, &latest_target, tool, outcome, cancel_token.clone(),
+                            ).await
+                        }
                         ToolCall::RunCommand { command } => {
                             execute_command_tool(
                                 command,

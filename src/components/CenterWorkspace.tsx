@@ -351,6 +351,7 @@ interface ChatMessageItemProps {
   retryDisabled: boolean;
   onRetry: (prompt: string) => void;
   botId?: string;
+  sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
 }
@@ -368,6 +369,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   retryDisabled,
   onRetry,
   botId,
+  sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
 }: ChatMessageItemProps) {
@@ -434,6 +436,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                       tools={toolCalls}
                       reasoning={parsed?.reasoning ?? ""}
                       botId={msg.room_bot_id ?? botId}
+                      sandbox={sandbox}
                       onOpenMemory={onOpenMemory}
                       onOpenWorkspace={onOpenWorkspace}
                     />
@@ -446,6 +449,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                         <ToolCallBlock
                           record={toolCalls[0]}
                           botId={msg.room_bot_id ?? botId}
+                          sandbox={sandbox}
                           onOpenMemory={onOpenMemory}
                           onOpenWorkspace={onOpenWorkspace}
                         />
@@ -470,7 +474,9 @@ const ChatMessageItem = memo(function ChatMessageItem({
                   />
                 </AssistantBubbles>
               )}
-              <Deliverables botId={msg.room_bot_id ?? botId} tools={msg.tool_calls} answer={parsed?.answer ?? ""} />
+              {!sandbox && (
+                <Deliverables botId={msg.room_bot_id ?? botId} tools={msg.tool_calls} answer={parsed?.answer ?? ""} />
+              )}
             </div>
           )}
           {msg.reaction && (msg.role === "assistant" ? (
@@ -1453,6 +1459,7 @@ export function CenterWorkspace({
                           allow_session_option: false,
                         }}
                         sourceLabel={sourceParts.join(" · ")}
+                        sandbox={Boolean(item.sandbox)}
                         submitting={Boolean(resolvingQueuedIds[item.request_id])}
                         onDecide={onResolveQueuedApproval}
                       />
@@ -1534,13 +1541,23 @@ export function CenterWorkspace({
                     type="button"
                     className="brain-chip"
                     onClick={onOpenWorkspaceSettings}
-                    title={config?.permissions.allowed_root || "Default outputs folder"}
+                    title={
+                      config?.permissions.sandbox
+                        ? "Linux computer (/work)"
+                        : config?.permissions.allowed_root || "Default outputs folder"
+                    }
                   >
-                    <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
+                    {config?.permissions.sandbox ? (
+                      <Terminal size={13} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
+                    )}
                     <span className="brain-chip__truncate">
-                      {folderLabel(config?.permissions.allowed_root)}
+                      {config?.permissions.sandbox
+                        ? "Linux /work"
+                        : folderLabel(config?.permissions.allowed_root)}
                     </span>
-                    {Boolean(config?.permissions.allowed_root?.trim()) && (
+                    {Boolean(config?.permissions.sandbox || config?.permissions.allowed_root?.trim()) && (
                       <span className="brain-chip__dot" aria-hidden="true" />
                     )}
                   </button>
@@ -1587,6 +1604,7 @@ export function CenterWorkspace({
                   key={msg.id}
                   msg={msg}
                   botId={bot?.id}
+                  sandbox={!room && Boolean(config?.permissions.sandbox)}
                   onReact={onReact}
                   showDivider={shouldShowTimeDivider(messages, idx)}
                   animateEnter={animatedIdsRef.current.has(msg.id)}
@@ -1645,6 +1663,7 @@ export function CenterWorkspace({
                             answerStarted={smoothedStreamAnswer.length > 0}
                             paused={Boolean(pendingApproval)}
                             botId={bot?.id}
+                            sandbox={!room && Boolean(config?.permissions.sandbox)}
                             onOpenMemory={room ? undefined : handleOpenMemory}
                             onOpenWorkspace={room ? undefined : handleOpenWorkspace}
                           />
@@ -1656,6 +1675,7 @@ export function CenterWorkspace({
                           <ApprovalCard
                             request={pendingApproval}
                             sourceLabel={room ? room.name + " · @" + pendingApproval.bot_id : undefined}
+                            sandbox={!room && Boolean(config?.permissions.sandbox)}
                             submitting={submittingApprovalId === pendingApproval.request_id}
                             onDecide={onResolveApproval}
                           />
@@ -1719,6 +1739,7 @@ export function CenterWorkspace({
                       allow_session_option: false,
                     }}
                     sourceLabel={sourceParts.join(" · ")}
+                    sandbox={Boolean(item.sandbox)}
                     submitting={Boolean(resolvingQueuedIds[item.request_id])}
                     onDecide={onResolveQueuedApproval}
                   />

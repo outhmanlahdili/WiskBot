@@ -126,6 +126,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sandbox_requires_auth_sync_and_explicit_write_approval() {
+        let (_data, work, state) = test_state();
+        let app = api::build_router(Arc::clone(&state));
+        let request = |uri: &str, body: serde_json::Value| {
+            Request::builder()
+                .method(if uri.starts_with("/sync/") { Method::PUT } else { Method::POST })
+                .uri(uri)
+                .header(AUTHORIZATION, format!("Bearer {}", state.auth_token))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string())).unwrap()
+        };
+        let status = || request("/bots/wisk/sandbox/control", serde_json::json!({"action":"status"}));
+        let mut unauth = status();
+        unauth.headers_mut().remove(AUTHORIZATION);
+        assert_eq!(app.clone().oneshot(unauth).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(app.clone().oneshot(status()).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+        let bot = state.store.lock().unwrap().get_bot("wisk").unwrap();
+        let mut config = bot.config.unwrap();
+        config.permissions.sandbox = true;
+        let sync = request("/sync/sandbox-bots/wisk", serde_json::json!({
+            "config": config, "skill_md":bot.skill_md, "memory_md":bot.memory_md
+        }));
+        assert_eq!(app.clone().oneshot(sync).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.clone().oneshot(status()).await.unwrap().status(), StatusCode::OK);
+        for (decision, expected) in [
+            (None, StatusCode::FORBIDDEN),
+            (Some("allow_task_edits"), StatusCode::FORBIDDEN),
+            (Some("approve_once"), StatusCode::BAD_REQUEST), // No computer started
+        ] {
+            let write = request("/bots/wisk/sandbox/execute", serde_json::json!({
+                "call": ToolCall::WriteFile {path:"host.txt".into(), content:"never".into()},
+                "decision":decision
+            }));
+            assert_eq!(app.clone().oneshot(write).await.unwrap().status(), expected);
+            assert!(!work.path().join("host.txt").exists());
+        }
+    }
+
+    #[tokio::test]
     async fn api_enforces_bearer_token_on_all_endpoints() {
         let (_data_dir, _work_dir, state) = test_state();
         let app = api::build_router(Arc::clone(&state));

@@ -313,16 +313,19 @@ pub(crate) async fn execute_headless_run(
                 let risk_level = parsed.call.risk_level();
 
                 let bot_perm_id = bot_id.clone();
-                let fresh_perms = with_store(Arc::clone(&store), move |s| {
+                let (fresh_perms, target) = with_store(Arc::clone(&store), move |s| {
                     s.runtime_bot(&bot_perm_id)?
                         .config
-                        .map(|c| c.permissions)
+                        .map(|c| (c.permissions, c.execution_target))
                         .ok_or_else(|| {
                             CoreError::Validation("Bot config.json is invalid".to_string())
                         })
                 })
                 .await?;
 
+                if target != host.target || fresh_perms.sandbox != cfg.permissions.sandbox {
+                    return Err(CoreError::Validation("Execution environment changed. Run again.".into()));
+                }
                 match evaluate_tool_policy(&parsed.call, &fresh_perms, false) {
                     PolicyVerdict::AutoAllow => {
                         let allowed_root = fresh_perms
@@ -333,6 +336,9 @@ pub(crate) async fn execute_headless_run(
                             .map(PathBuf::from);
 
                         let exec_res = match &parsed.call {
+                            call if fresh_perms.sandbox && crate::sandbox::handles(call) => {
+                                crate::sandbox::execute(&data_dir, &bot_id, call, cancel.clone()).await
+                            }
                             crate::ToolCall::WebSearch { query, max_results } => {
                                 let tavily_key = std::env::var("TAVILY_API_KEY")
                                     .ok()
@@ -456,6 +462,7 @@ pub(crate) async fn execute_headless_run(
                         }
                         queued.trigger = Some(progress.trigger);
                         queued.execution_target = Some(host.target);
+                        queued.sandbox = fresh_perms.sandbox;
                         queued.run_id = routine_id.as_ref().and(progress.run_id.clone());
                         progress.pending_approval_id = Some(queued.request_id.clone());
                         let saved_queued =
@@ -599,17 +606,22 @@ pub(crate) async fn resolve_and_execute_queued_approval(
 
     // Re-check fresh permissions from disk before executing an approved queued action.
     let bot_perm_id = bot_id.clone();
-    let fresh_perms = with_store(Arc::clone(&store), move |s| {
+    let (fresh_perms, target) = with_store(Arc::clone(&store), move |s| {
         s.runtime_bot(&bot_perm_id)?
             .config
-            .map(|c| c.permissions)
+            .map(|c| (c.permissions, c.execution_target))
             .ok_or_else(|| CoreError::Validation("Bot config.json is invalid".to_string()))
     })
     .await?;
 
-    if let PolicyVerdict::Deny { reason } =
-        evaluate_tool_policy(&claimed.tool_call, &fresh_perms, false)
+    let policy = if claimed.sandbox != fresh_perms.sandbox
+        || claimed.execution_target.is_some_and(|t| t != target)
     {
+        PolicyVerdict::Deny { reason: "Execution environment changed. Run again.".into() }
+    } else {
+        evaluate_tool_policy(&claimed.tool_call, &fresh_perms, false)
+    };
+    if let PolicyVerdict::Deny { reason } = policy {
         let record = ToolCallRecord {
             id: next_tool_record_id(),
             tool: tool_name,
@@ -647,6 +659,9 @@ pub(crate) async fn resolve_and_execute_queued_approval(
         .map(PathBuf::from);
 
     let exec_res = match &claimed.tool_call {
+        call if fresh_perms.sandbox && crate::sandbox::handles(call) => {
+            crate::sandbox::execute(data_dir, &bot_id, call, cancel).await
+        }
         crate::ToolCall::RunCommand { command } => {
             execute_command_tool(command, allowed_root.as_deref(), Some(data_dir), cancel).await
         }

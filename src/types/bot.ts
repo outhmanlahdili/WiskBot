@@ -20,6 +20,7 @@ export interface ToolPermissions {
   shell_exec: PermissionMode;
   update_memory: PermissionMode;
   network: boolean;
+  sandbox?: boolean;
 }
 
 export interface RoutineConfig {
@@ -282,6 +283,7 @@ export interface ToolApprovalRequest {
   arguments_preview: string;
   risk_level: ToolRiskLevel;
   allow_session_option: boolean;
+  sandbox?: boolean;
   allow_task_edits_option?: boolean;
 }
 
@@ -337,6 +339,7 @@ export interface BotRoutineStatus {
 }
 
 export interface QueuedApproval {
+  sandbox?: boolean;
   run_id?: string | null;
   execution_target?: ExecutionTarget | null;
   trigger?: RoutineTrigger | null;

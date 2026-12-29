@@ -19,6 +19,7 @@ import type { ToolCallRecord } from "../types/bot";
 interface ToolCallBlockProps {
   record: ToolCallRecord;
   botId?: string;
+  sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
 }
@@ -81,12 +82,12 @@ export function formatActivityTarget(tool: string, preview: string): string | un
       return parseFirstLine(trimmed, /^Path(?:\s*\([^)]*\))?:\s*(.+)$/i);
     case "write_file": {
       const first = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
-      const match = first.match(/^Path:\s*(.+?)(?:\s*\(\d+\s*bytes,\s*\d+\s*lines?\))?$/i);
+      const match = first.match(/^Path(?:\s*\([^)]*\))?:\s*(.+?)(?:\s*\(\d+\s*bytes,\s*\d+\s*lines?\))?$/i);
       return match?.[1]?.trim() || first || undefined;
     }
     case "edit_file": {
       const first = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
-      const match = first.match(/^Path:\s*(.+?)(?:\s*\(replace all\))?$/i);
+      const match = first.match(/^Path(?:\s*\([^)]*\))?:\s*(.+?)(?:\s*\(replace all\))?$/i);
       return match?.[1]?.trim() || first || undefined;
     }
     case "find_files":
@@ -94,9 +95,9 @@ export function formatActivityTarget(tool: string, preview: string): string | un
     case "search_files":
       return parseFirstLine(trimmed, /^Search:\s*(.+)$/i);
     case "list_dir":
-      return parseFirstLine(trimmed, /^Directory:\s*(.+)$/i);
+      return parseFirstLine(trimmed, /^Directory(?:\s*\([^)]*\))?:\s*(.+)$/i);
     case "run_command":
-      return parseFirstLine(trimmed, /^Command:\s*(.+)$/i);
+      return parseFirstLine(trimmed, /^(?:Linux\s+)?Command(?:\s*\([^)]*\))?:\s*(.+)$/i);
     case "update_plan":
       return parseFirstLine(trimmed, /^Title:\s*(.+)$/i);
     case "update_memory": {
@@ -433,7 +434,7 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
       const sep = record.arguments_preview.indexOf("\n\n");
       const header = (sep >= 0 ? record.arguments_preview.slice(0, sep) : record.arguments_preview).trim();
       const body = sep >= 0 ? record.arguments_preview.slice(sep + 2) : record.output;
-      const match = header.match(/^Path:\s*(.+?)(?:\s*\(\d+\s*bytes,\s*\d+\s*lines?\))?$/i);
+      const match = header.match(/^Path(?:\s*\([^)]*\))?:\s*(.+?)(?:\s*\(\d+\s*bytes,\s*\d+\s*lines?\))?$/i);
       return {
         verb: errorText ? "Couldn't write" : "Wrote",
         target: match?.[1]?.trim() || header || undefined,
@@ -449,7 +450,7 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
       const sep = record.arguments_preview.indexOf("\n\n");
       const header = (sep >= 0 ? record.arguments_preview.slice(0, sep) : record.arguments_preview).trim();
       const body = sep >= 0 ? record.arguments_preview.slice(sep + 2) : record.output;
-      const match = header.match(/^Path:\s*(.+?)(?:\s*\(replace all\))?$/i);
+      const match = header.match(/^Path(?:\s*\([^)]*\))?:\s*(.+?)(?:\s*\(replace all\))?$/i);
       return {
         verb: errorText ? "Couldn't edit" : "Edited",
         target: match?.[1]?.trim() || header || undefined,
@@ -550,7 +551,7 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
       };
     }
     case "run_command": {
-      const command = parseFirstLine(record.arguments_preview, /^Command:\s*(.+)$/i);
+      const command = parseFirstLine(record.arguments_preview, /^(?:Linux\s+)?Command(?:\s*\([^)]*\))?:\s*(.+)$/i);
       return {
         verb: errorText ? "Command failed" : "Ran",
         target: command,
@@ -563,7 +564,7 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
       };
     }
     case "list_dir": {
-      const dir = parseFirstLine(record.arguments_preview, /^Directory:\s*(.+)$/i);
+      const dir = parseFirstLine(record.arguments_preview, /^Directory(?:\s*\([^)]*\))?:\s*(.+)$/i);
       return {
         verb: errorText ? "Couldn't list" : "Listed",
         target: dir,
@@ -713,6 +714,7 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
 export function ToolCallBlock({
   record,
   botId,
+  sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
 }: ToolCallBlockProps) {
@@ -863,6 +865,7 @@ export function ToolCallBlock({
                   <span className="tool-event__body-target">{meta.target || record.tool}</span>
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                     {botId &&
+                      !sandbox &&
                       isTauriRuntime() &&
                       meta.tone === "ok" &&
                       meta.target &&

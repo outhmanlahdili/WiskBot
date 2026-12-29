@@ -105,7 +105,7 @@ pub fn build_system_prompt(bot: &BotDetails) -> String {
 fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
     let perms = &cfg.permissions;
     let profile = cfg.model.capability_profile();
-    let has_root = perms
+    let has_root = perms.sandbox || perms
         .allowed_root
         .as_deref()
         .map(str::trim)
@@ -113,6 +113,9 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
         .unwrap_or(false);
 
     let mut available = Vec::new();
+    if perms.sandbox {
+        available.push("Your workspace is /work in a private, offline Linux container. Use relative paths, /bin/sh and Python 3. No host files are mounted.");
+    }
     if has_root {
         available.push(r#"- `read_file`: {"tool":"read_file","arguments":{"path":"relative/file.txt","start_line":1,"end_line":100}}"#);
         available.push(r#"- `list_dir`: {"tool":"list_dir","arguments":{"path":"."}}"#);

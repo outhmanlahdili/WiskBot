@@ -1030,6 +1030,9 @@ export function App() {
           );
         }
         void refreshDaemonState();
+        if (daemonConnection?.mode === "remote" && updated.config?.execution_target === "remote") {
+          void handleSyncRemoteDaemon(botId, true);
+        }
         showToast("success", "Config validated and saved");
         return true;
       } catch (err) {
@@ -1041,7 +1044,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [refreshDaemonState, refreshProviderHealth, showToast],
+    [daemonConnection?.mode, handleSyncRemoteDaemon, refreshDaemonState, refreshProviderHealth, showToast],
   );
 
   const handleSaveSkill = useCallback(
@@ -1870,6 +1873,7 @@ export function App() {
 
       {inspectorOpen && !activeRoom && (
         <RightInspector
+          daemonSyncing={daemonSyncing}
           mood={moodFor(thread)}
           bot={activeBot}
           reloadVersion={reloadVersion}

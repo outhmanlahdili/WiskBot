@@ -207,6 +207,8 @@ impl Default for ModelSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolPermissions {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     #[serde(default)]
     pub allowed_root: Option<String>,
     #[serde(default = "default_true")]
@@ -224,6 +226,7 @@ pub struct ToolPermissions {
 impl Default for ToolPermissions {
     fn default() -> Self {
         Self {
+            sandbox: false,
             allowed_root: None,
             read_files: true,
             write_files: PermissionMode::Ask,

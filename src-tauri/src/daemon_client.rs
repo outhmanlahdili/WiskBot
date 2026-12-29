@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use keyring::Entry;
 use reqwest::{redirect::Policy, Client, Url};
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use wiskbot_core::validation::reject_symlink_or_reparse;
 use wiskbot_core::{
     generate_daemon_token, read_daemon_connection_config, read_daemon_runtime_info,
@@ -13,7 +15,7 @@ use wiskbot_core::{
     write_daemon_token_file, ApprovalDecision, BotSyncPullResponse, BotSyncPushRequest,
     BotSyncPushResponse, CoreError, DaemonConnectionMode, DaemonHealthResponse,
     DaemonStatusResponse, ErrorPayload, QueuedApproval, ResolveQueuedApprovalRequest,
-    ResolveQueuedApprovalResponse, SyncBotMeta, TriggerRunRequest, TriggerRunResponse,
+    ResolveQueuedApprovalResponse, SyncBotMeta, ToolCall, TriggerRunRequest, TriggerRunResponse,
     DAEMON_KEYRING_ACCOUNT, DAEMON_KEYRING_SERVICE, DAEMON_PORT_ENV,
     DAEMON_REMOTE_KEYRING_ACCOUNT, DAEMON_REMOTE_TOKEN_ENV, DAEMON_TOKEN_ENV,
     DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT,
@@ -353,7 +355,9 @@ pub async fn push_remote_bot_sync(
 ) -> Result<BotSyncPushResponse, DaemonClientError> {
     validate_bot_id(bot_id).map_err(DaemonClientError::Remote)?;
     let ep = resolve_daemon_endpoint(data_dir).await?;
-    let url = build_daemon_url(&ep.base_url, &["sync", "bots", bot_id], &[])
+    // Old daemons ignore unknown permission fields. Never send them a sandbox bot.
+    let route = if req.config.permissions.sandbox { "sandbox-bots" } else { "bots" };
+    let url = build_daemon_url(&ep.base_url, &["sync", route, bot_id], &[])
         .map_err(DaemonClientError::Remote)?;
     let resp = http_client(ep.is_remote)
         .map_err(DaemonClientError::Remote)?
@@ -463,6 +467,93 @@ pub async fn cancel_daemon_run(
         .map_err(classify_send_error)?;
     decode_response::<bool>(resp).await?;
     Ok(())
+}
+
+#[derive(Serialize)]
+struct SandboxControlRequest<'a> {
+    action: &'a str,
+}
+
+#[derive(Serialize)]
+struct SandboxExecuteRequest<'a> {
+    call: &'a ToolCall,
+    decision: Option<ApprovalDecision>,
+}
+
+#[derive(Deserialize)]
+struct SandboxOutputResponse {
+    output: String,
+}
+
+pub async fn control_daemon_sandbox(
+    data_dir: &Path,
+    bot_id: &str,
+    action: &str,
+) -> Result<String, CoreError> {
+    validate_bot_id(bot_id)?;
+    crate::sandbox::validate_control_action(action)?;
+    let ep = resolve_daemon_endpoint(data_dir)
+        .await
+        .map_err(CoreError::from)?;
+    let url = build_daemon_url(&ep.base_url, &["bots", bot_id, "sandbox", "control"], &[])?;
+
+    let resp = http_client(ep.is_remote)?
+        .post(url)
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(300))
+        .json(&SandboxControlRequest { action })
+        .send()
+        .await
+        .map_err(classify_send_error)
+        .map_err(CoreError::from)?;
+
+    let payload: SandboxOutputResponse = decode_response(resp).await.map_err(CoreError::from)?;
+    Ok(payload.output)
+}
+
+pub async fn execute_daemon_sandbox(
+    data_dir: &Path,
+    bot_id: &str,
+    call: &ToolCall,
+    outcome: wiskbot_core::ApprovalOutcome,
+    cancel: CancellationToken,
+) -> Result<String, CoreError> {
+    validate_bot_id(bot_id)?;
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    let ep = resolve_daemon_endpoint(data_dir)
+        .await
+        .map_err(CoreError::from)?;
+    let url = build_daemon_url(&ep.base_url, &["bots", bot_id, "sandbox", "execute"], &[])?;
+    let client = http_client(ep.is_remote)?;
+
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(CoreError::Cancelled),
+        res = async {
+            let resp = client
+                .post(url)
+                .bearer_auth(ep.token)
+                .timeout(Duration::from_secs(135))
+                .json(&SandboxExecuteRequest {
+                    call,
+                    decision: match outcome {
+                        wiskbot_core::ApprovalOutcome::ApprovedOnce => Some(ApprovalDecision::ApproveOnce),
+                        wiskbot_core::ApprovalOutcome::AllowedSession => Some(ApprovalDecision::AllowSession),
+                        wiskbot_core::ApprovalOutcome::AutoAllowed => None,
+                        _ => return Err(CoreError::Validation("Missing computer approval.".into())),
+                    },
+                })
+                .send()
+                .await
+                .map_err(classify_send_error)
+                .map_err(CoreError::from)?;
+            let payload: SandboxOutputResponse =
+                decode_response(resp).await.map_err(CoreError::from)?;
+            Ok(payload.output)
+        } => res,
+    }
 }
 
 pub async fn request_daemon_shutdown(data_dir: &Path) -> Result<(), CoreError> {

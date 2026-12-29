@@ -18,6 +18,7 @@ interface ApprovalCardProps {
   request: ToolApprovalRequest;
   submitting: boolean;
   sourceLabel?: string;
+  sandbox?: boolean;
   onDecide: (
     requestId: string,
     botId: string,
@@ -40,7 +41,7 @@ interface PreviewField {
   value: string;
 }
 
-function toolMeta(tool: string): ToolMeta {
+function toolMeta(tool: string, linuxSandbox = false): ToolMeta {
   switch (tool) {
     case "gmail_send_message":
       return {
@@ -64,66 +65,66 @@ function toolMeta(tool: string): ToolMeta {
       };
     case "write_file":
       return {
-        label: "Write file",
+        label: linuxSandbox ? "Write Linux file" : "Write file",
         approveLabel: "Approve write",
         submittingLabel: "Writing…",
         icon: FileEdit,
         contentKind: "code",
-        scopeNote: "Once only",
+        scopeNote: linuxSandbox ? "Once only · Linux /work" : "Once only",
       };
     case "edit_file":
       return {
-        label: "Edit file",
+        label: linuxSandbox ? "Edit Linux file" : "Edit file",
         approveLabel: "Approve edit",
         submittingLabel: "Editing…",
         icon: FileEdit,
         contentKind: "code",
-        scopeNote: "Once only",
+        scopeNote: linuxSandbox ? "Once only · Linux /work" : "Once only",
       };
     case "run_command":
       return {
-        label: "Run command",
+        label: linuxSandbox ? "Run Linux command" : "Run command",
         approveLabel: "Approve & run",
         submittingLabel: "Running…",
         icon: Terminal,
         contentKind: "command",
-        scopeNote: "Once only · local shell",
+        scopeNote: linuxSandbox ? "Once only · Linux computer (offline)" : "Once only · local shell",
       };
     case "read_file":
       return {
-        label: "Read file",
+        label: linuxSandbox ? "Read Linux file" : "Read file",
         approveLabel: "Approve once",
         submittingLabel: "Reading…",
         icon: FileText,
         contentKind: "none",
-        scopeNote: "Read-only access",
+        scopeNote: linuxSandbox ? "Read-only · Linux /work" : "Read-only access",
       };
     case "list_dir":
       return {
-        label: "List folder",
+        label: linuxSandbox ? "List Linux folder" : "List folder",
         approveLabel: "Approve once",
         submittingLabel: "Listing…",
         icon: FolderOpen,
         contentKind: "none",
-        scopeNote: "Read-only access",
+        scopeNote: linuxSandbox ? "Read-only · Linux /work" : "Read-only access",
       };
     case "find_files":
       return {
-        label: "Find files",
+        label: linuxSandbox ? "Find Linux files" : "Find files",
         approveLabel: "Approve once",
         submittingLabel: "Searching…",
         icon: Search,
         contentKind: "none",
-        scopeNote: "Read-only access",
+        scopeNote: linuxSandbox ? "Read-only · Linux /work" : "Read-only access",
       };
     case "search_files":
       return {
-        label: "Search files",
+        label: linuxSandbox ? "Search Linux files" : "Search files",
         approveLabel: "Approve once",
         submittingLabel: "Searching…",
         icon: Search,
         contentKind: "none",
-        scopeNote: "Read-only access",
+        scopeNote: linuxSandbox ? "Read-only · Linux /work" : "Read-only access",
       };
     case "web_search":
       return {
@@ -246,13 +247,13 @@ function parseApprovalPreview(
   if (tool === "write_file" || tool === "edit_file") {
     if (sep >= 0) {
       const header = trimmed.slice(0, sep).trim();
-      const pathVal = header.match(/^Path:\s*(.+)$/im)?.[1]?.trim() || header;
+      const pathVal = header.match(/^Path(?:\s*\([^)]*\))?:\s*(.+)$/im)?.[1]?.trim() || header;
       return {
         fields: [{ label: "File", value: pathVal }],
         body: trimmed.slice(sep + 2),
       };
     }
-    const pathMatch = trimmed.match(/^Path:\s*(.+)$/i);
+    const pathMatch = trimmed.match(/^Path(?:\s*\([^)]*\))?:\s*(.+)$/i);
     if (pathMatch) {
       return { fields: [{ label: "File", value: pathMatch[1].trim() }], body: "" };
     }
@@ -264,12 +265,12 @@ function parseApprovalPreview(
   }
 
   if (tool === "list_dir") {
-    const match = trimmed.match(/^Directory:\s*(.+)$/i);
+    const match = trimmed.match(/^Directory(?:\s*\([^)]*\))?:\s*(.+)$/i);
     if (match) return { fields: [{ label: "Folder", value: match[1].trim() }], body: "" };
   }
 
   if (tool === "run_command") {
-    const match = trimmed.match(/^Command:\s*([\s\S]+)$/i);
+    const match = trimmed.match(/^(?:Linux\s+)?Command(?:\s*\([^)]*\))?:\s*([\s\S]+)$/i);
     if (match) return { fields: [], body: match[1].trim() };
   }
 
@@ -334,6 +335,7 @@ export function ApprovalCard({
   request,
   submitting,
   sourceLabel,
+  sandbox = false,
   onDecide,
 }: ApprovalCardProps) {
   const [copied, setCopied] = useState(false);
@@ -345,7 +347,8 @@ export function ApprovalCard({
     };
   }, []);
 
-  const meta = toolMeta(request.tool);
+  const linuxSandbox = request.sandbox ?? sandbox;
+  const meta = toolMeta(request.tool, linuxSandbox);
   const Icon = meta.icon;
   const { fields, body } = parseApprovalPreview(request.tool, request.arguments_preview);
   const isHigh = request.risk_level === "high";

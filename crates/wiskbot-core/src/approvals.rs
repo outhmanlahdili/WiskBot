@@ -49,6 +49,8 @@ pub enum QueuedApprovalStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedApproval {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     pub request_id: String,
     pub bot_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +90,7 @@ impl QueuedApproval {
         let risk_level = tool_call.risk_level();
 
         Self {
+            sandbox: false,
             run_id: None,
             execution_target: None,
             trigger: None,

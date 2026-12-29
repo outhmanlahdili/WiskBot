@@ -252,6 +252,15 @@ export async function openWorkspacePath(
   });
 }
 
+export type SandboxAction = "status" | "start" | "stop" | "restart" | "files";
+
+export async function sandboxControl(
+  botId: string,
+  action: SandboxAction,
+): Promise<string> {
+  return invoke<string>("sandbox_control", { botId, action });
+}
+
 export async function loadAuditLog(botId: string): Promise<AuditEntry[]> {
   return invoke<AuditEntry[]>("load_audit_log", { botId });
 }
