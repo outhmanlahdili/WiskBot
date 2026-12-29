@@ -46,6 +46,7 @@ interface ToolActivityTickerProps {
   sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
+  onOpenPermissions?: () => void;
   onOpenConnectors?: () => void;
 }
 
@@ -67,6 +68,7 @@ export function ToolActivityTicker({
   sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
+  onOpenPermissions,
   onOpenConnectors,
 }: ToolActivityTickerProps) {
   const [expanded, setExpanded] = useState(false);
@@ -225,6 +227,7 @@ export function ToolActivityTicker({
               sandbox={sandbox}
               onOpenMemory={onOpenMemory}
               onOpenWorkspace={onOpenWorkspace}
+              onOpenPermissions={onOpenPermissions}
               onOpenConnectors={onOpenConnectors}
             />
           ))}

@@ -19,6 +19,7 @@ interface ApprovalCardProps {
   submitting: boolean;
   sourceLabel?: string;
   sandbox?: boolean;
+  enableShortcuts?: boolean;
   onDecide: (
     requestId: string,
     botId: string,
@@ -200,7 +201,12 @@ function toolMeta(tool: string, linuxSandbox = false): ToolMeta {
 function parseApprovalPreview(
   tool: string,
   rawPreview: string,
-): { fields: PreviewField[]; body: string } {
+): {
+  fields: PreviewField[];
+  body: string;
+  truncationNote?: string;
+  diff?: { before: string; after: string };
+} {
   const trimmed = rawPreview.replace(/\r\n/g, "\n").trim();
   if (!trimmed) return { fields: [], body: "" };
 
@@ -248,9 +254,28 @@ function parseApprovalPreview(
     if (sep >= 0) {
       const header = trimmed.slice(0, sep).trim();
       const pathVal = header.match(/^Path(?:\s*\([^)]*\))?:\s*(.+)$/im)?.[1]?.trim() || header;
+      let body = trimmed.slice(sep + 2);
+      let truncationNote: string | undefined;
+      const truncMatch = body.match(/\n\n\[(Preview truncated:[^\]]+)\]\s*$/);
+      if (truncMatch) {
+        truncationNote = truncMatch[1];
+        body = body.slice(0, truncMatch.index).trimEnd();
+      }
+      if (tool === "edit_file") {
+        const diffMatch = body.match(/^--- before\n([\s\S]*?)\n\+\+\+ after\n([\s\S]*)$/);
+        if (diffMatch) {
+          return {
+            fields: [{ label: "File", value: pathVal }],
+            body,
+            truncationNote,
+            diff: { before: diffMatch[1], after: diffMatch[2] },
+          };
+        }
+      }
       return {
         fields: [{ label: "File", value: pathVal }],
-        body: trimmed.slice(sep + 2),
+        body,
+        truncationNote,
       };
     }
     const pathMatch = trimmed.match(/^Path(?:\s*\([^)]*\))?:\s*(.+)$/i);
@@ -270,8 +295,11 @@ function parseApprovalPreview(
   }
 
   if (tool === "run_command") {
-    const match = trimmed.match(/^(?:Linux\s+)?Command(?:\s*\([^)]*\))?:\s*([\s\S]+)$/i);
-    if (match) return { fields: [], body: match[1].trim() };
+    const folderMatch = trimmed.match(/^Folder:\s*(.+)\n([\s\S]+)$/i);
+    const rest = folderMatch ? folderMatch[2].trim() : trimmed;
+    const fields: PreviewField[] = folderMatch ? [{ label: "Folder", value: folderMatch[1].trim() }] : [];
+    const match = rest.match(/^(?:Linux\s+)?Command(?:\s*\([^)]*\))?:\s*([\s\S]+)$/i);
+    if (match) return { fields, body: match[1].trim() };
   }
 
   if (tool === "browser" && sep >= 0) {
@@ -336,6 +364,7 @@ export function ApprovalCard({
   submitting,
   sourceLabel,
   sandbox = false,
+  enableShortcuts = true,
   onDecide,
 }: ApprovalCardProps) {
   const [copied, setCopied] = useState(false);
@@ -350,7 +379,7 @@ export function ApprovalCard({
   const linuxSandbox = request.sandbox ?? sandbox;
   const meta = toolMeta(request.tool, linuxSandbox);
   const Icon = meta.icon;
-  const { fields, body } = parseApprovalPreview(request.tool, request.arguments_preview);
+  const { fields, body, truncationNote, diff } = parseApprovalPreview(request.tool, request.arguments_preview);
   const isHigh = request.risk_level === "high";
   const isMedium = request.risk_level === "medium";
   const riskLabel = isHigh ? "High impact" : isMedium ? "Medium impact" : "Read only";
@@ -375,6 +404,7 @@ export function ApprovalCard({
   }
 
   useEffect(() => {
+    if (!enableShortcuts) return;
     function onWindowKeyDown(e: globalThis.KeyboardEvent) {
       if (submitting || e.defaultPrevented) return;
       if (document.querySelector('[role="dialog"][data-state="open"]')) return;
@@ -395,7 +425,7 @@ export function ApprovalCard({
     }
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [submitting, onDecide, request.request_id, request.bot_id]);
+  }, [enableShortcuts, submitting, onDecide, request.request_id, request.bot_id]);
 
   function handleKeyDown(e: KeyboardEvent<HTMLElement>) {
     if (submitting) return;
@@ -480,17 +510,41 @@ export function ApprovalCard({
         </div>
       )}
 
-      {body && effectiveContentKind !== "prose" && (
-        <div className="approval-card__code-wrap">
-          <pre className="approval-card__code">
-            <code>
-              {effectiveContentKind === "command" && (
-                <span className="approval-card__prompt">$ </span>
-              )}
-              {body}
-            </code>
-          </pre>
+      {diff ? (
+        <div className="approval-card__diff">
+          <div className="approval-card__diff-pane approval-card__diff-pane--before">
+            <span className="approval-card__diff-label">Before</span>
+            <pre className="approval-card__code approval-card__code--scroll">
+              <code>{diff.before}</code>
+            </pre>
+          </div>
+          <div className="approval-card__diff-pane approval-card__diff-pane--after">
+            <span className="approval-card__diff-label">After</span>
+            <pre className="approval-card__code approval-card__code--scroll">
+              <code>{diff.after}</code>
+            </pre>
+          </div>
         </div>
+      ) : (
+        body &&
+        effectiveContentKind !== "prose" && (
+          <div className="approval-card__code-wrap">
+            <pre
+              className={`approval-card__code${effectiveContentKind === "code" ? " approval-card__code--scroll" : ""}`}
+            >
+              <code>
+                {effectiveContentKind === "command" && (
+                  <span className="approval-card__prompt">$ </span>
+                )}
+                {body}
+              </code>
+            </pre>
+          </div>
+        )
+      )}
+
+      {truncationNote && (
+        <p className="approval-card__truncation-note">{truncationNote}</p>
       )}
 
       <footer className="approval-card__footer">
@@ -513,6 +567,7 @@ export function ApprovalCard({
               size="sm"
               variant="ghost"
               disabled={submitting}
+              title="Auto-allows non-sensitive code edits in this folder for the current turn only. Shell commands always ask."
               onClick={() =>
                 void onDecide(request.request_id, request.bot_id, "allow_task_edits")
               }

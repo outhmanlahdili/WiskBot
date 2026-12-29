@@ -1418,7 +1418,7 @@ pub async fn send_chat_message(
         let mut last_turn_text = String::new();
         let mut final_text = String::new();
         let mut loop_error: Option<CoreError> = None;
-        let mut task_edits_allowed = false;
+        let mut task_edits_root: Option<String> = None;
         let mut hit_turn_limit = true;
         let mut nudged_missing_files = false;
         let mut nudged_uncalled_connectors = false;
@@ -1847,7 +1847,10 @@ pub async fn send_chat_message(
                                 &call,
                                 &fresh_perms,
                                 session_reads_allowed,
-                                task_edits_allowed && room_turn.is_none(),
+                                room_turn.is_none()
+                                    && task_edits_root
+                                        .as_deref()
+                                        .is_some_and(|r| Some(r) == fresh_perms.allowed_root.as_deref()),
                             )
                         };
                         let verdict = if (sandbox_enabled || fresh_perms.sandbox) && matches!(&call, ToolCall::McpCall { .. }) {
@@ -1886,7 +1889,11 @@ pub async fn send_chat_message(
 
                         let outcome = match verdict {
                             PolicyVerdict::AutoAllow => {
-                                if call.is_workspace_edit() && task_edits_allowed {
+                                if call.is_workspace_edit()
+                                    && task_edits_root
+                                        .as_deref()
+                                        .is_some_and(|r| Some(r) == fresh_perms.allowed_root.as_deref())
+                                {
                                     ApprovalOutcome::AllowedTask
                                 } else {
                                     ApprovalOutcome::AutoAllowed
@@ -1954,8 +1961,14 @@ pub async fn send_chat_message(
                                     );
                                 }
 
-                                let allow_task_edits_option =
-                                    !fresh_perms.sandbox && room_turn.is_none() && call.is_workspace_edit();
+                                let allow_task_edits_option = !fresh_perms.sandbox
+                                    && room_turn.is_none()
+                                    && call.is_workspace_edit()
+                                    && is_custom_workspace(
+                                        &data_dir_bg,
+                                        &bot_id_bg,
+                                        fresh_perms.allowed_root.as_deref(),
+                                    );
 
                                 let preview_for_card = if let Some(t) = ticket.as_ref() {
                                     t.review()
@@ -1964,6 +1977,17 @@ pub async fn send_chat_message(
                                         crate::github::bot_github_capability(&data_dir_bg, &bot_id_bg)
                                     {
                                         format!("Repo: {repo}\n{args_preview}")
+                                    } else {
+                                        args_preview.clone()
+                                    }
+                                } else if tool_name == "run_command" && !fresh_perms.sandbox {
+                                    if let Some(root) = fresh_perms
+                                        .allowed_root
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        format!("Folder: {root}\n{args_preview}")
                                     } else {
                                         args_preview.clone()
                                     }
@@ -2053,9 +2077,16 @@ pub async fn send_chat_message(
                                         ApprovalOutcome::AllowedSession
                                     }
                                     Ok(ApprovalDecision::AllowTaskEdits)
-                                        if !fresh_perms.sandbox && room_turn.is_none() && call.is_workspace_edit() =>
+                                        if !fresh_perms.sandbox
+                                            && room_turn.is_none()
+                                            && call.is_workspace_edit()
+                                            && is_custom_workspace(
+                                                &data_dir_bg,
+                                                &bot_id_bg,
+                                                fresh_perms.allowed_root.as_deref(),
+                                            ) =>
                                     {
-                                        task_edits_allowed = true;
+                                        task_edits_root = fresh_perms.allowed_root.clone();
                                         ApprovalOutcome::AllowedTask
                                     }
                                     Ok(ApprovalDecision::AllowTaskEdits) => ApprovalOutcome::Denied,
@@ -2143,6 +2174,20 @@ pub async fn send_chat_message(
 
                         let recheck_verdict = if latest_perms.sandbox && matches!(&call, ToolCall::McpCall { .. }) {
                             PolicyVerdict::Deny { reason: "Host MCP tools are unavailable to isolated computers.".into() }
+                        } else if matches!(
+                            &call,
+                            ToolCall::ReadFile { .. }
+                                | ToolCall::ListDir { .. }
+                                | ToolCall::FindFiles { .. }
+                                | ToolCall::SearchFiles { .. }
+                                | ToolCall::WriteFile { .. }
+                                | ToolCall::EditFile { .. }
+                                | ToolCall::RunCommand { .. }
+                        ) && latest_perms.allowed_root != fresh_perms.allowed_root
+                        {
+                            PolicyVerdict::Deny {
+                                reason: "Allowed Workspace Folder changed. Send the request again.".into(),
+                            }
                         } else if wiskbot_core::sandbox::handles(&call)
                             && (computer != (latest_perms.sandbox, latest_target) || computer != (fresh_perms.sandbox, fresh_target))
                         {
@@ -2351,7 +2396,7 @@ pub async fn send_chat_message(
                         }
 
                         let (ok, raw_output_text) = match exec_res {
-                            Ok(out) => (true, out),
+                            Ok(out) => (tool_result_succeeded(&call, &out), out),
                             Err(e) => (false, e.to_string()),
                         };
 
@@ -2495,7 +2540,10 @@ pub async fn send_chat_message(
                             &parsed.call,
                             &fresh_perms,
                             session_reads_allowed,
-                            task_edits_allowed && room_turn.is_none(),
+                            room_turn.is_none()
+                                && task_edits_root
+                                    .as_deref()
+                                    .is_some_and(|r| Some(r) == fresh_perms.allowed_root.as_deref()),
                         )
                     };
 
@@ -2534,7 +2582,11 @@ pub async fn send_chat_message(
                     };
                     let outcome = match verdict {
                         PolicyVerdict::AutoAllow => {
-                            if parsed.call.is_workspace_edit() && task_edits_allowed {
+                            if parsed.call.is_workspace_edit()
+                                && task_edits_root
+                                    .as_deref()
+                                    .is_some_and(|r| Some(r) == fresh_perms.allowed_root.as_deref())
+                            {
                                 ApprovalOutcome::AllowedTask
                             } else {
                                 ApprovalOutcome::AutoAllowed
@@ -2602,8 +2654,14 @@ pub async fn send_chat_message(
                                 );
                             }
 
-                            let allow_task_edits_option =
-                                !fresh_perms.sandbox && room_turn.is_none() && parsed.call.is_workspace_edit();
+                            let allow_task_edits_option = !fresh_perms.sandbox
+                                && room_turn.is_none()
+                                && parsed.call.is_workspace_edit()
+                                && is_custom_workspace(
+                                    &data_dir_bg,
+                                    &bot_id_bg,
+                                    fresh_perms.allowed_root.as_deref(),
+                                );
 
                             let preview_for_card = if let Some(t) = ticket.as_ref() {
                                 t.review()
@@ -2612,6 +2670,17 @@ pub async fn send_chat_message(
                                     crate::github::bot_github_capability(&data_dir_bg, &bot_id_bg)
                                 {
                                     format!("Repo: {repo}\n{args_preview}")
+                                } else {
+                                    args_preview.clone()
+                                }
+                            } else if tool_name == "run_command" && !fresh_perms.sandbox {
+                                if let Some(root) = fresh_perms
+                                    .allowed_root
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    format!("Folder: {root}\n{args_preview}")
                                 } else {
                                     args_preview.clone()
                                 }
@@ -2695,9 +2764,16 @@ pub async fn send_chat_message(
                                     ApprovalOutcome::AllowedSession
                                 }
                                 Ok(ApprovalDecision::AllowTaskEdits)
-                                    if !fresh_perms.sandbox && room_turn.is_none() && parsed.call.is_workspace_edit() =>
+                                    if !fresh_perms.sandbox
+                                        && room_turn.is_none()
+                                        && parsed.call.is_workspace_edit()
+                                        && is_custom_workspace(
+                                            &data_dir_bg,
+                                            &bot_id_bg,
+                                            fresh_perms.allowed_root.as_deref(),
+                                        ) =>
                                 {
-                                    task_edits_allowed = true;
+                                    task_edits_root = fresh_perms.allowed_root.clone();
                                     ApprovalOutcome::AllowedTask
                                 }
                                 Ok(ApprovalDecision::AllowTaskEdits) => ApprovalOutcome::Denied,
@@ -2782,6 +2858,20 @@ pub async fn send_chat_message(
 
                     let recheck_verdict = if latest_perms.sandbox && matches!(&parsed.call, ToolCall::McpCall { .. }) {
                         PolicyVerdict::Deny { reason: "Host MCP tools are unavailable to isolated computers.".into() }
+                    } else if matches!(
+                        &parsed.call,
+                        ToolCall::ReadFile { .. }
+                            | ToolCall::ListDir { .. }
+                            | ToolCall::FindFiles { .. }
+                            | ToolCall::SearchFiles { .. }
+                            | ToolCall::WriteFile { .. }
+                            | ToolCall::EditFile { .. }
+                            | ToolCall::RunCommand { .. }
+                    ) && latest_perms.allowed_root != fresh_perms.allowed_root
+                    {
+                        PolicyVerdict::Deny {
+                            reason: "Allowed Workspace Folder changed. Send the request again.".into(),
+                        }
                     } else if wiskbot_core::sandbox::handles(&parsed.call)
                         && (computer != (latest_perms.sandbox, latest_target) || computer != (fresh_perms.sandbox, fresh_target))
                     {
@@ -2990,7 +3080,7 @@ pub async fn send_chat_message(
                     }
 
                     let (ok, raw_output_text) = match exec_res {
-                        Ok(out) => (true, out),
+                        Ok(out) => (tool_result_succeeded(&parsed.call, &out), out),
                         Err(e) => (false, e.to_string()),
                     };
 
@@ -3343,14 +3433,48 @@ pub async fn send_chat_message(
     Ok(ack)
 }
 
+fn is_custom_workspace(data_dir: &std::path::Path, bot_id: &str, allowed_root: Option<&str>) -> bool {
+    let Some(root) = allowed_root.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let default_outputs = data_dir.join("outputs").join(bot_id);
+    std::path::Path::new(root) != default_outputs.as_path()
+}
+
+fn tool_result_succeeded(call: &ToolCall, output: &str) -> bool {
+    if matches!(call, ToolCall::RunCommand { .. }) {
+        return output == "Exit code: 0"
+            || output.starts_with("Exit code: 0\n")
+            || output.starts_with("Exit code: 0\r\n");
+    }
+    true
+}
+
+fn redact_audit_preview(tool: &str, risk_level: ToolRiskLevel, preview: &str) -> String {
+    if matches!(tool, "write_file" | "edit_file") && risk_level == ToolRiskLevel::High {
+        let first_line = preview.lines().next().unwrap_or("");
+        let target_path = first_line
+            .strip_prefix("Path:")
+            .map(|s| s.split(" (").next().unwrap_or(s).trim())
+            .unwrap_or("");
+        if wiskbot_core::tools::is_sensitive_filename(target_path) {
+            return format!("{first_line}\n\n[Sensitive file content redacted from audit log]");
+        }
+    }
+    preview.to_string()
+}
+
 async fn log_audit_async(
     store: Arc<Mutex<BotStore>>,
     bot_id: String,
     record: &ToolCallRecord,
     status_label: &str,
 ) -> Result<(), ErrorPayload> {
+    let redacted_preview = redact_audit_preview(&record.tool, record.risk_level, &record.arguments_preview);
     let redacted_output = if record.tool == "browser" {
         String::new()
+    } else if record.tool == "read_file" && record.risk_level == ToolRiskLevel::High {
+        "[Sensitive file content redacted from audit log]".to_string()
     } else if matches!(
         record.tool.as_str(),
         "gmail_list_messages"
@@ -3366,7 +3490,7 @@ async fn log_audit_async(
     let entry = AuditEntry::new(
         bot_id.clone(),
         record.tool.clone(),
-        record.arguments_preview.clone(),
+        redacted_preview,
         record.risk_level,
         record.decision,
         status_label.to_string(),

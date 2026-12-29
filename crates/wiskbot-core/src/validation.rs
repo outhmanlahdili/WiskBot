@@ -127,6 +127,94 @@ pub fn safe_bot_dir(bots_dir: &Path, bot_id: &str) -> Result<PathBuf, CoreError>
     Ok(bots_dir.join(bot_id))
 }
 
+/// Returns true if a Windows reparse tag is a non-name-surrogate OneDrive / Cloud Files placeholder
+/// (not a symlink, NTFS junction, AppExecLink, or mount point redirect).
+#[cfg(any(windows, test))]
+pub(crate) fn is_onedrive_cloud_reparse_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_NAME_SURROGATE_BIT: u32 = 0x2000_0000;
+    const IO_REPARSE_TAG_CLOUD_MASK: u32 = 0xFFFF_0FFF;
+    const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    const IO_REPARSE_TAG_ONEDRIVE: u32 = 0x8000_0021;
+    (tag & IO_REPARSE_TAG_NAME_SURROGATE_BIT) == 0
+        && ((tag & IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD
+            || tag == IO_REPARSE_TAG_ONEDRIVE)
+}
+
+#[cfg(windows)]
+fn query_windows_reparse_tag(path: &Path) -> Option<u32> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct FileAttributeTagInfo {
+        file_attributes: u32,
+        reparse_tag: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *const c_void,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: *mut c_void,
+        ) -> *mut c_void;
+        fn GetFileInformationByHandleEx(
+            h_file: *mut c_void,
+            file_information_class: i32,
+            lp_file_information: *mut c_void,
+            dw_buffer_size: u32,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
+    let invalid_handle = (-1isize) as *mut c_void;
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_ALL,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        );
+        if handle == invalid_handle || handle.is_null() {
+            return None;
+        }
+        let mut info = FileAttributeTagInfo {
+            file_attributes: 0,
+            reparse_tag: 0,
+        };
+        let ok = GetFileInformationByHandleEx(
+            handle,
+            FILE_ATTRIBUTE_TAG_INFO_CLASS,
+            (&mut info as *mut FileAttributeTagInfo).cast::<c_void>(),
+            std::mem::size_of::<FileAttributeTagInfo>() as u32,
+        );
+        let _ = CloseHandle(handle);
+        if ok == 0 {
+            None
+        } else {
+            Some(info.reparse_tag)
+        }
+    }
+}
+
 /// Checks whether metadata represents a symlink or (on Windows) an NTFS junction / reparse point.
 pub fn is_symlink_or_reparse_metadata(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
@@ -145,11 +233,36 @@ pub fn is_symlink_or_reparse_metadata(meta: &fs::Metadata) -> bool {
     false
 }
 
-/// Rejects symlinks and Windows NTFS junctions/reparse points if the path exists.
+/// Checks whether `path` is a symlink or unsafe reparse point, while allowing Windows OneDrive /
+/// Cloud Filter placeholder tags (so folders inside OneDrive Desktop/Bureau work safely).
+pub fn is_symlink_or_reparse_path(path: &Path, meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return match query_windows_reparse_tag(path) {
+                Some(tag) => !is_onedrive_cloud_reparse_tag(tag),
+                None => true,
+            };
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+
+    false
+}
+
+/// Rejects symlinks and Windows NTFS junctions/reparse points if the path exists
+/// (while permitting OneDrive Cloud Filter placeholders).
 pub fn reject_symlink_or_reparse(path: &Path) -> Result<(), CoreError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if is_symlink_or_reparse_metadata(&meta) {
+            if is_symlink_or_reparse_path(path, &meta) {
                 return Err(CoreError::Validation(format!(
                     "Symlinks and NTFS junctions are not allowed in bot workspace: '{}'",
                     path.to_string_lossy()
@@ -455,5 +568,23 @@ fn is_blocked_remote_ip(ip: IpAddr) -> bool {
             let seg0 = v6.segments()[0];
             (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn onedrive_cloud_reparse_tags_allowed_and_redirects_blocked() {
+        assert!(is_onedrive_cloud_reparse_tag(0x9000_001A));
+        assert!(is_onedrive_cloud_reparse_tag(0x9000_101A));
+        assert!(is_onedrive_cloud_reparse_tag(0x9000_601A));
+        assert!(is_onedrive_cloud_reparse_tag(0x8000_0021));
+        assert!(!is_onedrive_cloud_reparse_tag(0xA000_000C)); // symlink
+        assert!(!is_onedrive_cloud_reparse_tag(0xA000_0003)); // junction
+        assert!(!is_onedrive_cloud_reparse_tag(0xA000_001D)); // WSL symlink
+        assert!(!is_onedrive_cloud_reparse_tag(0x8000_001B)); // AppExecLink
+        assert!(!is_onedrive_cloud_reparse_tag(0));
     }
 }

@@ -354,6 +354,7 @@ interface ChatMessageItemProps {
   sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
+  onOpenPermissions?: () => void;
   onOpenConnectors?: () => void;
 }
 
@@ -373,6 +374,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
+  onOpenPermissions,
   onOpenConnectors,
 }: ChatMessageItemProps) {
   const parsed = useMemo(
@@ -441,6 +443,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                       sandbox={sandbox}
                       onOpenMemory={onOpenMemory}
                       onOpenWorkspace={onOpenWorkspace}
+                      onOpenPermissions={onOpenPermissions}
                       onOpenConnectors={onOpenConnectors}
                     />
                   );
@@ -455,6 +458,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                           sandbox={sandbox}
                           onOpenMemory={onOpenMemory}
                           onOpenWorkspace={onOpenWorkspace}
+                          onOpenPermissions={onOpenPermissions}
                           onOpenConnectors={onOpenConnectors}
                         />
                       </div>
@@ -539,6 +543,7 @@ interface CenterWorkspaceProps {
   onOpenConnectors: () => void;
   onOpenInspectorTab: (tab: InspectorTab) => void;
   onOpenWorkspaceSettings: () => void;
+  onOpenPermissionsSettings: () => void;
   onReact: ReactToMessage;
   onSendMessage: (content: string, handoffFrom?: string, workflowKey?: string) => Promise<boolean>;
   onStopGeneration: () => Promise<void>;
@@ -598,6 +603,7 @@ export function CenterWorkspace({
   onOpenConnectors,
   onOpenInspectorTab,
   onOpenWorkspaceSettings,
+  onOpenPermissionsSettings,
   onReact,
   onSendMessage,
   onStopGeneration,
@@ -1625,6 +1631,7 @@ export function CenterWorkspace({
                   onRetry={handleRetryPrompt}
                   onOpenMemory={room ? undefined : handleOpenMemory}
                   onOpenWorkspace={room ? undefined : handleOpenWorkspace}
+                  onOpenPermissions={room ? undefined : onOpenPermissionsSettings}
                   onOpenConnectors={onOpenConnectors}
                 />;
               })}
@@ -1671,6 +1678,7 @@ export function CenterWorkspace({
                             sandbox={!room && Boolean(config?.permissions.sandbox)}
                             onOpenMemory={room ? undefined : handleOpenMemory}
                             onOpenWorkspace={room ? undefined : handleOpenWorkspace}
+                            onOpenPermissions={room ? undefined : onOpenPermissionsSettings}
                             onOpenConnectors={onOpenConnectors}
                           />
                         )}
@@ -1755,6 +1763,7 @@ export function CenterWorkspace({
                     }}
                     sourceLabel={sourceParts.join(" · ")}
                     sandbox={Boolean(item.sandbox)}
+                    enableShortcuts={false}
                     submitting={Boolean(resolvingQueuedIds[item.request_id])}
                     onDecide={onResolveQueuedApproval}
                   />

@@ -136,6 +136,8 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
         if perms.shell_exec != crate::models::PermissionMode::Deny {
             if profile.compact_prompt {
                 available.push(r#"- `run_command` (requires approval): {"tool":"run_command","arguments":{"command":"..."}}"#);
+            } else if !perms.sandbox && cfg!(windows) {
+                available.push("- `run_command` (requires approval): run a command in the workspace (Windows cmd.exe — use Windows commands and double quotes, not bash syntax).");
             } else {
                 available.push("- `run_command` (requires approval): run a shell command in the workspace.");
             }

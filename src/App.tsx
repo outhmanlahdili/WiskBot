@@ -213,7 +213,10 @@ export function App() {
   const [configSyncVersion, setConfigSyncVersion] = useState(0);
   const [memorySyncVersion, setMemorySyncVersion] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
-  const [focusWorkspaceNonce, setFocusWorkspaceNonce] = useState(0);
+  const [inspectorFocusRequest, setInspectorFocusRequest] = useState<{
+    target: "workspace" | "permissions";
+    nonce: number;
+  } | null>(null);
   const [inspectorDirty, setInspectorDirty] = useState(false);
   const [rawConfigError, setRawConfigError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -1852,7 +1855,19 @@ export function App() {
           setInspectorTab("details");
           setInspectorOpen(true);
           window.localStorage.setItem("wiskbot-inspector", "open");
-          setFocusWorkspaceNonce((n) => n + 1);
+          setInspectorFocusRequest((prev) => ({
+            target: "workspace",
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+        }}
+        onOpenPermissionsSettings={() => {
+          setInspectorTab("details");
+          setInspectorOpen(true);
+          window.localStorage.setItem("wiskbot-inspector", "open");
+          setInspectorFocusRequest((prev) => ({
+            target: "permissions",
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
         }}
         onReact={handleReaction}
         onSendMessage={handleSendMessage}
@@ -1881,7 +1896,8 @@ export function App() {
           configSyncVersion={configSyncVersion}
           memorySyncVersion={memorySyncVersion}
           activeTab={inspectorTab}
-          focusWorkspaceNonce={focusWorkspaceNonce}
+          inspectorFocusRequest={inspectorFocusRequest}
+          onClearInspectorFocus={() => setInspectorFocusRequest(null)}
           reviewRequest={reviewRequest?.routines ? reviewRequest : null}
           busy={busy}
           rawConfigError={rawConfigError}

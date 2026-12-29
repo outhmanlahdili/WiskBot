@@ -14,7 +14,7 @@ import {
   ShieldAlert,
   Terminal,
 } from "@/components/icons";
-import { isTauriRuntime, openWorkspacePath } from "../api/bots";
+import { formatBackendError, isTauriRuntime, openWorkspacePath } from "../api/bots";
 import type { ToolCallRecord } from "../types/bot";
 
 interface ToolCallBlockProps {
@@ -23,6 +23,7 @@ interface ToolCallBlockProps {
   sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
+  onOpenPermissions?: () => void;
   onOpenConnectors?: () => void;
 }
 
@@ -30,7 +31,19 @@ type ToolTone = "ok" | "warn" | "error" | "muted";
 
 interface ToolAction {
   label: string;
-  kind: "workspace" | "memory" | "connectors";
+  kind: "workspace" | "permissions" | "memory" | "connectors";
+}
+
+function parseCommandExitCode(output: string): number | null {
+  const m = /^Exit code:\s*(-?\d+)/m.exec(output);
+  if (!m) return null;
+  const n = Number.parseInt(m[1], 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function stripAnsi(text: string): string {
+  // Strip CSI/OSC ANSI escape codes so terminal test runners render cleanly without raw \x1b garbage.
+  return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
 }
 
 interface ToolNotice {
@@ -202,7 +215,14 @@ function joinParts(parts: string[]): string {
 }
 
 export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySummary {
-  const issueCount = records.filter((r) => !r.ok && r.decision !== "denied").length;
+  const issueCount = records.filter((r) => {
+    if (!r.ok && r.decision !== "denied") return true;
+    if (r.tool === "run_command" && r.ok) {
+      const code = parseCommandExitCode(r.output);
+      if (code !== null && code !== 0) return true;
+    }
+    return false;
+  }).length;
 
   if (records.length === 0) {
     return { label: "Activity", issueCount: 0 };
@@ -247,14 +267,14 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
         break;
       case "write_file":
       case "edit_file":
-        filesChanged++;
+        if (r.decision !== "denied" && r.decision !== "blocked") filesChanged++;
         break;
       case "find_files":
       case "search_files":
         searches++;
         break;
       case "run_command":
-        commands++;
+        if (r.decision !== "denied" && r.decision !== "blocked") commands++;
         break;
       case "update_memory":
         memoryUpdates++;
@@ -293,10 +313,10 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
   if (webSearches > 0) parts.push("searched web");
   if (pagesBrowsed > 0) parts.push(`browsed ${plural(pagesBrowsed, "page")}`);
   if (pagesFetched > 0) parts.push(`fetched ${plural(pagesFetched, "page")}`);
-  if (filesRead > 0) parts.push(`read ${plural(filesRead, "file")}`);
   if (filesChanged > 0) parts.push(`edited ${plural(filesChanged, "file")}`);
-  if (searches > 0) parts.push(`searched ${plural(searches, "folder")}`);
   if (commands > 0) parts.push(`ran ${plural(commands, "command")}`);
+  if (filesRead > 0) parts.push(`read ${plural(filesRead, "file")}`);
+  if (searches > 0) parts.push(`searched ${plural(searches, "folder")}`);
   const checkedServices: string[] = [];
   if (githubReads > 0) checkedServices.push("GitHub");
   if (calendarCalls > 0) checkedServices.push("Calendar");
@@ -392,7 +412,7 @@ function classifyToolNotice(record: ToolCallRecord, rawError: string): ToolNotic
       tone: "warn",
       message: cleanSingleLine(trimmed),
       isPre: false,
-      action: { label: "Edit permissions", kind: "workspace" },
+      action: { label: "Edit permissions", kind: "permissions" },
     };
   }
 
@@ -469,8 +489,9 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
       const header = (sep >= 0 ? record.arguments_preview.slice(0, sep) : record.arguments_preview).trim();
       const body = sep >= 0 ? record.arguments_preview.slice(sep + 2) : record.output;
       const match = header.match(/^Path(?:\s*\([^)]*\))?:\s*(.+?)(?:\s*\(\d+\s*bytes,\s*\d+\s*lines?\))?$/i);
+      const notExecuted = record.decision === "denied" || record.decision === "queued";
       return {
-        verb: errorText ? "Couldn't write" : "Wrote",
+        verb: errorText ? "Couldn't write" : notExecuted ? "Write" : "Wrote",
         target: match?.[1]?.trim() || header || undefined,
         body: body || undefined,
         icon: FileEdit,
@@ -485,8 +506,9 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
       const header = (sep >= 0 ? record.arguments_preview.slice(0, sep) : record.arguments_preview).trim();
       const body = sep >= 0 ? record.arguments_preview.slice(sep + 2) : record.output;
       const match = header.match(/^Path(?:\s*\([^)]*\))?:\s*(.+?)(?:\s*\(replace all\))?$/i);
+      const notExecuted = record.decision === "denied" || record.decision === "queued";
       return {
-        verb: errorText ? "Couldn't edit" : "Edited",
+        verb: errorText ? "Couldn't edit" : notExecuted ? "Edit" : "Edited",
         target: match?.[1]?.trim() || header || undefined,
         body: body || undefined,
         icon: FileEdit,
@@ -586,12 +608,31 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
     }
     case "run_command": {
       const command = parseFirstLine(record.arguments_preview, /^(?:Linux\s+)?Command(?:\s*\([^)]*\))?:\s*(.+)$/i);
+      const cleanOutput = record.output ? stripAnsi(record.output) : undefined;
+      const exitCode = record.output ? parseCommandExitCode(record.output) : null;
+      const notExecuted = record.decision === "denied" || record.decision === "queued";
+      const isNonZeroExit = exitCode !== null && exitCode !== 0 && !notExecuted;
+      if (isNonZeroExit) {
+        return {
+          verb: "Command failed",
+          target: command,
+          body: cleanOutput,
+          icon: AlertTriangle,
+          statusTail: `Exit ${exitCode}`,
+          tone: "error",
+          errorText: undefined,
+          notice: undefined,
+        };
+      }
       return {
-        verb: errorText ? "Command failed" : "Ran",
+        verb: errorText ? "Command failed" : notExecuted ? "Run" : "Ran",
         target: command,
-        body: record.output || undefined,
+        body: cleanOutput,
         icon: Terminal,
-        statusTail: statusTail === "Failed" ? undefined : statusTail,
+        statusTail:
+          statusTail === "Failed"
+            ? undefined
+            : statusTail ?? (exitCode === 0 && !notExecuted ? "Exit 0" : undefined),
         tone,
         errorText,
         notice,
@@ -763,6 +804,7 @@ export function ToolCallBlock({
   sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
+  onOpenPermissions,
   onOpenConnectors,
 }: ToolCallBlockProps) {
   const meta = describeTool(record);
@@ -770,6 +812,7 @@ export function ToolCallBlock({
   const [open, setOpen] = useState(startOpen);
   const [drawn, setDrawn] = useState(startOpen);
   const [copied, setCopied] = useState(false);
+  const [openErr, setOpenErr] = useState("");
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -807,17 +850,21 @@ export function ToolCallBlock({
   const actionHandler =
     meta.notice?.action?.kind === "connectors"
       ? onOpenConnectors
-      : meta.notice?.action?.kind === "workspace"
-        ? onOpenWorkspace
-        : meta.notice?.action?.kind === "memory"
-          ? onOpenMemory
-          : undefined;
+      : meta.notice?.action?.kind === "permissions"
+        ? (onOpenPermissions ?? onOpenWorkspace)
+        : meta.notice?.action?.kind === "workspace"
+          ? onOpenWorkspace
+          : meta.notice?.action?.kind === "memory"
+            ? onOpenMemory
+            : undefined;
   const ActionIcon =
     meta.notice?.action?.kind === "connectors"
       ? Plug
-      : meta.notice?.action?.kind === "workspace"
-        ? FolderOpen
-        : Brain;
+      : meta.notice?.action?.kind === "permissions"
+        ? ShieldAlert
+        : meta.notice?.action?.kind === "workspace"
+          ? FolderOpen
+          : Brain;
 
   return (
     <div
@@ -927,7 +974,12 @@ export function ToolCallBlock({
                           <button
                             type="button"
                             className="tool-event__inline-btn"
-                            onClick={() => void openWorkspacePath(botId, meta.target!, false)}
+                            onClick={() => {
+                              setOpenErr("");
+                              void openWorkspacePath(botId, meta.target!, false).catch((err) =>
+                                setOpenErr(formatBackendError(err)),
+                              );
+                            }}
                             title="Open file with default app"
                           >
                             <span>Open</span>
@@ -935,7 +987,12 @@ export function ToolCallBlock({
                           <button
                             type="button"
                             className="tool-event__inline-btn"
-                            onClick={() => void openWorkspacePath(botId, meta.target!, true)}
+                            onClick={() => {
+                              setOpenErr("");
+                              void openWorkspacePath(botId, meta.target!, true).catch((err) =>
+                                setOpenErr(formatBackendError(err)),
+                              );
+                            }}
                             title="Show in folder"
                           >
                             <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
@@ -963,6 +1020,11 @@ export function ToolCallBlock({
                 <pre className="tool-event__pre">
                   <code>{meta.body}</code>
                 </pre>
+                {openErr && (
+                  <p role="alert" style={{ margin: "4px 12px 8px", fontSize: 12, color: "var(--danger-text)" }}>
+                    {openErr}
+                  </p>
+                )}
               </div>
             )
           )}

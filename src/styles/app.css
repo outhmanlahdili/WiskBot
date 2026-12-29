@@ -7651,7 +7651,7 @@ textarea.composer-pill__input:focus-visible {
 
 .tool-event[data-open="true"] {
   width: 100%;
-  max-width: min(58ch, 100%);
+  max-width: min(68ch, 100%);
 }
 
 .tool-event__trigger {
@@ -7942,7 +7942,7 @@ textarea.composer-pill__input:focus-visible {
 
 .tool-event__pre {
   margin: 0;
-  max-height: 220px;
+  max-height: 240px;
   overflow: auto;
   padding: 10px 12px;
   border: 0;
@@ -7951,8 +7951,8 @@ textarea.composer-pill__input:focus-visible {
   font-family: var(--font-sans);
   font-size: 12px;
   line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: pre;
+  overflow-wrap: normal;
 }
 
 .provider-acc-notice {
@@ -8185,6 +8185,53 @@ textarea.composer-pill__input:focus-visible {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.approval-card__code--scroll {
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
+.approval-card__diff {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.approval-card__diff-pane {
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.approval-card__diff-pane--before {
+  background: var(--danger-bg);
+  box-shadow: inset 2px 0 0 var(--danger-border);
+}
+
+.approval-card__diff-pane--after {
+  background: var(--success-bg);
+  box-shadow: inset 2px 0 0 var(--success-border);
+}
+
+.approval-card__diff-pane .approval-card__code {
+  background: transparent;
+  border-radius: 0;
+  padding-top: 4px;
+}
+
+.approval-card__diff-label {
+  display: block;
+  padding: 6px 12px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.approval-card__truncation-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--warning-text);
 }
 
 .approval-card__prompt {

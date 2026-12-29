@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::CoreError;
 use crate::models::{PermissionMode, ToolPermissions};
 use crate::storage::BotStore;
-use crate::validation::{is_symlink_or_reparse_metadata, reject_symlink_or_reparse};
+use crate::validation::{is_symlink_or_reparse_path, reject_symlink_or_reparse};
 
 const MAX_READ_TOOL_BYTES: usize = 128 * 1024; // 128 KiB
 const MAX_WRITE_TOOL_BYTES: usize = 512 * 1024; // 512 KiB
@@ -39,8 +39,9 @@ const SKIP_WALK_DIRS: &[&str] = &[
 ];
 
 const WINDOWS_RESERVED_STEMS: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    "con", "prn", "aux", "nul", "conin$", "conout$", "com1", "com2", "com3", "com4", "com5",
+    "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7",
+    "lpt8", "lpt9",
 ];
 
 static WRITE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -286,18 +287,36 @@ pub fn is_sensitive_filename(path_str: &str) -> bool {
         return false;
     };
 
+    if normalized.split('/').any(|seg| {
+        let lower = seg.trim().to_ascii_lowercase();
+        matches!(lower.as_str(), ".git" | ".ssh" | ".aws" | ".gnupg")
+    }) {
+        return true;
+    }
+
     file_name == ".env"
         || file_name.starts_with(".env.")
+        || file_name == ".envrc"
         || file_name == ".npmrc"
         || file_name == ".pypirc"
         || file_name == ".netrc"
+        || file_name == "_netrc"
+        || file_name == ".git-credentials"
         || file_name == "id_rsa"
         || file_name.starts_with("id_rsa.")
         || file_name == "id_ed25519"
         || file_name.starts_with("id_ed25519.")
+        || file_name == "id_ecdsa"
+        || file_name.starts_with("id_ecdsa.")
+        || file_name == "id_dsa"
+        || file_name.starts_with("id_dsa.")
         || file_name == "credentials.json"
         || file_name.ends_with(".pem")
         || file_name.ends_with(".key")
+        || file_name.ends_with(".ppk")
+        || file_name.ends_with(".p8")
+        || file_name.ends_with(".jks")
+        || file_name.ends_with(".kdbx")
         || file_name.ends_with(".pfx")
         || file_name.ends_with(".p12")
 }
@@ -440,11 +459,45 @@ impl ToolCall {
         }
     }
 
-    /// True for non-sensitive workspace file writes/edits eligible for task-scoped approval.
+    /// True for non-sensitive, non-executable workspace code/text edits eligible for task-scoped approval.
     pub fn is_workspace_edit(&self) -> bool {
         match self {
             ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => {
-                !is_sensitive_filename(path) && crate::deliverables::output_kind(Path::new(path.trim())).is_none()
+                if is_sensitive_filename(path)
+                    || crate::deliverables::output_kind(Path::new(path.trim())).is_some()
+                {
+                    return false;
+                }
+                let normalized = path.trim().replace('\\', "/");
+                if normalized.split('/').any(|seg| {
+                    let s = seg.to_ascii_lowercase();
+                    s == ".git" || s == ".vscode"
+                }) {
+                    return false;
+                }
+                let ext = Path::new(&normalized)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                !matches!(
+                    ext.as_str(),
+                    "exe"
+                        | "dll"
+                        | "com"
+                        | "bat"
+                        | "cmd"
+                        | "ps1"
+                        | "vbs"
+                        | "vbe"
+                        | "wsf"
+                        | "wsh"
+                        | "msi"
+                        | "scr"
+                        | "hta"
+                        | "lnk"
+                        | "reg"
+                )
             }
             _ => false,
         }
@@ -517,6 +570,12 @@ impl ToolCall {
                         MAX_WRITE_TOOL_BYTES / 1024
                     )));
                 }
+                if content.chars().any(|c| c == '\0' || is_bidi_control(c)) {
+                    return Err(CoreError::Validation(
+                        "write_file content cannot contain NUL or BiDi control characters"
+                            .to_string(),
+                    ));
+                }
                 Ok(())
             }
             ToolCall::EditFile {
@@ -547,6 +606,13 @@ impl ToolCall {
                         MAX_WRITE_TOOL_BYTES / 1024
                     )));
                 }
+                if old_text.chars().any(|c| c == '\0' || is_bidi_control(c))
+                    || new_text.chars().any(|c| c == '\0' || is_bidi_control(c))
+                {
+                    return Err(CoreError::Validation(
+                        "edit_file text cannot contain NUL or BiDi control characters".to_string(),
+                    ));
+                }
                 Ok(())
             }
             ToolCall::RunCommand { command } => {
@@ -556,10 +622,19 @@ impl ToolCall {
                         "run_command requires a non-empty 'command'".to_string(),
                     ));
                 }
-                if trimmed.len() > MAX_COMMAND_LEN {
+                if command.len() > MAX_COMMAND_LEN {
                     return Err(CoreError::Validation(format!(
                         "run_command exceeds {MAX_COMMAND_LEN} characters"
                     )));
+                }
+                if command
+                    .chars()
+                    .any(|c| c.is_control() || is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(CoreError::Validation(
+                        "run_command cannot contain control characters, newlines, or BiDi controls"
+                            .to_string(),
+                    ));
                 }
                 // Reject control characters (newlines, ESC/ANSI) and Unicode BiDi override chars
                 // to prevent spoofing command previews inside the Approval Card.
@@ -890,9 +965,23 @@ impl ToolCall {
                 replace_all,
             } => {
                 let mode_tag = if *replace_all { " (replace all)" } else { "" };
+                let old_total = old_text.chars().count();
+                let new_total = new_text.chars().count();
                 let old_snip: String = old_text.chars().take(800).collect();
                 let new_snip: String = new_text.chars().take(800).collect();
-                format!("Path: {path}{mode_tag}\n\n--- before\n{old_snip}\n+++ after\n{new_snip}")
+                let old_note = if old_total > 800 {
+                    format!("\n...[truncated: showing 800 of {old_total} chars]")
+                } else {
+                    String::new()
+                };
+                let new_note = if new_total > 800 {
+                    format!("\n...[truncated: showing 800 of {new_total} chars]")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "Path: {path}{mode_tag}\n\n--- before\n{old_snip}{old_note}\n+++ after\n{new_snip}{new_note}"
+                )
             }
             ToolCall::RunCommand { command } => format!("Command: {command}"),
             ToolCall::UpdateMemory { content, mode } => {
@@ -1061,9 +1150,14 @@ pub fn builtin_tool_specs_for_profile(
             });
         }
         if perms.shell_exec != PermissionMode::Deny {
+            let cmd_desc = if !perms.sandbox && cfg!(windows) {
+                "Run a single-line shell command inside the bot's Allowed Workspace Folder (Windows cmd.exe — use Windows commands and double quotes, not bash syntax)."
+            } else {
+                "Run a single-line shell command inside the bot's Allowed Workspace Folder (e.g. python, node, npm, git, scripts)."
+            };
             specs.push(ToolSpec {
                 name: "run_command".to_string(),
-                description: "Run a single-line shell command inside the bot's Allowed Workspace Folder (e.g. python, node, npm, git, scripts).".to_string(),
+                description: cmd_desc.to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1506,9 +1600,18 @@ pub fn verify_workspace_root_path(
     }
     reject_symlink_or_reparse(root)?;
 
-    let meta = fs::symlink_metadata(root).map_err(|source| CoreError::Io {
-        path: root.to_string_lossy().to_string(),
-        source,
+    let meta = fs::symlink_metadata(root).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            CoreError::Validation(format!(
+                "Workspace folder '{}' does not exist yet. Create it first or pick an existing folder.",
+                root.display()
+            ))
+        } else {
+            CoreError::Io {
+                path: root.to_string_lossy().to_string(),
+                source,
+            }
+        }
     })?;
     if !meta.file_type().is_dir() {
         return Err(CoreError::Validation(format!(
@@ -1531,12 +1634,14 @@ pub fn verify_workspace_root_path(
 
     // Block overlap with WiskBot's own internal `data_dir` (`bots/`, `config.json`, `audit.jsonl`).
     if let Some(app_data) = data_dir {
-        if let Ok(canonical_data) = fs::canonicalize(app_data) {
-            if canonical.starts_with(&canonical_data) || canonical_data.starts_with(&canonical) {
-                return Err(CoreError::Validation(
-                    "Allowed workspace folder cannot overlap WiskBot's internal data/bots directory".to_string(),
-                ));
-            }
+        let canonical_data = fs::canonicalize(app_data).map_err(|source| CoreError::Io {
+            path: app_data.to_string_lossy().to_string(),
+            source,
+        })?;
+        if canonical.starts_with(&canonical_data) || canonical_data.starts_with(&canonical) {
+            return Err(CoreError::Validation(
+                "Allowed workspace folder cannot overlap WiskBot's internal data/bots directory".to_string(),
+            ));
         }
     }
 
@@ -1588,7 +1693,12 @@ pub fn resolve_scoped_path(
                         "Path segment '{seg}' cannot end with '.' or space"
                     )));
                 }
-                let stem = seg.split('.').next().unwrap_or("").to_ascii_lowercase();
+                let stem = seg
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches(' ')
+                    .to_ascii_lowercase();
                 if WINDOWS_RESERVED_STEMS.contains(&stem.as_str()) {
                     return Err(CoreError::Validation(format!(
                         "Path segment '{seg}' uses a reserved Windows device filename"
@@ -1630,6 +1740,18 @@ pub fn resolve_scoped_path(
                 "Resolved path escapes the bot's Allowed Workspace Folder".to_string(),
             ));
         }
+        if for_write {
+            if let Ok(rel_after) = canonical_target.strip_prefix(&canonical_root) {
+                if rel_after
+                    .components()
+                    .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git"))
+                {
+                    return Err(CoreError::Validation(
+                        "Writing inside .git/ is blocked for safety".to_string(),
+                    ));
+                }
+            }
+        }
         Ok(canonical_target)
     } else {
         let mut ancestor = candidate.as_path();
@@ -1649,14 +1771,30 @@ pub fn resolve_scoped_path(
                 "Target path resolves outside the bot's Allowed Workspace Folder".to_string(),
             ));
         }
+        if for_write {
+            if let Ok(rel_after) = canonical_ancestor.strip_prefix(&canonical_root) {
+                if rel_after
+                    .components()
+                    .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git"))
+                {
+                    return Err(CoreError::Validation(
+                        "Writing inside .git/ is blocked for safety".to_string(),
+                    ));
+                }
+            }
+        }
         Ok(candidate)
     }
 }
 
 fn reject_raw_path_hazards(raw: &str) -> Result<(), CoreError> {
-    if raw.chars().any(|c| c.is_control()) {
+    let raw = raw.trim();
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
         return Err(CoreError::Validation(
-            "Path cannot contain control characters".to_string(),
+            "Path cannot contain control or BiDi characters".to_string(),
         ));
     }
     if raw.contains("..") {
@@ -1702,6 +1840,11 @@ pub fn execute_sync_tool(
             })?;
             let verified_root = file_root(root)?;
             let target = resolve_scoped_path(&verified_root, path, true, false)?;
+            if !is_sensitive_filename(path) && is_sensitive_filename(&target.to_string_lossy()) {
+                return Err(CoreError::Validation(
+                    "Resolved path targets a sensitive file".to_string(),
+                ));
+            }
             let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
                 path: path.clone(),
                 source,
@@ -1754,6 +1897,11 @@ pub fn execute_sync_tool(
             })?;
             let verified_root = file_root(root)?;
             let target = resolve_scoped_path(&verified_root, path, true, false)?;
+            if !is_sensitive_filename(path) && is_sensitive_filename(&target.to_string_lossy()) {
+                return Err(CoreError::Validation(
+                    "Resolved path targets a sensitive file".to_string(),
+                ));
+            }
             let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
                 path: target.to_string_lossy().to_string(),
                 source,
@@ -1776,7 +1924,7 @@ pub fn execute_sync_tool(
                 let Ok(emeta) = fs::symlink_metadata(&entry_path) else {
                     continue;
                 };
-                if is_symlink_or_reparse_metadata(&emeta) {
+                if is_symlink_or_reparse_path(&entry_path, &emeta) {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -1938,6 +2086,11 @@ pub fn execute_sync_tool(
             })?;
             let verified_root = file_root(root)?;
             let target = resolve_scoped_path(&verified_root, path, true, true)?;
+            if !is_sensitive_filename(path) && is_sensitive_filename(&target.to_string_lossy()) {
+                return Err(CoreError::Validation(
+                    "Resolved path targets a sensitive file".to_string(),
+                ));
+            }
             let meta = fs::symlink_metadata(&target).map_err(|source| CoreError::Io {
                 path: path.clone(),
                 source,
@@ -1959,13 +2112,28 @@ pub fn execute_sync_tool(
                 CoreError::Validation(format!("'{path}' is not valid UTF-8 text"))
             })?;
 
-            // Exact match first; fall back to CRLF-normalized matching if file uses Windows CRLF.
+            // Exact match first; fall back to symmetric CRLF/LF matching without double-CR bugs.
+            let file_uses_crlf = current.contains("\r\n");
             let (effective_old, effective_new) = if current.contains(old_text.as_str()) {
-                (old_text.clone(), new_text.clone())
-            } else if current.contains("\r\n") && !old_text.contains("\r\n") {
+                let normalized_new = if file_uses_crlf {
+                    new_text.replace("\r\n", "\n").replace('\n', "\r\n")
+                } else {
+                    new_text.clone()
+                };
+                (old_text.clone(), normalized_new)
+            } else if file_uses_crlf && !old_text.contains("\r\n") {
                 let crlf_old = old_text.replace('\n', "\r\n");
                 if current.contains(&crlf_old) {
-                    (crlf_old, new_text.replace('\n', "\r\n"))
+                    (crlf_old, new_text.replace("\r\n", "\n").replace('\n', "\r\n"))
+                } else {
+                    return Err(CoreError::Validation(format!(
+                        "edit_file could not find 'old_text' in '{path}'. Read the file first to verify exact text."
+                    )));
+                }
+            } else if !file_uses_crlf && old_text.contains("\r\n") {
+                let lf_old = old_text.replace("\r\n", "\n");
+                if current.contains(&lf_old) {
+                    (lf_old, new_text.replace("\r\n", "\n"))
                 } else {
                     return Err(CoreError::Validation(format!(
                         "edit_file could not find 'old_text' in '{path}'. Read the file first to verify exact text."
@@ -2010,6 +2178,11 @@ pub fn execute_sync_tool(
             })?;
             let verified_root = file_root(root)?;
             let target = resolve_scoped_path(&verified_root, path, false, true)?;
+            if !is_sensitive_filename(path) && is_sensitive_filename(&target.to_string_lossy()) {
+                return Err(CoreError::Validation(
+                    "Resolved path targets a sensitive file".to_string(),
+                ));
+            }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|source| CoreError::Io {
                     path: parent.to_string_lossy().to_string(),
@@ -2154,7 +2327,7 @@ where
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if is_symlink_or_reparse_metadata(&meta) {
+        if is_symlink_or_reparse_path(&path, &meta) {
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
@@ -2247,7 +2420,7 @@ pub async fn execute_command_tool(
     let canonical_root = verify_workspace_root_path(root, data_dir)?;
     let cwd = strip_verbatim_prefix(&canonical_root);
 
-    run_scoped_command(&cwd, command, cancel).await
+    run_scoped_command(&cwd, command.trim(), cancel).await
 }
 
 /// Convenience async wrapper executing any tool call (used by unit tests and CLI/daemon callers).
@@ -2288,11 +2461,13 @@ async fn run_scoped_command(
 ) -> Result<String, CoreError> {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
-        c.args(["/C", command_str]);
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            c.creation_flags(CREATE_NO_WINDOW);
+            // /D skips AutoRun; /S strips only our outer quotes so embedded quotes pass verbatim to Node/tools.
+            c.args(["/D", "/S", "/C"])
+                .raw_arg(format!("\"{command_str}\""))
+                .creation_flags(CREATE_NO_WINDOW);
         }
         c
     } else {
@@ -2322,6 +2497,7 @@ async fn run_scoped_command(
             "WINDIR",
             "OS",
             "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
             "USERPROFILE",
             "APPDATA",
             "LOCALAPPDATA",
@@ -2336,6 +2512,8 @@ async fn run_scoped_command(
             "RUSTUP_HOME",
             "NVM_HOME",
             "NVM_SYMLINK",
+            "VOLTA_HOME",
+            "FNM_DIR",
         ]
     } else {
         &["PATH", "HOME", "LANG", "TERM", "CARGO_HOME", "RUSTUP_HOME"]
@@ -2345,6 +2523,9 @@ async fn run_scoped_command(
             cmd.env(key, val);
         }
     }
+    #[cfg(windows)]
+    cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+    cmd.env("NO_COLOR", "1").env("FORCE_COLOR", "0");
 
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
@@ -3376,5 +3557,77 @@ mod tests {
         );
         assert!(frontier_specs.iter().any(|s| s.name == "update_plan"));
         assert!(frontier_specs.iter().any(|s| s.name == "web_browse"));
+    }
+
+    #[tokio::test]
+    async fn task3_windows_quoting_security_and_edit_crlf_hardening() {
+        // Windows hijack extensions & .git/.vscode excluded from AllowTaskEdits.
+        for blocked in ["node.cmd", "node.bat", "script.ps1", "app.exe", ".vscode/tasks.json", ".git/config"] {
+            assert!(
+                !ToolCall::WriteFile { path: blocked.into(), content: "x".into() }.is_workspace_edit(),
+                "{blocked} must not be auto-editable via AllowTaskEdits"
+            );
+        }
+        assert!(ToolCall::WriteFile { path: "calc.js".into(), content: "ok".into() }.is_workspace_edit());
+
+        // Sensitive path coverage.
+        assert!(is_sensitive_filename(".git/config"));
+        assert!(is_sensitive_filename(".ssh/id_ecdsa"));
+        assert!(is_sensitive_filename(".aws/credentials"));
+        assert!(is_sensitive_filename("_netrc"));
+
+        // BiDi & NUL control rejection in WriteFile, EditFile, RunCommand.
+        assert!(ToolCall::WriteFile { path: "a.js".into(), content: "x\u{202E}y".into() }.validate().is_err());
+        assert!(ToolCall::EditFile { path: "a.js".into(), old_text: "a".into(), new_text: "b\0c".into(), replace_all: false }.validate().is_err());
+        assert!(ToolCall::RunCommand { command: "node --test\n".into() }.validate().is_err());
+
+        // Reserved Windows device name with space before extension rejected.
+        let dir = tempdir().unwrap();
+        assert!(resolve_scoped_path(dir.path(), "CON .js", false, true).is_err());
+        assert!(resolve_scoped_path(dir.path(), "NUL .txt", false, true).is_err());
+
+        // EditFile preview explicitly marks truncation past 800 chars.
+        let long_new = "a".repeat(900);
+        let edit_preview = ToolCall::EditFile {
+            path: "calc.js".into(),
+            old_text: "old".into(),
+            new_text: long_new,
+            replace_all: false,
+        }
+        .arguments_preview();
+        assert!(edit_preview.contains("truncated: showing 800 of 900 chars"));
+
+        // Symmetric CRLF/LF EditFile matching.
+        let data_dir = tempdir().unwrap();
+        let store = BotStore::new(data_dir.path().to_path_buf());
+        store.init_and_seed().unwrap();
+        fs::write(dir.path().join("lf.js"), "const a = 1;\nconst b = 2;\n").unwrap();
+        execute_sync_tool(
+            &ToolCall::EditFile {
+                path: "lf.js".into(),
+                old_text: "const a = 1;\r\nconst b = 2;".into(),
+                new_text: "const a = 10;\r\nconst b = 20;".into(),
+                replace_all: false,
+            },
+            Some(dir.path()),
+            Some(data_dir.path()),
+            "code",
+            &store,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("lf.js")).unwrap(), "const a = 10;\nconst b = 20;\n");
+
+        // Quoted command execution (critical on Windows cmd.exe /D /S /C + raw_arg).
+        let out = execute_command_tool(
+            if cfg!(windows) { r#"echo "hello world""# } else { r#"printf 'hello world'"# },
+            Some(dir.path()),
+            Some(data_dir.path()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(out.starts_with("Exit code: 0"), "unexpected output: {out}");
+        assert!(out.contains("hello world"), "missing quoted payload: {out}");
     }
 }

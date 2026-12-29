@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import "../styles/routines.css";
 import {
   AlertTriangle,
@@ -130,7 +131,8 @@ interface RightInspectorProps {
   configSyncVersion: number;
   memorySyncVersion: number;
   activeTab: InspectorTab;
-  focusWorkspaceNonce?: number;
+  inspectorFocusRequest?: { target: "workspace" | "permissions"; nonce: number } | null;
+  onClearInspectorFocus?: () => void;
   reviewRequest: { botId: string } | null;
   busy: boolean;
   rawConfigError: string | null;
@@ -159,7 +161,8 @@ export function RightInspector({
   configSyncVersion,
   memorySyncVersion,
   activeTab,
-  focusWorkspaceNonce = 0,
+  inspectorFocusRequest = null,
+  onClearInspectorFocus,
   reviewRequest,
   busy,
   rawConfigError,
@@ -197,6 +200,8 @@ export function RightInspector({
   const [allowedRoot, setAllowedRoot] = useState("");
   const [sandbox, setSandbox] = useState(false);
   const [readFiles, setReadFiles] = useState(true);
+  const [writeFilesMode, setWriteFilesMode] = useState<PermissionMode>("ask");
+  const [shellExecMode, setShellExecMode] = useState<PermissionMode>("ask");
   const [networkEnabled, setNetworkEnabled] = useState(true);
   const [updateMemoryMode, setUpdateMemoryMode] = useState<PermissionMode>("ask");
   const [dirCheck, setDirCheck] = useState<DirectoryCheckResult | null>(null);
@@ -233,30 +238,39 @@ export function RightInspector({
   }, [activeTab]);
 
   useEffect(() => {
-    if (!focusWorkspaceNonce || focusWorkspaceNonce <= 0) return;
+    if (!inspectorFocusRequest) return;
     setRoutinesActive(false);
     onTabChange("details");
-    const isSandboxed = Boolean(bot?.config?.permissions.sandbox);
-    if (!isSandboxed) {
+    const isSandboxed = sandbox;
+    if (inspectorFocusRequest.target === "permissions") {
+      setExpandedGroup("permissions");
+    } else if (!isSandboxed) {
       setExpandedGroup("workspace");
     }
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
-        const target = isSandboxed
-          ? (document.getElementById("bot-sandbox-toggle") as HTMLElement | null)
-          : (document.getElementById("bot-workspace-input") as HTMLInputElement | null);
+        const elId =
+          inspectorFocusRequest.target === "permissions"
+            ? "bot-shell-policy"
+            : isSandboxed
+              ? "bot-sandbox-toggle"
+              : "bot-workspace-input";
+        const target =
+          (document.getElementById(elId) as HTMLElement | null) ??
+          (document.getElementById("bot-read-policy") as HTMLElement | null);
         if (target) {
           target.scrollIntoView({ behavior: "smooth", block: "center" });
           target.focus();
         }
+        onClearInspectorFocus?.();
       });
     });
     return () => {
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [focusWorkspaceNonce, onTabChange, bot?.config?.permissions.sandbox]);
+  }, [inspectorFocusRequest, onTabChange, sandbox, onClearInspectorFocus]);
 
   useEffect(() => {
     if (!reviewRequest || reviewRequest.botId !== bot?.id || lastReviewRef.current === reviewRequest) return;
@@ -287,6 +301,8 @@ export function RightInspector({
     setAllowedRoot(cfg?.permissions.allowed_root ?? "");
     setSandbox(Boolean(cfg?.permissions.sandbox));
     setReadFiles(cfg?.permissions.read_files ?? true);
+    setWriteFilesMode(cfg?.permissions.write_files === "deny" ? "deny" : "ask");
+    setShellExecMode(cfg?.permissions.shell_exec === "deny" ? "deny" : "ask");
     setNetworkEnabled(cfg?.permissions.network ?? true);
     setUpdateMemoryMode(cfg?.permissions.update_memory ?? "ask");
     setScheduleEnabled(cfg?.schedule.enabled ?? false);
@@ -394,6 +410,8 @@ export function RightInspector({
       allowedRoot !== (cfg.permissions.allowed_root ?? "") ||
       sandbox !== Boolean(cfg.permissions.sandbox) ||
       readFiles !== cfg.permissions.read_files ||
+      writeFilesMode !== (cfg.permissions.write_files === "deny" ? "deny" : "ask") ||
+      shellExecMode !== (cfg.permissions.shell_exec === "deny" ? "deny" : "ask") ||
       networkEnabled !== (cfg.permissions.network ?? true) ||
       updateMemoryMode !== (cfg.permissions.update_memory ?? "ask") ||
       scheduleEnabled !== cfg.schedule.enabled ||
@@ -415,6 +433,8 @@ export function RightInspector({
     allowedRoot,
     sandbox,
     readFiles,
+    writeFilesMode,
+    shellExecMode,
     networkEnabled,
     updateMemoryMode,
     scheduleEnabled,
@@ -530,6 +550,8 @@ export function RightInspector({
         allowed_root: allowedRoot.trim() ? allowedRoot.trim() : null,
         sandbox,
         read_files: readFiles,
+        write_files: writeFilesMode,
+        shell_exec: shellExecMode,
         network: networkEnabled,
         update_memory: updateMemoryMode,
       },
@@ -620,7 +642,13 @@ export function RightInspector({
     : allowedRoot.trim()
       ? folderBasename(allowedRoot)
       : "Default outputs";
-  const permissionSummary = [readFiles ? "Auto-read" : "Ask to read", networkEnabled ? "Web on" : "Web off"].join(" · ");
+  const effectiveShellOn =
+    shellExecMode !== "deny" && (sandbox || allowedRoot.trim().length > 0);
+  const permissionSummary = [
+    readFiles ? "Auto-read" : "Ask to read",
+    effectiveShellOn ? "Shell on" : "Shell off",
+    networkEnabled ? "Web on" : "Web off",
+  ].join(" · ");
 
   return (
     <aside className="inspector" aria-label="Bot inspector">
@@ -974,6 +1002,8 @@ export function RightInspector({
                         <div className="key-input-row">
                           <Input
                             id="bot-workspace-input"
+                            aria-invalid={Boolean(dirCheck && !dirCheck.valid)}
+                            aria-describedby="bot-workspace-hint"
                             value={allowedRoot}
                             onChange={(e) => {
                               verifyReqRef.current += 1;
@@ -986,9 +1016,42 @@ export function RightInspector({
                             type="button"
                             variant="secondary"
                             size="lg"
+                            disabled={!isTauriRuntime() || checkingDir}
+                            icon={<FolderOpen size={14} strokeWidth={1.5} />}
+                            onClick={async () => {
+                              try {
+                                const picked = await invoke<string | null>("pick_watch_folder");
+                                if (!picked) return;
+                                const reqId = ++verifyReqRef.current;
+                                setAllowedRoot(picked);
+                                setCheckingDir(true);
+                                const res = await verifyDirectoryPath(picked);
+                                if (verifyReqRef.current !== reqId) return;
+                                setDirCheck(res);
+                                if (res.valid && res.canonical_path) {
+                                  setAllowedRoot(res.canonical_path);
+                                }
+                              } catch (err) {
+                                setDirCheck({
+                                  valid: false,
+                                  canonical_path: null,
+                                  message: formatBackendError(err),
+                                });
+                              } finally {
+                                setCheckingDir(false);
+                              }
+                            }}
+                          >
+                            Browse
+                          </ActionButton>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
+                          <ActionButton
+                            type="button"
+                            variant="secondary"
+                            size="sm"
                             loading={checkingDir}
                             disabled={!allowedRoot.trim()}
-                            icon={<FolderOpen size={14} strokeWidth={1.5} />}
                             onClick={async () => {
                               if (!isTauriRuntime()) {
                                 setDirCheck({
@@ -1024,21 +1087,47 @@ export function RightInspector({
                           >
                             {checkingDir ? "Checking" : "Verify"}
                           </ActionButton>
+                          {allowedRoot.trim() && (
+                            <ActionButton
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                verifyReqRef.current += 1;
+                                setAllowedRoot("");
+                                setDirCheck(null);
+                              }}
+                            >
+                              Use default
+                            </ActionButton>
+                          )}
+                          {dirCheck?.valid && detailsDirty && (
+                            <ActionButton
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => void saveDetailsNow()}
+                            >
+                              Apply
+                            </ActionButton>
+                          )}
                         </div>
                         {dirCheck ? (
                           <span
+                            id="bot-workspace-hint"
                             className={`field__hint ${
                               dirCheck.valid ? "field__hint--ok" : "field__hint--error"
                             }`}
                           >
                             {dirCheck.valid
                               ? detailsDirty
-                                ? "Valid folder — click Save Changes to apply."
+                                ? "Valid folder — click Apply or Save changes."
                                 : "Valid folder ready for scoped tools."
                               : dirCheck.message}
                           </span>
                         ) : (
-                          <span className="field__hint">
+                          <span id="bot-workspace-hint" className="field__hint">
                             {sandbox
                               ? "Not required while Linux computer is enabled. File tools and offline shell commands use /work inside the container."
                               : "Leave blank to use this bot's local outputs folder. Shell commands require a custom folder."}
@@ -1107,6 +1196,50 @@ export function RightInspector({
                         </div>
                       </div>
 
+                      <div className="field-row">
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-write-policy">
+                            File writes
+                          </label>
+                          <Select
+                            value={writeFilesMode}
+                            onValueChange={(v) => setWriteFilesMode(v as PermissionMode)}
+                          >
+                            <SelectTrigger id="bot-write-policy" className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="ask">Ask first</SelectItem>
+                              <SelectItem value="deny">Deny</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-shell-policy">
+                            Shell commands
+                          </label>
+                          <Select
+                            value={effectiveShellOn ? "ask" : "deny"}
+                            disabled={!sandbox && !allowedRoot.trim()}
+                            onValueChange={(v) => setShellExecMode(v as PermissionMode)}
+                          >
+                            <SelectTrigger id="bot-shell-policy" className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="ask">Ask first</SelectItem>
+                              <SelectItem value="deny">Deny</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          {!sandbox && !allowedRoot.trim() && (
+                            <span className="field__hint">
+                              Set a custom workspace folder to enable shell commands.
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
                       <div className="field">
                         <label className="field__label" htmlFor="bot-web-policy">
                           Web search &amp; fetch (0 DH)
@@ -1128,9 +1261,17 @@ export function RightInspector({
                       <div className="safety-strip">
                         <ShieldCheck size={14} aria-hidden="true" />
                         <span>
-                          {sandbox
-                            ? "Bots need your approval for every file write, memory edit, and Linux shell command."
-                            : "Bots need your approval for every file write, memory edit and shell command."}
+                          {(() => {
+                            const gated: string[] = [];
+                            if (writeFilesMode !== "deny") gated.push("file writes");
+                            if (updateMemoryMode !== "deny") gated.push("memory edits");
+                            if (effectiveShellOn) {
+                              gated.push(sandbox ? "Linux shell commands" : "shell commands");
+                            }
+                            return gated.length > 0
+                              ? `Bots need your approval for every ${gated.join(", ")}.`
+                              : "All file writes, memory edits, and shell commands are currently disabled.";
+                          })()}
                         </span>
                       </div>
                     </div>
