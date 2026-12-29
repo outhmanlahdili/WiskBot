@@ -39,6 +39,7 @@ type Inbox = {
   github_review: { bot_id: string; repo: string; number: number; title: string } | null;
   initiatives?: [string, InitiativeState][];
   unavailable: string[];
+  any_enabled?: boolean;
 };
 type Destination = "review" | "chat" | "routines";
 type Props = {
@@ -384,7 +385,11 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
           </ul>
         </section>}
         {inbox && !count && !hasInitiatives && !inbox.briefs.length && !recent.length && !inbox.unavailable.length && (
-          <p className="proactive-inbox__feedback">You’re caught up. Turn on Daily check-in in a bot’s Routines tab to get its daily brief.</p>
+          <p className="proactive-inbox__feedback">
+            {inbox.any_enabled
+              ? "You’re caught up. No new items right now — click Check now in Daily check-in to refresh."
+              : "You’re caught up. Turn on Daily check-in in a bot’s Routines tab to get its daily brief."}
+          </p>
         )}
       </PopoverContent>
       {review && <GmailDraftReview bot={review[0]} draft={review[1]} onClose={() => setReview(undefined)} />}

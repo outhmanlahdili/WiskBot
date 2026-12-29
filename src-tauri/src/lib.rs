@@ -218,6 +218,7 @@ pub fn run() {
             local_scheduler::get_routine_status,
             proactive::get_check_in,
             proactive::save_check_in,
+            proactive::check_in_now,
             proactive::get_proactive_inbox,
             initiative::initiative_decide,
             folder_watcher::folder_watch_status,

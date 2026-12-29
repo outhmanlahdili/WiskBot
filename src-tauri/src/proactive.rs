@@ -158,6 +158,7 @@ pub struct Inbox {
     github_review: Option<crate::github::ReviewSummary>,
     initiatives: Vec<(String, crate::initiative::InboxView)>,
     unavailable: Vec<String>,
+    any_enabled: bool,
 }
 
 #[tauri::command]
@@ -196,6 +197,9 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
             }
             match bot_dir(store, &bot.id).and_then(|dir| load(&dir)) {
                 Ok(check_in) => {
+                    if bot.execution_target == ExecutionTarget::Local && check_in.settings.enabled {
+                        inbox.any_enabled = true;
+                    }
                     if let Some(brief) = check_in.latest_brief {
                         inbox.briefs.push((bot.id, brief));
                     }
@@ -209,6 +213,73 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
         Ok(inbox)
     })
     .await?)
+}
+
+fn build_brief(store: &BotStore, data_dir: &Path, id: &str, config: &BotConfig, created_at: DateTime<Utc>) -> Brief {
+    let approvals = store.load_pending_approvals(Some(id));
+    let review = crate::github::pending_review(data_dir);
+    let runtime = store.routine_state(config);
+    let mut brief = Brief {
+        created_at,
+        approvals: approvals.as_ref().map_or(0, Vec::len),
+        github_review: matches!(&review, Ok(Some(item)) if item.bot_id == id),
+        failed: 0,
+        completed: 0,
+        sources_unavailable: approvals.is_err() || review.is_err() || runtime.is_err(),
+    };
+    if let Ok(mut runtime) = runtime {
+        runtime.sync(config, created_at);
+        for run in runtime.routines.values() {
+            if matches!(run.status, Status::Failed | Status::Interrupted) {
+                brief.failed += 1;
+            } else if run.status == Status::Completed
+                && run.last_completed_at.is_some_and(|at| {
+                    at <= created_at && at > created_at - chrono::Duration::hours(24)
+                })
+            {
+                brief.completed += 1;
+            }
+        }
+    }
+    brief
+}
+
+#[tauri::command]
+pub async fn check_in_now(
+    bot: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    let bot_id = bot.clone();
+    let run_initiative = with_store(state.store.clone(), move |store| {
+        let dir = bot_dir(store, &bot_id)?;
+        with_file_lock(&dir.join(".wiskbot.lock"), || {
+            let config = local_config(store, &bot_id)?;
+            let mut check_in = load(&dir)?;
+            if !check_in.settings.enabled {
+                return Err(CoreError::Validation(
+                    "Turn on Daily check-in first.".into(),
+                ));
+            }
+            let now = Local::now();
+            let brief = build_brief(store, &data_dir, &bot_id, &config, now.with_timezone(&Utc));
+            check_in.last_delivered_date = Some(now.date_naive());
+            check_in.latest_brief = Some(brief);
+            save(&dir, &check_in)?;
+            Ok(check_in.settings.initiative)
+        })
+    })
+    .await?;
+    let _ = app.emit("proactive-inbox-changed", ());
+    if run_initiative {
+        crate::initiative::poll(&app, &[bot]).await;
+    }
+    Ok(if run_initiative {
+        "Brief & initiative checked — open Inbox.".into()
+    } else {
+        "Brief updated — open Inbox.".into()
+    })
 }
 
 fn deliver(
@@ -235,32 +306,7 @@ fn deliver(
         if !check_in.due(date, time)? {
             return Ok(None);
         }
-        let created_at = now.with_timezone(&Utc);
-        let approvals = store.load_pending_approvals(Some(id));
-        let review = crate::github::pending_review(data_dir);
-        let runtime = store.routine_state(&config);
-        let mut brief = Brief {
-            created_at,
-            approvals: approvals.as_ref().map_or(0, Vec::len),
-            github_review: matches!(&review, Ok(Some(item)) if item.bot_id == id),
-            failed: 0,
-            completed: 0,
-            sources_unavailable: approvals.is_err() || review.is_err() || runtime.is_err(),
-        };
-        if let Ok(mut runtime) = runtime {
-            runtime.sync(&config, created_at);
-            for run in runtime.routines.values() {
-                if matches!(run.status, Status::Failed | Status::Interrupted) {
-                    brief.failed += 1;
-                } else if run.status == Status::Completed
-                    && run.last_completed_at.is_some_and(|at| {
-                        at <= created_at && at > created_at - chrono::Duration::hours(24)
-                    })
-                {
-                    brief.completed += 1;
-                }
-            }
-        }
+        let brief = build_brief(store, data_dir, id, &config, now.with_timezone(&Utc));
         check_in.last_delivered_date = Some(date);
         check_in.latest_brief = Some(brief);
         save(&dir, &check_in)?;

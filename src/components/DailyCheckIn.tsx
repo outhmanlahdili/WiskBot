@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
-import { ChevronRight, Clock } from "./icons";
+import { ChevronRight, Clock, RotateCcw } from "./icons";
 import { Button } from "./ui/button-clean";
 import { Input } from "./ui/input";
 import { Switch } from "./ui/switch-clean";
@@ -12,6 +12,8 @@ export function DailyCheckIn({ bot }: { bot: string }) {
   const [saved, setSaved] = useState<Settings>();
   const [time, setTime] = useState("");
   const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -30,6 +32,7 @@ export function DailyCheckIn({ bot }: { bot: string }) {
 
   async function save(enabled: boolean, localTime: string, initiative: boolean) {
     setSaving(true);
+    setStatusMsg("");
     setError("");
     try {
       const settings = await invoke<Settings>("save_check_in", {
@@ -41,6 +44,20 @@ export function DailyCheckIn({ bot }: { bot: string }) {
       setError(formatBackendError(err));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function checkNow() {
+    setChecking(true);
+    setStatusMsg("");
+    setError("");
+    try {
+      const msg = await invoke<string>("check_in_now", { bot });
+      setStatusMsg(msg);
+    } catch (err) {
+      setError(formatBackendError(err));
+    } finally {
+      setChecking(false);
     }
   }
 
@@ -99,14 +116,24 @@ export function DailyCheckIn({ bot }: { bot: string }) {
               />
             </label>
             {saved.enabled && (
-              <Button type="button" size="sm" variant="secondary"
-                disabled={saving || !time || time === saved.local_time}
-                onClick={() => void save(true, time, initiativeEnabled)}>
-                {saving ? "Saving…" : "Save time"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" variant="secondary"
+                  disabled={saving || checking || !time || time === saved.local_time}
+                  onClick={() => void save(true, time, initiativeEnabled)}>
+                  {saving ? "Saving…" : "Save time"}
+                </Button>
+                <Button type="button" size="sm" variant="secondary"
+                  disabled={saving || checking}
+                  loading={checking}
+                  icon={<RotateCcw size={13} aria-hidden="true" />}
+                  onClick={() => void checkNow()}>
+                  {checking ? "Checking…" : "Check now"}
+                </Button>
+              </div>
             )}
           </div>
         )}
+        {statusMsg && !error && <p className="field__hint" role="status">{statusMsg}</p>}
         {error && <p className="field__hint break-words" role="alert">{error}</p>}
       </section>
     </details>
