@@ -55,10 +55,26 @@ function classifyError(message: string, botName: string): ClassifiedError {
       icon: ShieldAlert,
     };
   }
-  if (/timeout|timed out|offline|refused|network|connect|unreachable|fetch|econn/.test(m)) {
+  if (/timeout|timed out|spent over \d+s thinking/i.test(m)) {
+    return {
+      title: "Response timed out",
+      guidance: "The model took too long to respond. Retry, lower thinking effort, or switch models.",
+      tone: "warning",
+      icon: Clock,
+    };
+  }
+  if (/\b50[0234]\b|overloaded|unavailable|bad gateway|internal error/i.test(m)) {
+    return {
+      title: "Provider temporarily unavailable",
+      guidance: "The provider had a temporary outage. Retry in a moment or switch models.",
+      tone: "warning",
+      icon: AlertTriangle,
+    };
+  }
+  if (/could not connect|offline|refused|network|unreachable|econn|enotfound|dns|tls|ssl|broken pipe|connection reset|stream interrupted/i.test(m)) {
     return {
       title: "Connection failed",
-      guidance: "Make sure the provider is reachable, then retry.",
+      guidance: "Could not reach the provider. Check your internet connection or retry.",
       tone: "danger",
       icon: AlertTriangle,
     };

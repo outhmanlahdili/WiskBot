@@ -209,9 +209,9 @@ struct StreamTimeouts {
 fn stream_timeouts_for_effort(effort: ReasoningEffort) -> StreamTimeouts {
     match effort {
         ReasoningEffort::Off | ReasoningEffort::Low => StreamTimeouts {
-            header_secs: 35,
-            idle_secs: 35,
-            max_thinking_secs: 45,
+            header_secs: 50,
+            idle_secs: 45,
+            max_thinking_secs: 60,
         },
         ReasoningEffort::Medium => StreamTimeouts {
             header_secs: 60,
@@ -652,8 +652,9 @@ fn shared_http_client(base_url: &str) -> Result<&'static Client, CoreError> {
         return Ok(existing);
     }
     let builder = Client::builder()
-        .connect_timeout(Duration::from_secs(6))
-        .pool_idle_timeout(Duration::from_secs(90))
+        .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(25))
+        .tcp_keepalive(Some(Duration::from_secs(20)))
         .tcp_nodelay(true)
         .redirect(Policy::none());
     let builder = if loopback {
@@ -2154,7 +2155,7 @@ async fn send_cancellable(
     cancel: &CancellationToken,
     header_timeout_secs: u64,
 ) -> Result<reqwest::Response, CoreError> {
-    const RETRY_DELAYS_MS: [u64; 2] = [1500, 3000];
+    const RETRY_DELAYS_MS: [u64; 2] = [600, 1800];
     let mut attempt = 0usize;
     let mut pending = Some(req);
 
@@ -2169,16 +2170,13 @@ async fn send_cancellable(
             None
         };
 
-        let resp = tokio::select! {
+        let send_res = tokio::select! {
             _ = cancel.cancelled() => return Err(CoreError::Cancelled),
             timed = tokio::time::timeout(
                 Duration::from_secs(header_timeout_secs),
                 current.send()
             ) => match timed {
-                Ok(res) => res.map_err(|e| CoreError::Provider {
-                    provider: provider.to_string(),
-                    message: format!("Could not connect to {provider}: {}", e.without_url()),
-                })?,
+                Ok(res) => res,
                 Err(_) => {
                     return Err(CoreError::Provider {
                         provider: provider.to_string(),
@@ -2190,7 +2188,40 @@ async fn send_cancellable(
             },
         };
 
-        if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        let resp = match send_res {
+            Ok(resp) => resp,
+            Err(e) => {
+                if let Some(cloned) =
+                    next_retry.filter(|_| e.is_connect() || e.is_request() || e.is_timeout())
+                {
+                    let delay = Duration::from_millis(RETRY_DELAYS_MS[attempt]);
+                    attempt += 1;
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    pending = Some(cloned);
+                    continue;
+                }
+                let message = if e.is_timeout() {
+                    format!("Request to {provider} timed out: {}", e.without_url())
+                } else {
+                    format!("Could not connect to {provider}: {}", e.without_url())
+                };
+                return Err(CoreError::Provider {
+                    provider: provider.to_string(),
+                    message,
+                });
+            }
+        };
+
+        if matches!(
+            resp.status(),
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+                | reqwest::StatusCode::BAD_GATEWAY
+                | reqwest::StatusCode::SERVICE_UNAVAILABLE
+                | reqwest::StatusCode::GATEWAY_TIMEOUT
+        ) {
             if let Some(cloned) = next_retry {
                 let delay = Duration::from_millis(RETRY_DELAYS_MS[attempt]);
                 attempt += 1;
@@ -2877,7 +2908,7 @@ mod tests {
         );
 
         let low_t = stream_timeouts_for_effort(ReasoningEffort::Low);
-        assert_eq!((low_t.header_secs, low_t.idle_secs, low_t.max_thinking_secs), (35, 35, 45));
+        assert_eq!((low_t.header_secs, low_t.idle_secs, low_t.max_thinking_secs), (50, 45, 60));
         let med_t = stream_timeouts_for_effort(ReasoningEffort::Medium);
         assert_eq!((med_t.header_secs, med_t.idle_secs, med_t.max_thinking_secs), (60, 60, 90));
         let high_t = stream_timeouts_for_effort(ReasoningEffort::High);
@@ -2972,5 +3003,47 @@ mod tests {
         let oll_calls = oll_acc.finish();
         assert_eq!(oll_calls.len(), 1);
         assert_eq!(oll_calls[0].name, "list_dir");
+    }
+
+    #[tokio::test]
+    async fn send_cancellable_retries_dropped_socket_and_502() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Attempt 1: immediately drop socket (simulates stale keep-alive drop).
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let _ = s1.shutdown().await;
+            drop(s1);
+
+            // Attempt 2: return transient HTTP 502.
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s2.read(&mut buf).await;
+            let _ = s2
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = s2.shutdown().await;
+
+            // Attempt 3: succeed with HTTP 200.
+            let (mut s3, _) = listener.accept().await.unwrap();
+            let _ = s3.read(&mut buf).await;
+            let _ = s3
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+            let _ = s3.shutdown().await;
+        });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/test");
+        let req = client.post(url).json(&json!({ "ping": true }));
+        let resp = send_cancellable(req, "mock", &CancellationToken::new(), 5)
+            .await
+            .expect("should recover on attempt 3");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), "ok");
+        server.await.unwrap();
     }
 }

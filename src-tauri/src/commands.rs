@@ -1330,13 +1330,20 @@ pub async fn send_chat_message(
                 };
                 return Ok((user_msg, context, execution_lock, Some(turn)));
             }
-            store
-                .append_message(&bot_id_for_append, &user_msg)
-                .map_err(ErrorPayload::from)?;
-
-            let history = store
+            let mut history = store
                 .load_messages(&bot_id_for_append)
                 .map_err(ErrorPayload::from)?;
+            if let Some(last) = history
+                .last()
+                .filter(|m| m.role == ChatRole::User && m.content.trim() == user_msg.content.trim())
+            {
+                user_msg = last.clone();
+            } else {
+                store
+                    .append_message(&bot_id_for_append, &user_msg)
+                    .map_err(ErrorPayload::from)?;
+                history.push(user_msg.clone());
+            }
             let prepared = prepare_chat(&bot, &history);
             Ok((user_msg, prepared, execution_lock, None))
         })
