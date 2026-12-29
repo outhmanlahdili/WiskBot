@@ -1164,6 +1164,7 @@ export function RightInspector({
                 <BotConnectorsList
                   key={bot.id}
                   botId={bot.id}
+                  modelProvider={bot.config?.model.provider}
                   onOpenConnectors={onOpenConnectors}
                 />
               </div>

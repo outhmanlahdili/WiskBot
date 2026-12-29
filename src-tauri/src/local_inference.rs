@@ -6,6 +6,31 @@ use wiskbot_core::{BotConfig, ProviderRequestConfig};
 
 type Result<T> = std::result::Result<T, String>;
 
+pub(crate) fn is_local_endpoint_candidate(state: &AppState, cfg: &BotConfig) -> bool {
+    let m = &cfg.model;
+    if !matches!(m.provider.as_str(), "ollama" | "lmstudio") {
+        return false;
+    }
+    if m.provider == "ollama" && m.model_id.to_ascii_lowercase().contains("cloud") {
+        return false;
+    }
+    let configured = m
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| state.provider_store.local_base_url(&m.provider).ok().flatten());
+    let Ok(url) = wiskbot_core::resolve_and_validate_provider_url(&m.provider, configured.as_deref())
+    else {
+        return false;
+    };
+    let Ok(parsed) = Url::parse(&url) else {
+        return false;
+    };
+    matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
 pub(crate) async fn local_model(
     state: &AppState,
     config: BotConfig,
@@ -16,10 +41,16 @@ pub(crate) async fn local_model(
             "Choose a local Ollama or LM Studio model for private connector content.".into(),
         );
     }
-    let configured = m.base_url.or(state
-        .provider_store
-        .local_base_url(&m.provider)
-        .map_err(|e| e.to_string())?);
+    let configured = m
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(state
+            .provider_store
+            .local_base_url(&m.provider)
+            .map_err(|e| e.to_string())?);
     let url = wiskbot_core::resolve_and_validate_provider_url(&m.provider, configured.as_deref())
         .map_err(|e| e.to_string())?;
     let parsed = Url::parse(&url).map_err(|_| "Invalid local model URL.")?;

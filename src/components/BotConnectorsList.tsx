@@ -35,8 +35,13 @@ interface GoogleStatus {
   can_send?: boolean;
 }
 
+interface ConnectorsSettings {
+  allow_cloud_models: boolean;
+}
+
 interface BotConnectorsListProps {
   botId: string;
+  modelProvider?: string;
   onOpenConnectors: () => void;
 }
 
@@ -44,29 +49,35 @@ interface BotConnectorsListProps {
  * Clean per-bot connector permission list for RightInspector -> Details.
  * Bots invoke enabled connectors naturally through chat AI tools instead of inline mini-forms.
  */
-export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsListProps) {
+export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: BotConnectorsListProps) {
   const [github, setGithub] = useState<GitHubWatchStatus | null>(null);
   const [notion, setNotion] = useState<NotionStatus | null>(null);
   const [calendar, setCalendar] = useState<GoogleStatus | null>(null);
   const [gmail, setGmail] = useState<GoogleStatus | null>(null);
+  const [allowCloudModels, setAllowCloudModels] = useState<boolean>(true);
+  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState<ConnectorId | null>(null);
   const [error, setError] = useState("");
 
   const refresh = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [ghRes, ntRes, calRes, gmRes] = await Promise.all([
+      const [ghRes, ntRes, calRes, gmRes, settingsRes] = await Promise.all([
         invoke<GitHubWatchStatus | null>("github_status").catch(() => null),
         invoke<NotionStatus>("notion_status", { bot: botId }).catch(() => null),
         invoke<GoogleStatus>("google_status", { service: "calendar", bot: botId }).catch(() => null),
         invoke<GoogleStatus>("google_status", { service: "gmail", bot: botId }).catch(() => null),
+        invoke<ConnectorsSettings>("connectors_settings_get").catch(() => null),
       ]);
       setGithub(ghRes);
       setNotion(ntRes);
       setCalendar(calRes);
       setGmail(gmRes);
+      if (settingsRes) setAllowCloudModels(settingsRes.allow_cloud_models);
+      setLoaded(true);
       setError("");
     } catch (e) {
+      setLoaded(true);
       setError(formatBackendError(e));
     }
   }, [botId]);
@@ -79,17 +90,37 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
     window.addEventListener("github-refresh", onRefresh);
     window.addEventListener("notion-changed", onRefresh);
     window.addEventListener("google-connector-changed", onRefresh);
+    window.addEventListener("connectors-settings-changed", onRefresh);
     return () => {
       void offGh.then((u) => u());
       window.removeEventListener("github-refresh", onRefresh);
       window.removeEventListener("notion-changed", onRefresh);
       window.removeEventListener("google-connector-changed", onRefresh);
+      window.removeEventListener("connectors-settings-changed", onRefresh);
     };
   }, [refresh]);
 
   if (!isTauriRuntime()) return null;
+  if (!loaded) {
+    return (
+      <div className="inspector-summary-group">
+        <div className="inspector-connector-row">
+          <span className="inspector-connector-row__hint">Loading connectors…</span>
+        </div>
+      </div>
+    );
+  }
 
   const assignedGh = github?.bot === botId ? github : null;
+  const isLocalProvider = modelProvider === "ollama" || modelProvider === "lmstudio";
+  const privatePausedByCloudPolicy =
+    !allowCloudModels &&
+    !isLocalProvider &&
+    Boolean(
+      (notion?.connected && notion.read_only) ||
+        (calendar?.connected && calendar.read_only) ||
+        (gmail?.connected && gmail.read_only),
+    );
 
   async function updateGitHub(next: GitHubAccess) {
     if (!assignedGh) return;
@@ -176,7 +207,7 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
       hint: calendar?.connected
         ? calendar.needs_reconnect
           ? "Reconnect needed"
-          : calendar.email || "Connected"
+          : calendar.email || "Primary calendar"
         : "Not connected",
       value: calendar?.read_only ? "read" : "off",
       disabled: busy !== null || !calendar || (!calendar.connected && !calendar.read_only),
@@ -212,6 +243,14 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
           (row.id === "notion" && !notion?.connected && !notion?.read_only) ||
           (row.id === "calendar" && !calendar?.connected && !calendar?.read_only) ||
           (row.id === "gmail" && !gmail?.connected && !gmail?.read_only);
+        const needsReconnect =
+          (row.id === "calendar" && Boolean(calendar?.connected && calendar.needs_reconnect)) ||
+          (row.id === "gmail" && Boolean(gmail?.connected && gmail.needs_reconnect));
+        const actionText = needsReconnect
+          ? "Reconnect"
+          : row.id === "github" && github
+            ? "Manage"
+            : "Set up";
 
         return (
           <div key={row.id} className="inspector-connector-row">
@@ -221,18 +260,24 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
               </span>
               <div className="inspector-connector-row__text">
                 <span className="inspector-connector-row__name">{row.name}</span>
-                <span className="inspector-connector-row__hint" title={row.hint}>
+                <span
+                  className="inspector-connector-row__hint"
+                  style={needsReconnect ? { color: "var(--warning-text)" } : undefined}
+                  title={row.hint}
+                >
                   {row.hint}
                 </span>
               </div>
             </div>
-            {isNotReady ? (
+            {isNotReady || needsReconnect ? (
               <button
                 type="button"
                 className="inspector-connector-action"
+                aria-label={`${actionText} ${row.name}`}
+                style={needsReconnect ? { color: "var(--warning-text)" } : undefined}
                 onClick={onOpenConnectors}
               >
-                <span>{row.id === "github" && github ? "Manage" : "Set up"}</span>
+                <span>{actionText}</span>
                 <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
               </button>
             ) : (
@@ -255,6 +300,28 @@ export function BotConnectorsList({ botId, onOpenConnectors }: BotConnectorsList
           </div>
         );
       })}
+      {privatePausedByCloudPolicy && (
+        <div
+          className="inspector-connector-row"
+          role="status"
+          style={{ alignItems: "flex-start", gap: 8 }}
+        >
+          <span
+            className="inspector-connector-row__hint"
+            style={{ color: "var(--warning-text)", whiteSpace: "normal", lineHeight: 1.4 }}
+          >
+            Private connectors are paused on cloud models.
+          </span>
+          <button
+            type="button"
+            className="inspector-connector-action"
+            onClick={onOpenConnectors}
+          >
+            <span>Allow</span>
+            <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <p className="inspector-connector-error" role="status">

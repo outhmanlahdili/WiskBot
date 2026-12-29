@@ -250,6 +250,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
         allowCloudModels: next,
       });
       setSettings(saved);
+      broadcast("connectors-settings-changed");
     } catch (error) {
       setFeedback("global", { tone: "error", text: formatBackendError(error) });
     } finally {
@@ -315,11 +316,11 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
         ? `${github.repo}${ghBotName ? ` · ${ghBotName}` : ""}`
         : "Watch public issues and draft replies",
       statusText: github
-        ? !github.has_token
+        ? !github.has_token && !ghOAuth?.has_account_token
           ? "No token"
           : accessLabel(github.access)
         : "Set up",
-      statusKind: github?.has_token && github.access !== "off" ? "ok" : "muted",
+      statusKind: (github?.has_token || ghOAuth?.has_account_token) && github?.access !== "off" ? "ok" : "muted",
     },
     {
       id: "notion",
@@ -1099,10 +1100,21 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
 
     return (
       <div className="provider-acc-body connector-drawer">
-        {isConnected && status?.email && (
+        {isConnected && status?.needs_reconnect && (
+          <p className="field__hint" role="alert" style={{ color: "var(--warning-text)" }}>
+            Your Google session expired or was revoked. Click <strong>Reconnect Google</strong> below to restore access.
+          </p>
+        )}
+        {isConnected && !status?.needs_reconnect && (
           <p className="field__hint">
-            Signed in as <strong>{status.email}</strong>.{" "}
-            {svc === "gmail" && !status.can_send
+            {status?.email ? (
+              <>
+                Signed in as <strong>{status.email}</strong>.{" "}
+              </>
+            ) : (
+              <>Connected.{" "}</>
+            )}
+            {svc === "gmail" && !status?.can_send
               ? "Currently read-only — click Reconnect Google below to enable sending emails (always asks first)."
               : svc === "gmail"
                 ? "Read access is active and sending always asks for your approval first."

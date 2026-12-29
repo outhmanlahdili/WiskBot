@@ -46,6 +46,7 @@ interface ToolActivityTickerProps {
   sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
+  onOpenConnectors?: () => void;
 }
 
 /**
@@ -66,6 +67,7 @@ export function ToolActivityTicker({
   sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
+  onOpenConnectors,
 }: ToolActivityTickerProps) {
   const [expanded, setExpanded] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -156,7 +158,7 @@ export function ToolActivityTicker({
     stepCountLabel !== null && (mode === "summary" || isWorking || tools.length >= 2);
   const issueLabel =
     summary.issueCount > 0 && !isWorking
-      ? `${summary.issueCount} ${summary.issueCount === 1 ? "issue" : "issues"}`
+      ? `${summary.issueCount} failed`
       : null;
 
   const morphContent = (
@@ -223,6 +225,7 @@ export function ToolActivityTicker({
               sandbox={sandbox}
               onOpenMemory={onOpenMemory}
               onOpenWorkspace={onOpenWorkspace}
+              onOpenConnectors={onOpenConnectors}
             />
           ))}
           {activeMeta && (

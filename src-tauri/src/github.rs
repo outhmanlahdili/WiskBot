@@ -44,12 +44,86 @@ struct Draft {
 }
 
 #[derive(Deserialize)]
+struct IssueLabel {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct IssueUser {
+    #[serde(default)]
+    login: String,
+}
+
+#[derive(Deserialize)]
 struct Issue {
     number: u64,
     title: String,
     body: Option<String>,
     state: String,
     pull_request: Option<serde_json::Value>,
+    #[serde(default)]
+    labels: Vec<IssueLabel>,
+    #[serde(default)]
+    user: Option<IssueUser>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    comments: u64,
+    #[serde(default)]
+    html_url: Option<String>,
+}
+
+const MAX_GITHUB_RESPONSE_BYTES: usize = 1024 * 1024;
+static GITHUB_CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(resp: Response) -> Result<T> {
+    if resp.content_length().is_some_and(|n| n > MAX_GITHUB_RESPONSE_BYTES as u64) {
+        return Err("GitHub response was too large.".into());
+    }
+    let bytes = resp.bytes().await.map_err(|_| "Unexpected GitHub response.")?;
+    if bytes.len() > MAX_GITHUB_RESPONSE_BYTES {
+        return Err("GitHub response was too large.".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Unexpected GitHub response.".into())
+}
+
+fn github_http_error(resp: &Response, context: &str) -> String {
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return "GitHub token is invalid or expired (401). Reconnect in Settings → Connectors → GitHub.".into();
+    }
+    if status == reqwest::StatusCode::FORBIDDEN
+        && resp
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == "0")
+    {
+        return "GitHub API rate limit reached (403). Sign in with GitHub or add a token in Settings → Connectors → GitHub.".into();
+    }
+    format!("GitHub returned {status} {context}. Check repo access.")
+}
+
+fn clip_single_line(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_ws = false;
+    for ch in s.chars() {
+        if out.chars().count() >= max_chars {
+            out.push('…');
+            break;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+            }
+            prev_ws = true;
+        } else if !ch.is_control() {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out.trim().to_string()
 }
 
 fn validate(repo: &str) -> Result<()> {
@@ -96,12 +170,30 @@ fn replace(dir: &Path, expected: Option<&Watch>, next: Option<&Watch>) -> Result
 }
 
 fn client() -> Result<Client> {
-    Client::builder()
+    if let Some(c) = GITHUB_CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
+    );
+    headers.insert(
+        reqwest::header::HeaderName::from_static("x-github-api-version"),
+        reqwest::header::HeaderValue::from_static("2022-11-28"),
+    );
+    let built = Client::builder()
         .user_agent("WiskBot-desktop")
+        .default_headers(headers)
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(25))
+        .tcp_keepalive(Duration::from_secs(20))
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(|_| "Cannot start GitHub client.".into())
+        .map_err(|_| "Cannot start GitHub client.".to_string())?;
+    let _ = GITHUB_CLIENT.set(built.clone());
+    Ok(GITHUB_CLIENT.get().cloned().unwrap_or(built))
 }
 
 async fn get<T: serde::de::DeserializeOwned>(http: &Client, url: String) -> Result<T> {
@@ -171,16 +263,22 @@ fn model(state: &AppState, cfg: BotConfig) -> Result<ProviderRequestConfig> {
     let m = cfg.model;
     let (url, key) = match m.provider.as_str() {
         "ollama" | "lmstudio" => {
-            let custom = m.base_url.or(state
-                .provider_store
-                .local_base_url(&m.provider)
-                .map_err(|e| e.to_string())?);
+            let custom = m
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or(state
+                    .provider_store
+                    .local_base_url(&m.provider)
+                    .map_err(|e| e.to_string())?);
             let url =
                 wiskbot_core::resolve_and_validate_provider_url(&m.provider, custom.as_deref())
                     .map_err(|e| e.to_string())?;
             let parsed = reqwest::Url::parse(&url).map_err(|_| "Invalid local endpoint.")?;
             if !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-                || m.model_id.contains("cloud")
+                || m.model_id.to_ascii_lowercase().contains("cloud")
             {
                 return Err("Use a local model on localhost.".into());
             }
@@ -318,10 +416,7 @@ pub fn github_status(state: State<'_, AppState>) -> Result<Option<WatchStatus>> 
     let Some(watch) = load(&state.data_dir)? else {
         return Ok(None);
     };
-    let has_token = entry(&watch.repo)
-        .ok()
-        .and_then(|e| e.get_password().ok())
-        .is_some_and(|t| !t.trim().is_empty());
+    let has_token = oauth::load_repo_or_account_token(&watch.repo).is_some();
     Ok(Some(WatchStatus { watch, has_token }))
 }
 
@@ -383,28 +478,62 @@ pub(crate) async fn tool_list_issues(
         _ => "open",
     };
     let limit = max_results.unwrap_or(10).clamp(1, 20);
-    // GitHub's /issues endpoint includes PRs, so over-fetch before filtering them out.
-    let per_page = (limit * 3).min(60);
-    let mut req = client()?.get(format!(
-        "{API}/{repo}/issues?state={filter}&sort=updated&direction=desc&per_page={per_page}"
-    ));
-    if let Some(tok) = oauth::load_repo_or_account_token(&repo) {
-        req = req.bearer_auth(tok);
+    let http = client()?;
+    let tok = oauth::load_repo_or_account_token(&repo);
+    let mut issues: Vec<String> = Vec::new();
+    // GitHub's /issues endpoint includes PRs, so fetch up to 2 pages of 100 items before filtering them out.
+    for page in 1..=2u8 {
+        let mut req = http.get(format!(
+            "{API}/{repo}/issues?state={filter}&sort=updated&direction=desc&per_page=100&page={page}"
+        ));
+        if let Some(t) = tok.as_deref() {
+            req = req.bearer_auth(t);
+        }
+        let resp = req.send().await.map_err(|_| "Cannot reach GitHub.")?;
+        if !resp.status().is_success() {
+            return Err(github_http_error(&resp, &format!("for {repo}")));
+        }
+        let rows: Vec<Issue> = read_bounded_json(resp).await?;
+        let raw_count = rows.len();
+        for i in rows.into_iter().filter(|i| i.pull_request.is_none()) {
+            if issues.len() >= limit {
+                break;
+            }
+            let title = clip_single_line(&i.title, 160);
+            let st = clip_single_line(&i.state, 24);
+            let mut meta = vec![format!("#{num} [{st}] {title}", num = i.number)];
+            if let Some(author) = i.user.map(|u| clip_single_line(&u.login, 40)).filter(|s| !s.is_empty()) {
+                meta.push(format!("by @{author}"));
+            }
+            if let Some(upd) = i.updated_at.as_deref().map(|s| s.get(..10).unwrap_or(s)).filter(|s| !s.is_empty()) {
+                meta.push(format!("updated {upd}"));
+            }
+            if i.comments > 0 {
+                meta.push(format!("{} comment{}", i.comments, if i.comments == 1 { "" } else { "s" }));
+            }
+            let labels: Vec<String> = i
+                .labels
+                .into_iter()
+                .map(|l| clip_single_line(&l.name, 32))
+                .filter(|s| !s.is_empty())
+                .take(5)
+                .collect();
+            if !labels.is_empty() {
+                meta.push(format!("labels: {}", labels.join(", ")));
+            }
+            let mut line = meta.join(" | ");
+            if let Some(url) = i.html_url.as_deref().map(str::trim).filter(|u| u.starts_with("https://")) {
+                line.push_str(&format!(" | {url}"));
+            }
+            if let Some(excerpt) = i.body.as_deref().map(|b| clip_single_line(b, 160)).filter(|s| !s.is_empty()) {
+                line.push_str(&format!("\n  {excerpt}"));
+            }
+            issues.push(line);
+        }
+        if issues.len() >= limit || raw_count < 100 {
+            break;
+        }
     }
-    let resp = req.send().await.map_err(|_| "Cannot reach GitHub.")?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub returned {}. Check repo access.", resp.status()));
-    }
-    let rows: Vec<Issue> = resp.json().await.map_err(|_| "Unexpected GitHub response.")?;
-    let issues: Vec<String> = rows
-        .into_iter()
-        .filter(|i| i.pull_request.is_none())
-        .take(limit)
-        .map(|i| {
-            let title: String = i.title.chars().take(160).collect();
-            format!("#{} [{}] {title}", i.number, i.state)
-        })
-        .collect();
     if issues.is_empty() {
         Ok(format!("No {filter} issues found in {repo}."))
     } else {
@@ -417,29 +546,48 @@ pub(crate) async fn tool_get_issue(
     bot_id: &str,
     number: u64,
 ) -> Result<String> {
-    let (repo, _, has_token) = bot_github_capability(&state.data_dir, bot_id)
+    let (repo, _, _) = bot_github_capability(&state.data_dir, bot_id)
         .ok_or("GitHub is not enabled for this bot.")?;
     let http = client()?;
-    let tok = if has_token {
-        entry(&repo).ok().and_then(|e| e.get_password().ok()).filter(|t| !t.trim().is_empty())
-    } else {
-        None
-    };
+    let tok = oauth::load_repo_or_account_token(&repo);
     let mut req = http.get(format!("{API}/{repo}/issues/{number}"));
     if let Some(t) = tok.as_deref() {
         req = req.bearer_auth(t);
     }
     let resp = req.send().await.map_err(|_| "Cannot reach GitHub.")?;
     if !resp.status().is_success() {
-        return Err(format!("GitHub returned {} for #{number}.", resp.status()));
+        return Err(github_http_error(&resp, &format!("for #{number}")));
     }
-    let issue: Issue = resp.json().await.map_err(|_| "Unexpected GitHub response.")?;
+    let issue: Issue = read_bounded_json(resp).await?;
+    let title = clip_single_line(&issue.title, 250);
+    let st = clip_single_line(&issue.state, 32);
     let body: String = issue.body.unwrap_or_default().chars().take(4_000).collect();
-    let mut out = format!(
-        "Repository: {repo}\nIssue #{}: {}\nState: {}\n\n{}",
-        issue.number, issue.title, issue.state, body.trim()
-    );
-    let mut creq = http.get(format!("{API}/{repo}/issues/{number}/comments?per_page=10"));
+    let mut header = vec![
+        format!("Repository: {repo}"),
+        format!("Issue #{}: {}", issue.number, title),
+        format!("State: {st}"),
+    ];
+    if let Some(author) = issue.user.map(|u| clip_single_line(&u.login, 64)).filter(|s| !s.is_empty()) {
+        header.push(format!("Author: @{author}"));
+    }
+    if let Some(upd) = issue.updated_at.as_deref().map(|s| s.get(..10).unwrap_or(s)).filter(|s| !s.is_empty()) {
+        header.push(format!("Updated: {upd}"));
+    }
+    let labels: Vec<String> = issue
+        .labels
+        .into_iter()
+        .map(|l| clip_single_line(&l.name, 40))
+        .filter(|s| !s.is_empty())
+        .take(10)
+        .collect();
+    if !labels.is_empty() {
+        header.push(format!("Labels: {}", labels.join(", ")));
+    }
+    if let Some(url) = issue.html_url.as_deref().map(str::trim).filter(|u| u.starts_with("https://")) {
+        header.push(format!("URL: {url}"));
+    }
+    let mut out = format!("{}\n\n{}", header.join("\n"), body.trim());
+    let mut creq = http.get(format!("{API}/{repo}/issues/{number}/comments?per_page=30"));
     if let Some(t) = tok.as_deref() {
         creq = creq.bearer_auth(t);
     }
@@ -454,12 +602,20 @@ pub(crate) async fn tool_get_issue(
             struct CommentUser {
                 login: Option<String>,
             }
-            if let Ok(comments) = cresp.json::<Vec<CommentRow>>().await {
-                if !comments.is_empty() {
+            if let Ok(comments) = read_bounded_json::<Vec<CommentRow>>(cresp).await {
+                let start = comments.len().saturating_sub(10);
+                let recent = &comments[start..];
+                if !recent.is_empty() {
                     out.push_str("\n\nRecent comments:");
-                    for c in comments.into_iter().take(10) {
-                        let who = c.user.and_then(|u| u.login).unwrap_or_else(|| "user".into());
-                        let text: String = c.body.unwrap_or_default().chars().take(600).collect();
+                    for c in recent {
+                        let who = c
+                            .user
+                            .as_ref()
+                            .and_then(|u| u.login.as_deref())
+                            .map(|s| clip_single_line(s, 64))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "user".into());
+                        let text: String = c.body.as_deref().unwrap_or_default().chars().take(1_000).collect();
                         out.push_str(&format!("\n- @{who}: {}", text.trim()));
                     }
                 }
@@ -576,21 +732,15 @@ pub fn github_set_access(
 #[tauri::command]
 pub async fn github_test(state: State<'_, AppState>) -> Result<String> {
     let w = load(&state.data_dir)?.ok_or("Connect a repository first.")?;
-    let key = entry(&w.repo)?;
-    let (request, authenticated) = {
-        let request = client()?.get(format!("{API}/{}/issues?per_page=1", w.repo));
-        match key.get_password() {
-            Ok(token) => (request.bearer_auth(token), true),
-            Err(keyring::Error::NoEntry) => (request, false),
-            Err(_) => return Err("Could not read the saved GitHub token.".into()),
-        }
-    };
+    let tok = oauth::load_repo_or_account_token(&w.repo);
+    let authenticated = tok.is_some();
+    let mut request = client()?.get(format!("{API}/{}/issues?per_page=1", w.repo));
+    if let Some(token) = tok {
+        request = request.bearer_auth(token);
+    }
     let response = request.send().await.map_err(|_| "Cannot reach GitHub.")?;
     if !response.status().is_success() {
-        return Err(format!(
-            "GitHub {}. Check repository access and token.",
-            response.status()
-        ));
+        return Err(github_http_error(&response, &format!("for {}", w.repo)));
     }
     Ok(if authenticated {
         "Repository reachable with the saved token. Posting permission was not tested."
@@ -611,11 +761,7 @@ pub fn github_posting_ready(state: State<'_, AppState>) -> Result<bool> {
     let Some(watch) = load(&state.data_dir)? else {
         return Ok(false);
     };
-    match entry(&watch.repo)?.get_password() {
-        Ok(token) => Ok(!token.trim().is_empty()),
-        Err(keyring::Error::NoEntry) => Ok(false),
-        Err(_) => Err("Could not read the GitHub token from Windows Credential Manager.".into()),
-    }
+    Ok(oauth::load_repo_or_account_token(&watch.repo).is_some())
 }
 
 #[tauri::command]
@@ -761,9 +907,8 @@ pub async fn github_decide(state: State<'_, AppState>, review: Watch, approve: b
         return Err("Enable Writes ask first for this bot before approving.".into());
     }
     config(&state, &w.bot)?;
-    let token = entry(&w.repo)?
-        .get_password()
-        .map_err(|_| "Save a GitHub token in Settings → Connectors first.")?;
+    let token = oauth::load_repo_or_account_token(&w.repo)
+        .ok_or("Save a GitHub token in Settings → Connectors first.")?;
     let done = post(&state.data_dir, &http, API, &w, &token, || {
         audit(&state, &w, ApprovalOutcome::ApprovedOnce, "approved")
     })

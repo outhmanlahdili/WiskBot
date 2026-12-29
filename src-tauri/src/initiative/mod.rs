@@ -375,13 +375,20 @@ async fn can_read_private_connectors(state: &AppState, cfg: &BotConfig) -> bool 
     if meta.allow_cloud_models {
         return true;
     }
-    let configured = cfg.model.base_url.clone().or_else(|| {
-        state
-            .provider_store
-            .local_base_url(&cfg.model.provider)
-            .ok()
-            .flatten()
-    });
+    let configured = cfg
+        .model
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            state
+                .provider_store
+                .local_base_url(&cfg.model.provider)
+                .ok()
+                .flatten()
+        });
     if !private_model_policy_allows(
         false,
         &cfg.model.provider,

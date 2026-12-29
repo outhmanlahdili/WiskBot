@@ -22,7 +22,7 @@ type TextBlock =
   | { type: "heading"; level: number; text: string }
   | { type: "hr" }
   | { type: "ul"; items: string[] }
-  | { type: "ol"; items: string[] }
+  | { type: "ol"; items: string[]; start: number }
   | { type: "quote"; lines: string[] }
   | { type: "table"; headers: string[]; rows: string[][] }
   | { type: "paragraph"; lines: string[] };
@@ -104,7 +104,7 @@ function parseTextBlocks(text: string): TextBlock[] {
       continue;
     }
 
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       blocks.push({
         type: "heading",
@@ -148,12 +148,13 @@ function parseTextBlocks(text: string): TextBlock[] {
     }
 
     if (/^\s*\d+\.\s+/.test(line)) {
+      const start = Number(line.match(/^\s*(\d+)\./)?.[1] ?? 1) || 1;
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
         items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
         i++;
       }
-      blocks.push({ type: "ol", items });
+      blocks.push({ type: "ol", items, start });
       continue;
     }
 
@@ -164,7 +165,7 @@ function parseTextBlocks(text: string): TextBlock[] {
       if (
         curTrim.length === 0 ||
         /^(-{3,}|\*{3,}|_{3,})$/.test(curTrim) ||
-        /^(#{1,4})\s+/.test(curTrim) ||
+        /^(#{1,6})\s+/.test(curTrim) ||
         /^>\s?/.test(curTrim) ||
         /^\s*[-*]\s+/.test(cur) ||
         /^\s*\d+\.\s+/.test(cur) ||
@@ -217,9 +218,10 @@ function trimBareUrl(raw: string): { url: string; trailing: string } {
   return { url, trailing };
 }
 
-function renderInline(line: string, keyPrefix: string) {
+function renderInline(line: string, keyPrefix: string, depth = 0): React.ReactNode {
+  if (depth >= 3) return line;
   const tokens = line.split(
-    /(`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|\*(?!\s)[^*]+(?<!\s)\*|https?:\/\/[^\s<>]+)/g,
+    /(`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*(?:[^*`]|`[^`]+`)+\*\*|\*(?!\s)(?:[^*`]|`[^`]+`)+(?<!\s)\*|https?:\/\/[^\s<>]+)/g,
   );
   return tokens.map((token, idx) => {
     const key = `${keyPrefix}-${idx}`;
@@ -246,7 +248,7 @@ function renderInline(line: string, keyPrefix: string) {
               void openExternalUrl(safe);
             }}
           >
-            {mdLink[1]}
+            {renderInline(mdLink[1], `${key}-a`, depth + 1)}
           </a>
         );
       }
@@ -274,10 +276,18 @@ function renderInline(line: string, keyPrefix: string) {
       }
     }
     if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
-      return <strong key={key}>{token.slice(2, -2)}</strong>;
+      return (
+        <strong key={key}>
+          {renderInline(token.slice(2, -2), `${key}-b`, depth + 1)}
+        </strong>
+      );
     }
     if (token.startsWith("*") && token.endsWith("*") && token.length > 2) {
-      return <em key={key}>{token.slice(1, -1)}</em>;
+      return (
+        <em key={key}>
+          {renderInline(token.slice(1, -1), `${key}-i`, depth + 1)}
+        </em>
+      );
     }
     return <Fragment key={key}>{token}</Fragment>;
   });
@@ -796,10 +806,12 @@ function TableBlock({
       text = [headerRow, sepRow, ...bodyRows].join("\n");
     }
     try {
-      await navigator.clipboard.writeText(text);
-      setCopiedMode(mode);
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(() => setCopiedMode(null), 1600);
+      const ok = await copyTextSafe(text);
+      if (ok) {
+        setCopiedMode(mode);
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => setCopiedMode(null), 1600);
+      }
     } catch {
       // Clipboard unavailable.
     }
@@ -917,7 +929,7 @@ const MemoBlock = memo(function MemoBlock({
       );
     case "ol":
       return (
-        <ol className="md-list">
+        <ol className="md-list" start={block.start > 1 ? block.start : undefined}>
           {block.items.map((item, idx) => (
             <li key={`${keyPrefix}-ol-${idx}`}>
               {renderInline(item, `${keyPrefix}-ol-${idx}`)}

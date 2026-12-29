@@ -354,6 +354,7 @@ interface ChatMessageItemProps {
   sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
+  onOpenConnectors?: () => void;
 }
 
 const ChatMessageItem = memo(function ChatMessageItem({
@@ -372,6 +373,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
+  onOpenConnectors,
 }: ChatMessageItemProps) {
   const parsed = useMemo(
     () =>
@@ -439,6 +441,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                       sandbox={sandbox}
                       onOpenMemory={onOpenMemory}
                       onOpenWorkspace={onOpenWorkspace}
+                      onOpenConnectors={onOpenConnectors}
                     />
                   );
                 }
@@ -452,6 +455,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                           sandbox={sandbox}
                           onOpenMemory={onOpenMemory}
                           onOpenWorkspace={onOpenWorkspace}
+                          onOpenConnectors={onOpenConnectors}
                         />
                       </div>
                     )}
@@ -1621,6 +1625,7 @@ export function CenterWorkspace({
                   onRetry={handleRetryPrompt}
                   onOpenMemory={room ? undefined : handleOpenMemory}
                   onOpenWorkspace={room ? undefined : handleOpenWorkspace}
+                  onOpenConnectors={onOpenConnectors}
                 />;
               })}
               {room && latest?.role === "assistant" && !isStreaming && !streamError && (
@@ -1666,6 +1671,7 @@ export function CenterWorkspace({
                             sandbox={!room && Boolean(config?.permissions.sandbox)}
                             onOpenMemory={room ? undefined : handleOpenMemory}
                             onOpenWorkspace={room ? undefined : handleOpenWorkspace}
+                            onOpenConnectors={onOpenConnectors}
                           />
                         )}
                         {activePlan && activePlan.steps.length > 0 && (

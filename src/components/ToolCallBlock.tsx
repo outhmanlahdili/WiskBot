@@ -9,6 +9,7 @@ import {
   FileEdit,
   FileText,
   FolderOpen,
+  Plug,
   Search,
   ShieldAlert,
   Terminal,
@@ -22,13 +23,14 @@ interface ToolCallBlockProps {
   sandbox?: boolean;
   onOpenMemory?: () => void;
   onOpenWorkspace?: () => void;
+  onOpenConnectors?: () => void;
 }
 
 type ToolTone = "ok" | "warn" | "error" | "muted";
 
 interface ToolAction {
   label: string;
-  kind: "workspace" | "memory";
+  kind: "workspace" | "memory" | "connectors";
 }
 
 interface ToolNotice {
@@ -200,9 +202,7 @@ function joinParts(parts: string[]): string {
 }
 
 export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySummary {
-  const issueCount = records.filter(
-    (r) => !r.ok || r.decision === "blocked" || r.decision === "denied",
-  ).length;
+  const issueCount = records.filter((r) => !r.ok && r.decision !== "denied").length;
 
   if (records.length === 0) {
     return { label: "Activity", issueCount: 0 };
@@ -221,10 +221,12 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
   let commands = 0;
   let memoryUpdates = 0;
   let planUpdates = 0;
-  let githubCalls = 0;
+  let githubReads = 0;
+  let githubComments = 0;
   let notionCalls = 0;
   let calendarCalls = 0;
-  let gmailCalls = 0;
+  let gmailReads = 0;
+  let emailsSent = 0;
   let other = 0;
 
   for (const r of records) {
@@ -262,8 +264,10 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
         break;
       case "github_list_issues":
       case "github_get_issue":
+        githubReads++;
+        break;
       case "github_comment_issue":
-        githubCalls++;
+        if (r.ok) githubComments++;
         break;
       case "notion_list_pages":
       case "notion_read_page":
@@ -274,8 +278,10 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
         break;
       case "gmail_list_messages":
       case "gmail_read_message":
+        gmailReads++;
+        break;
       case "gmail_send_message":
-        gmailCalls++;
+        if (r.ok) emailsSent++;
         break;
       default:
         other++;
@@ -291,10 +297,22 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
   if (filesChanged > 0) parts.push(`edited ${plural(filesChanged, "file")}`);
   if (searches > 0) parts.push(`searched ${plural(searches, "folder")}`);
   if (commands > 0) parts.push(`ran ${plural(commands, "command")}`);
-  if (githubCalls > 0) parts.push("checked GitHub");
+  const checkedServices: string[] = [];
+  if (githubReads > 0) checkedServices.push("GitHub");
+  if (calendarCalls > 0) checkedServices.push("Calendar");
+  if (gmailReads > 0) checkedServices.push("Gmail");
+  if (checkedServices.length === 1) {
+    parts.push(`checked ${checkedServices[0]}`);
+  } else if (checkedServices.length === 2) {
+    parts.push(`checked ${checkedServices[0]} & ${checkedServices[1]}`);
+  } else if (checkedServices.length >= 3) {
+    parts.push(
+      `checked ${checkedServices.slice(0, -1).join(", ")} & ${checkedServices[checkedServices.length - 1]}`,
+    );
+  }
+  if (githubComments > 0) parts.push(`posted ${plural(githubComments, "comment")}`);
+  if (emailsSent > 0) parts.push(`sent ${plural(emailsSent, "email")}`);
   if (notionCalls > 0) parts.push("read Notion");
-  if (calendarCalls > 0) parts.push("checked Calendar");
-  if (gmailCalls > 0) parts.push("checked Gmail");
   if (memoryUpdates > 0) parts.push("updated memory");
   if (planUpdates > 0) parts.push("updated plan");
   if (other > 0) {
@@ -347,6 +365,22 @@ function classifyToolNotice(record: ToolCallRecord, rawError: string): ToolNotic
       message: cleanSingleLine(trimmed),
       isPre: false,
       action: { label: "Check workspace", kind: "workspace" },
+    };
+  }
+
+  const isConnectorTool = /^(github_|gmail_|calendar_|notion_)/.test(record.tool);
+  if (
+    isConnectorTool &&
+    (/settings\s*→\s*connectors|reconnect|restricted to local models|session expired|revoked|returned 401|send permission|save a .*token|connect .* first/i.test(
+      trimmed,
+    ) ||
+      record.decision === "blocked")
+  ) {
+    return {
+      tone: "warn",
+      message: cleanSingleLine(trimmed),
+      isPre: false,
+      action: { label: "Open Connectors", kind: "connectors" },
     };
   }
 
@@ -598,9 +632,14 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         errorText,
         notice,
       };
-    case "github_comment_issue":
+    case "github_comment_issue": {
+      const notExecuted = record.decision === "denied" || record.decision === "queued";
       return {
-        verb: errorText ? "Couldn't post comment" : "Posted GitHub comment",
+        verb: errorText
+          ? "Couldn't post comment"
+          : notExecuted
+            ? "Post GitHub comment"
+            : "Posted GitHub comment",
         target: parseFirstLine(record.arguments_preview, /^Issue:\s*(.+)$/i),
         body: record.output || undefined,
         icon: FileEdit,
@@ -609,6 +648,7 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         errorText,
         notice,
       };
+    }
     case "notion_list_pages":
       return {
         verb: errorText ? "Notion failed" : "Listed Notion pages",
@@ -663,9 +703,14 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         errorText,
         notice,
       };
-    case "gmail_send_message":
+    case "gmail_send_message": {
+      const notExecuted = record.decision === "denied" || record.decision === "queued";
       return {
-        verb: errorText ? "Couldn't send email" : "Sent email",
+        verb: errorText
+          ? "Couldn't send email"
+          : notExecuted
+            ? "Send email"
+            : "Sent email",
         target: parseFirstLine(record.arguments_preview, /^To:\s*(.+)$/i),
         body: record.output || undefined,
         icon: FileEdit,
@@ -674,6 +719,7 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         errorText,
         notice,
       };
+    }
     default: {
       if (record.tool.startsWith("mcp:")) {
         const rest = record.tool.slice(4);
@@ -717,9 +763,10 @@ export function ToolCallBlock({
   sandbox = false,
   onOpenMemory,
   onOpenWorkspace,
+  onOpenConnectors,
 }: ToolCallBlockProps) {
   const meta = describeTool(record);
-  const startOpen = record.decision === "queued";
+  const startOpen = record.decision === "queued" || meta.tone === "error" || meta.tone === "warn";
   const [open, setOpen] = useState(startOpen);
   const [drawn, setDrawn] = useState(startOpen);
   const [copied, setCopied] = useState(false);
@@ -758,13 +805,19 @@ export function ToolCallBlock({
   }
 
   const actionHandler =
-    meta.notice?.action?.kind === "workspace"
-      ? onOpenWorkspace
-      : meta.notice?.action?.kind === "memory"
-        ? onOpenMemory
-        : undefined;
+    meta.notice?.action?.kind === "connectors"
+      ? onOpenConnectors
+      : meta.notice?.action?.kind === "workspace"
+        ? onOpenWorkspace
+        : meta.notice?.action?.kind === "memory"
+          ? onOpenMemory
+          : undefined;
   const ActionIcon =
-    meta.notice?.action?.kind === "workspace" ? FolderOpen : Brain;
+    meta.notice?.action?.kind === "connectors"
+      ? Plug
+      : meta.notice?.action?.kind === "workspace"
+        ? FolderOpen
+        : Brain;
 
   return (
     <div
@@ -862,7 +915,7 @@ export function ToolCallBlock({
             meta.body && (
               <div className="tool-event__output-card">
                 <div className="tool-event__output-head">
-                  <span className="tool-event__body-target">{meta.target || record.tool}</span>
+                  <span className="tool-event__body-target">{meta.target || meta.verb}</span>
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                     {botId &&
                       !sandbox &&

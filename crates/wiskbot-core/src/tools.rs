@@ -304,7 +304,7 @@ pub fn is_sensitive_filename(path_str: &str) -> bool {
 
 impl ToolCall {
     pub fn from_native(name: &str, arguments: serde_json::Value) -> Result<Self, CoreError> {
-        let normalized_args = match arguments {
+        let mut normalized_args = match arguments {
             serde_json::Value::Null => serde_json::json!({}),
             serde_json::Value::String(raw) => {
                 if raw.trim().is_empty() {
@@ -319,7 +319,8 @@ impl ToolCall {
             }
             other => other,
         };
-        if let Some((server_id, tool_name)) = crate::mcp::parse_mcp_qualified_name(name.trim()) {
+        let tool_key = name.trim();
+        if let Some((server_id, tool_name)) = crate::mcp::parse_mcp_qualified_name(tool_key) {
             let call = ToolCall::McpCall {
                 server_id: server_id.to_string(),
                 tool_name: tool_name.to_string(),
@@ -328,10 +329,16 @@ impl ToolCall {
             call.validate()?;
             return Ok(call);
         }
-        let payload = serde_json::json!({
-            "tool": name.trim(),
-            "arguments": normalized_args,
-        });
+        normalize_native_tool_args(tool_key, &mut normalized_args);
+        // Unit variants (e.g. notion_list_pages) fail serde adjacent-tag deserialization if "arguments" is present.
+        let payload = if tool_key == "notion_list_pages" {
+            serde_json::json!({ "tool": tool_key })
+        } else {
+            serde_json::json!({
+                "tool": tool_key,
+                "arguments": normalized_args,
+            })
+        };
         let call: ToolCall = serde_json::from_value(payload).map_err(|e| {
             CoreError::Validation(format!("Invalid arguments for tool '{name}': {e}"))
         })?;
@@ -696,9 +703,14 @@ impl ToolCall {
                     ));
                 }
                 let trimmed = body.trim();
-                if trimmed.is_empty() || trimmed.len() > 8_000 {
+                if trimmed.is_empty()
+                    || trimmed.len() > 8_000
+                    || trimmed
+                        .chars()
+                        .any(|c| is_bidi_control(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+                {
                     return Err(CoreError::Validation(
-                        "github_comment_issue body must be 1–8000 characters".into(),
+                        "github_comment_issue body must be 1–8000 printable characters".into(),
                     ));
                 }
                 Ok(())
@@ -721,9 +733,9 @@ impl ToolCall {
                     }
                 }
                 if let Some(m) = max_results {
-                    if !(1..=30).contains(m) {
+                    if !(1..=50).contains(m) {
                         return Err(CoreError::Validation(
-                            "calendar_list_events max_results must be between 1 and 30".into(),
+                            "calendar_list_events max_results must be between 1 and 50".into(),
                         ));
                     }
                 }
@@ -763,10 +775,11 @@ impl ToolCall {
                 if recipient.is_empty()
                     || recipient.len() > 254
                     || recipient.chars().any(|c| {
-                        c.is_control()
+                        !c.is_ascii()
+                            || c.is_control()
                             || c.is_whitespace()
                             || is_bidi_control(c)
-                            || matches!(c, ',' | ';' | '<' | '>' | '"' | '\\')
+                            || matches!(c, ',' | ';' | ':' | '<' | '>' | '"' | '\\')
                     })
                 {
                     return Err(CoreError::Validation(
@@ -799,9 +812,14 @@ impl ToolCall {
                     ));
                 }
                 let text = body.trim();
-                if text.is_empty() || text.len() > 16_000 {
+                if text.is_empty()
+                    || text.len() > 16_000
+                    || text
+                        .chars()
+                        .any(|c| is_bidi_control(c) || (c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+                {
                     return Err(CoreError::Validation(
-                        "gmail_send_message 'body' must be between 1 and 16000 bytes".into(),
+                        "gmail_send_message 'body' must be 1–16000 printable bytes".into(),
                     ));
                 }
                 Ok(())
@@ -924,8 +942,8 @@ impl ToolCall {
             }
             ToolCall::GithubGetIssue { number } => format!("Issue: #{number}"),
             ToolCall::GithubCommentIssue { number, body } => {
-                let snip: String = body.chars().take(1200).collect();
-                format!("Issue: #{number}\n\n{snip}")
+                // Show full outbound comment body (already capped at 8 KB) so nothing is hidden behind approval.
+                format!("Issue: #{number}\n\n{}", body.trim())
             }
             ToolCall::NotionListPages => "Allowlisted pages".to_string(),
             ToolCall::NotionReadPage { page } => format!("Page: {}", page.trim()),
@@ -938,8 +956,8 @@ impl ToolCall {
             },
             ToolCall::GmailReadMessage { message_id } => format!("Message: {message_id}"),
             ToolCall::GmailSendMessage { to, subject, body } => {
-                let snip: String = body.trim().chars().take(1200).collect();
-                format!("To: {}\nSubject: {}\n\n{}", to.trim(), subject.trim(), snip)
+                // Show full outbound email body (already capped at 16 KB) so nothing is hidden behind approval.
+                format!("To: {}\nSubject: {}\n\n{}", to.trim(), subject.trim(), body.trim())
             }
         }
     }
@@ -1260,19 +1278,107 @@ pub fn evaluate_tool_policy_with_task(
         ToolCall::McpCall { .. } => PolicyVerdict::RequireApproval {
             allow_session_option: false,
         },
-        ToolCall::GithubCommentIssue { .. } | ToolCall::GmailSendMessage { .. } => {
-            PolicyVerdict::RequireApproval {
-                allow_session_option: false,
-            }
-        }
-        ToolCall::UpdatePlan { .. }
+        ToolCall::GithubCommentIssue { .. }
+        | ToolCall::GmailSendMessage { .. }
         | ToolCall::GithubListIssues { .. }
         | ToolCall::GithubGetIssue { .. }
         | ToolCall::NotionListPages
         | ToolCall::NotionReadPage { .. }
         | ToolCall::CalendarListEvents { .. }
         | ToolCall::GmailListMessages { .. }
-        | ToolCall::GmailReadMessage { .. } => PolicyVerdict::AutoAllow,
+        | ToolCall::GmailReadMessage { .. } => PolicyVerdict::Deny {
+            reason: "Connector tools require desktop chat connector policy.".into(),
+        },
+        ToolCall::UpdatePlan { .. } => PolicyVerdict::AutoAllow,
+    }
+}
+
+fn coerce_json_u64(val: &serde_json::Value, strip_hash: bool) -> Option<u64> {
+    if let Some(u) = val.as_u64() {
+        return Some(u);
+    }
+    if let Some(f) = val.as_f64() {
+        if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (u64::MAX as f64) {
+            return Some(f as u64);
+        }
+    }
+    if let Some(s) = val.as_str() {
+        let mut t = s.trim();
+        if strip_hash {
+            t = t.trim_start_matches('#').trim();
+        }
+        if let Ok(u) = t.parse::<u64>() {
+            return Some(u);
+        }
+        if let Ok(f) = t.parse::<f64>() {
+            if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= (u64::MAX as f64) {
+                return Some(f as u64);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_native_tool_args(tool_name: &str, args: &mut serde_json::Value) {
+    let Some(map) = args.as_object_mut() else {
+        return;
+    };
+
+    let move_alias = |m: &mut serde_json::Map<String, serde_json::Value>, from: &str, to: &str| {
+        if !m.contains_key(to) {
+            if let Some(v) = m.remove(from) {
+                m.insert(to.to_string(), v);
+            }
+        }
+    };
+
+    match tool_name {
+        "github_list_issues" => {
+            move_alias(map, "limit", "max_results");
+            if let Some(s) = map.get("state").and_then(|v| v.as_str()) {
+                let lower = s.trim().to_ascii_lowercase();
+                map.insert("state".to_string(), serde_json::json!(lower));
+            }
+        }
+        "gmail_list_messages" => {
+            move_alias(map, "limit", "max_results");
+            move_alias(map, "q", "query");
+        }
+        "calendar_list_events" => {
+            move_alias(map, "limit", "max_results");
+            move_alias(map, "days_ahead", "days");
+        }
+        "gmail_read_message" => {
+            move_alias(map, "id", "message_id");
+        }
+        "github_get_issue" | "github_comment_issue" => {
+            move_alias(map, "issue_number", "number");
+        }
+        _ => {}
+    }
+
+    for key in ["max_results", "days", "number", "start_line", "end_line", "max_chars"] {
+        let is_empty_optional = map
+            .get(key)
+            .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
+        if is_empty_optional {
+            if key != "number" {
+                map.remove(key);
+            }
+            continue;
+        }
+        if let Some(v) = map.get(key) {
+            if let Some(u) = coerce_json_u64(v, key == "number") {
+                let final_u = match (tool_name, key) {
+                    ("github_list_issues", "max_results") if u > 20 => 20,
+                    ("calendar_list_events", "days") if u > 90 => 90,
+                    ("calendar_list_events", "max_results") if u > 50 => 50,
+                    ("gmail_list_messages", "max_results") if u > 15 => 15,
+                    _ => u,
+                };
+                map.insert(key.to_string(), serde_json::json!(final_u));
+            }
+        }
     }
 }
 
@@ -2331,21 +2437,44 @@ mod tests {
         assert!(comment.is_connector_tool());
         assert_eq!(comment.risk_level(), ToolRiskLevel::High);
         assert!(!comment.is_read_only());
-        assert_eq!(
+        assert!(matches!(
             evaluate_tool_policy_with_task(&comment, &perms, true, true),
-            PolicyVerdict::RequireApproval {
-                allow_session_option: false
-            }
-        );
+            PolicyVerdict::Deny { .. }
+        ));
 
         let gh_list = ToolCall::from_native(
             "github_list_issues",
-            serde_json::json!({ "state": "open", "max_results": 5 }),
+            serde_json::json!({ "state": "OPEN", "limit": "25" }),
         )
         .unwrap();
         assert!(gh_list.is_connector_tool());
         assert!(gh_list.is_read_only());
         assert_eq!(gh_list.risk_level(), ToolRiskLevel::Low);
+        assert_eq!(
+            gh_list,
+            ToolCall::GithubListIssues {
+                state: Some("open".into()),
+                max_results: Some(20),
+            }
+        );
+
+        let gh_float = ToolCall::from_native(
+            "github_get_issue",
+            serde_json::json!({ "issue_number": "#7" }),
+        )
+        .unwrap();
+        assert_eq!(gh_float, ToolCall::GithubGetIssue { number: 7 });
+
+        let gh_num_float = ToolCall::from_native(
+            "github_get_issue",
+            serde_json::json!({ "number": 42.0 }),
+        )
+        .unwrap();
+        assert_eq!(gh_num_float, ToolCall::GithubGetIssue { number: 42 });
+
+        let notion_list =
+            ToolCall::from_native("notion_list_pages", serde_json::json!({})).unwrap();
+        assert_eq!(notion_list, ToolCall::NotionListPages);
 
         let notion = ToolCall::from_native(
             "notion_read_page",
@@ -2356,14 +2485,21 @@ mod tests {
 
         let cal = ToolCall::from_native(
             "calendar_list_events",
-            serde_json::json!({ "days": 7 }),
+            serde_json::json!({ "days": 7.0, "max_results": 40.0 }),
         )
         .unwrap();
         assert!(cal.is_read_only());
+        assert_eq!(
+            cal,
+            ToolCall::CalendarListEvents {
+                days: Some(7),
+                max_results: Some(40),
+            }
+        );
 
         let mail = ToolCall::from_native(
             "gmail_read_message",
-            serde_json::json!({ "message_id": "abc_123-XYZ" }),
+            serde_json::json!({ "id": "abc_123-XYZ" }),
         )
         .unwrap();
         assert!(mail.is_read_only());
@@ -2378,28 +2514,38 @@ mod tests {
             serde_json::json!({ "number": 0, "body": "hi" }),
         )
         .is_err());
+        assert!(ToolCall::from_native(
+            "github_comment_issue",
+            serde_json::json!({ "number": 1, "body": "bad \u{202E} text" }),
+        )
+        .is_err());
 
+        let long_body = "x".repeat(1600);
         let send = ToolCall::from_native(
             "gmail_send_message",
             serde_json::json!({
                 "to": "alice@example.com",
                 "subject": "Salam",
-                "body": "Marhba!"
+                "body": long_body,
             }),
         )
         .unwrap();
         assert!(send.is_connector_tool());
         assert!(!send.is_read_only());
         assert_eq!(send.risk_level(), ToolRiskLevel::High);
-        assert_eq!(
+        assert!(send.arguments_preview().contains(&long_body));
+        assert!(matches!(
             evaluate_tool_policy_with_task(&send, &perms, true, true),
-            PolicyVerdict::RequireApproval {
-                allow_session_option: false
-            }
-        );
+            PolicyVerdict::Deny { .. }
+        ));
         assert!(ToolCall::from_native(
             "gmail_send_message",
             serde_json::json!({ "to": "a@b.com,c@d.com", "subject": "Hi", "body": "Test" }),
+        )
+        .is_err());
+        assert!(ToolCall::from_native(
+            "gmail_send_message",
+            serde_json::json!({ "to": "group:a@b.com", "subject": "Hi", "body": "Test" }),
         )
         .is_err());
         assert!(ToolCall::from_native(
@@ -2410,6 +2556,11 @@ mod tests {
         assert!(ToolCall::from_native(
             "gmail_send_message",
             serde_json::json!({ "to": "a@b.com", "subject": "Hi\nThere", "body": "Test" }),
+        )
+        .is_err());
+        assert!(ToolCall::from_native(
+            "gmail_send_message",
+            serde_json::json!({ "to": "a@b.com", "subject": "Hi", "body": "ok\u{202E}hidden" }),
         )
         .is_err());
     }

@@ -4,7 +4,7 @@ use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -16,9 +16,47 @@ use tokio_util::sync::CancellationToken;
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const CALLBACK: &str = "/oauth/google/callback";
 const OAUTH_APP_KEY: &str = "oauth_app";
+const TOKEN_SKEW: Duration = Duration::from_secs(60);
+
+struct CachedToken {
+    access_token: String,
+    expires_at: Instant,
+}
 
 static CALENDAR_CANCEL: Mutex<Option<CancellationToken>> = Mutex::new(None);
 static GMAIL_CANCEL: Mutex<Option<CancellationToken>> = Mutex::new(None);
+static CALENDAR_TOKEN_CACHE: Mutex<Option<CachedToken>> = Mutex::new(None);
+static GMAIL_TOKEN_CACHE: Mutex<Option<CachedToken>> = Mutex::new(None);
+
+fn token_cache(service: Service) -> &'static Mutex<Option<CachedToken>> {
+    match service {
+        Service::Calendar => &CALENDAR_TOKEN_CACHE,
+        Service::Gmail => &GMAIL_TOKEN_CACHE,
+    }
+}
+
+pub(super) fn invalidate_cached_token(service: Service) {
+    if let Ok(mut guard) = token_cache(service).lock() {
+        *guard = None;
+    }
+}
+
+fn cache_token(service: Service, token: &str, expires_in_secs: Option<u64>) {
+    let ttl = Duration::from_secs(expires_in_secs.unwrap_or(3600).max(120));
+    let expires_at = Instant::now() + ttl.saturating_sub(TOKEN_SKEW);
+    if let Ok(mut guard) = token_cache(service).lock() {
+        *guard = Some(CachedToken {
+            access_token: token.to_owned(),
+            expires_at,
+        });
+    }
+}
+
+fn read_cached_token(service: Service) -> Option<String> {
+    let guard = token_cache(service).lock().ok()?;
+    let cached = guard.as_ref()?;
+    (Instant::now() < cached.expires_at).then(|| cached.access_token.clone())
+}
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct OAuthApp {
@@ -38,6 +76,7 @@ struct TokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     scope: Option<String>,
+    expires_in: Option<u64>,
 }
 
 fn cancel_slot(service: Service) -> &'static Mutex<Option<CancellationToken>> {
@@ -174,6 +213,7 @@ pub(super) fn connected(service: Service) -> Result<bool> {
 }
 
 pub(super) fn disconnect(service: Service) -> Result<()> {
+    invalidate_cached_token(service);
     match entry(service)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => Err("Could not remove the saved Google credentials.".into()),
@@ -226,12 +266,21 @@ async fn exchange(
         .await
         .map_err(|_| (0u16, "Unexpected Google sign-in response.".to_string()))?;
     let required_scopes = service.required_scopes();
-    let allowed_scopes = service.allowed_scopes();
+    // Allow incremental/combined scopes across WiskBot's own Google Desktop OAuth app + identity scopes,
+    // while still rejecting any unexpected write/admin scope.
+    let known_scopes = [
+        Service::CALENDAR_READ_SCOPE,
+        Service::GMAIL_READ_SCOPE,
+        Service::GMAIL_SEND_SCOPE,
+        "openid",
+        "email",
+        "https://www.googleapis.com/auth/userinfo.email",
+    ];
     let scope_invalid = match grant.scope.as_deref() {
         Some(scopes) => {
             let parts: Vec<&str> = scopes.split_whitespace().collect();
             required_scopes.iter().any(|req| !parts.contains(req))
-                || parts.iter().any(|s| !allowed_scopes.contains(s))
+                || parts.iter().any(|s| !known_scopes.contains(s))
         }
         None => require_scope,
     };
@@ -456,6 +505,7 @@ pub(super) async fn connect(
         .scope
         .as_deref()
         .is_some_and(|scopes| scopes.split_whitespace().any(|s| s == Service::GMAIL_SEND_SCOPE));
+    cache_token(service, &grant.access_token, grant.expires_in);
     Ok((grant.access_token, can_send))
 }
 
@@ -464,6 +514,9 @@ pub(super) async fn access_token(
     service: Service,
     data_dir: &std::path::Path,
 ) -> Result<String> {
+    if let Some(cached) = read_cached_token(service) {
+        return Ok(cached);
+    }
     let mut account = load(service)?.ok_or("Connect this Google service in Settings first.")?;
     let grant = exchange(
         client,
@@ -479,6 +532,7 @@ pub(super) async fn access_token(
     .await
     .map_err(|(code, msg)| {
         if code == 400 || code == 401 {
+            invalidate_cached_token(service);
             let _ = crate::connectors::update_meta(data_dir, |m| {
                 match service {
                     Service::Calendar => m.google_calendar.needs_reconnect = true,
@@ -493,17 +547,38 @@ pub(super) async fn access_token(
         account.refresh_token = rotated;
         save(service, &account)?;
     }
-    if matches!(service, Service::Gmail) {
-        if let Some(scopes) = grant.scope.as_deref() {
-            let can_send = scopes
+    let new_can_send = if matches!(service, Service::Gmail) {
+        grant.scope.as_deref().map(|scopes| {
+            scopes
                 .split_whitespace()
-                .any(|s| s == Service::GMAIL_SEND_SCOPE);
-            let _ = crate::connectors::update_meta(data_dir, |m| {
-                m.gmail.can_send = can_send;
-                Ok(())
-            });
+                .any(|s| s == Service::GMAIL_SEND_SCOPE)
+        })
+    } else {
+        None
+    };
+    let current_meta = crate::connectors::load_meta(data_dir).unwrap_or_default();
+    let needs_meta_update = match service {
+        Service::Calendar => current_meta.google_calendar.needs_reconnect,
+        Service::Gmail => {
+            current_meta.gmail.needs_reconnect
+                || new_can_send.is_some_and(|cs| cs != current_meta.gmail.can_send)
         }
+    };
+    if needs_meta_update {
+        let _ = crate::connectors::update_meta(data_dir, |m| {
+            match service {
+                Service::Calendar => m.google_calendar.needs_reconnect = false,
+                Service::Gmail => {
+                    m.gmail.needs_reconnect = false;
+                    if let Some(cs) = new_can_send {
+                        m.gmail.can_send = cs;
+                    }
+                }
+            }
+            Ok(())
+        });
     }
+    cache_token(service, &grant.access_token, grant.expires_in);
     Ok(grant.access_token)
 }
 

@@ -201,7 +201,7 @@ function parseApprovalPreview(
   tool: string,
   rawPreview: string,
 ): { fields: PreviewField[]; body: string } {
-  const trimmed = rawPreview.trim();
+  const trimmed = rawPreview.replace(/\r\n/g, "\n").trim();
   if (!trimmed) return { fields: [], body: "" };
 
   const sep = trimmed.indexOf("\n\n");
@@ -373,6 +373,29 @@ export function ApprovalCard({
       })
       .catch(() => {});
   }
+
+  useEffect(() => {
+    function onWindowKeyDown(e: globalThis.KeyboardEvent) {
+      if (submitting || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"][data-state="open"]')) return;
+      const target = e.target as HTMLElement | null;
+      const isNonEmptyInput =
+        target &&
+        (target.tagName === "TEXTAREA" || target.tagName === "INPUT") &&
+        Boolean((target as HTMLInputElement | HTMLTextAreaElement).value.trim());
+      if (e.key === "Escape") {
+        if (isNonEmptyInput) return;
+        e.preventDefault();
+        void onDecide(request.request_id, request.bot_id, "deny");
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        if (isNonEmptyInput) return;
+        e.preventDefault();
+        void onDecide(request.request_id, request.bot_id, "approve_once");
+      }
+    }
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [submitting, onDecide, request.request_id, request.bot_id]);
 
   function handleKeyDown(e: KeyboardEvent<HTMLElement>) {
     if (submitting) return;

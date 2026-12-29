@@ -2749,15 +2749,6 @@ button.provider-acc-trigger:hover .provider-acc-trigger__chev {
   animation: pulse-dot 1.2s ease-in-out infinite;
 }
 
-.md-quote {
-  margin: 0;
-  padding: 6px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-sidebar);
-  color: var(--text-secondary);
-}
-
 .md-table-wrap {
   width: 100%;
   overflow-x: auto;
@@ -2777,12 +2768,16 @@ button.provider-acc-trigger:hover .provider-acc-trigger__chev {
   border-bottom: 1px solid var(--border-subtle);
   text-align: left;
   vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
+  min-width: 88px;
 }
 
 .md-table th {
-  background: var(--bg-sidebar);
+  background: var(--bg-surface-hover);
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .md-table tr:last-child td {
@@ -7742,6 +7737,14 @@ textarea.composer-pill__input:focus-visible {
   white-space: nowrap;
 }
 
+.tool-event__status--error {
+  color: var(--danger-text);
+}
+
+.tool-event__status--warn {
+  color: var(--warning-text);
+}
+
 .tool-event__chevron {
   flex-shrink: 0;
   color: var(--text-muted);
@@ -8135,7 +8138,7 @@ textarea.composer-pill__input:focus-visible {
 
 .approval-card__field {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-columns: minmax(52px, max-content) minmax(0, 1fr);
   align-items: baseline;
   gap: 10px;
   font-size: 13px;
@@ -8910,7 +8913,7 @@ div.ui-segc[data-variant="buttons"] .ui-segc__pill {
   gap: 8px;
 }
 
-.connector-list .provider-state {
+.connector-list .provider-state:not(.provider-state--warn):not(.provider-state--error) {
   color: var(--text-secondary);
   background: transparent;
   padding: 0;

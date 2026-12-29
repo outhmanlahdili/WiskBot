@@ -323,7 +323,7 @@ async fn next_message(
 async fn check(state: &AppState, bot: &str, watch: &mut Watch) -> Result<()> {
     validate_filter(&watch.status.subject)?;
     let message = {
-        let _operation = Service::Gmail.operation()?;
+        let _operation = Service::Gmail.operation().await?;
         let mailbox = mailbox(state, bot).await?;
         next_message(&mailbox, GMAIL, watch, || {
             authorized(state, bot, Service::Gmail).map(|_| ())
@@ -443,7 +443,7 @@ pub async fn gmail_watch_save(
         validate_filter(&subject)?;
         let config = authorized(&state, &bot, Service::Gmail)?;
         local_model(&state, config).await?;
-        let _operation = Service::Gmail.operation()?;
+        let _operation = Service::Gmail.operation().await?;
         let mailbox = mailbox(&state, &bot).await?;
         next.start(subject, mailbox.account, mailbox.cursor);
     } else {

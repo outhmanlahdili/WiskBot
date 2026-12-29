@@ -493,6 +493,7 @@ export function App() {
             text: (current?.text ?? "") + delta,
             reasoning: (current?.reasoning ?? "") + reasoning,
             tools: current?.tools ?? [],
+            activeTool: current?.activeTool ?? null,
           };
         }
         return next ?? prev;

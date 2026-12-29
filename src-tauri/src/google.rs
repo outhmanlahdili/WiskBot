@@ -26,6 +26,8 @@ const CALENDAR_EVENTS: &str = "https://www.googleapis.com/calendar/v3/calendars/
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 static CALENDAR_OPERATION: Mutex<()> = Mutex::const_new(());
 static GMAIL_OPERATION: Mutex<()> = Mutex::const_new(());
+static GOOGLE_CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+const MAX_GOOGLE_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,13 +64,6 @@ impl Service {
         }
     }
 
-    fn allowed_scopes(self) -> &'static [&'static str] {
-        match self {
-            Self::Calendar => &[Self::CALENDAR_READ_SCOPE],
-            Self::Gmail => &[Self::GMAIL_READ_SCOPE, Self::GMAIL_SEND_SCOPE],
-        }
-    }
-
     fn connector(self) -> ReadConnector {
         match self {
             Self::Calendar => ReadConnector::GoogleCalendar,
@@ -76,13 +71,14 @@ impl Service {
         }
     }
 
-    fn operation(self) -> Result<tokio::sync::MutexGuard<'static, ()>> {
+    async fn operation(self) -> Result<tokio::sync::MutexGuard<'static, ()>> {
         let lock = match self {
             Self::Calendar => &CALENDAR_OPERATION,
             Self::Gmail => &GMAIL_OPERATION,
         };
-        lock.try_lock()
-            .map_err(|_| "This Google connector is busy. Try again when it finishes.".into())
+        tokio::time::timeout(Duration::from_secs(10), lock.lock())
+            .await
+            .map_err(|_| "This Google connector is busy. Try again in a moment.".into())
     }
 }
 
@@ -121,11 +117,19 @@ pub(crate) fn is_connected(service: Service) -> bool {
 }
 
 fn client() -> Result<Client> {
-    Client::builder()
+    if let Some(c) = GOOGLE_CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let built = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(25))
+        .tcp_keepalive(Duration::from_secs(20))
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| "Could not start the Google connector.".into())
+        .map_err(|_| "Could not start the Google connector.".to_string())?;
+    let _ = GOOGLE_CLIENT.set(built.clone());
+    Ok(GOOGLE_CLIENT.get().cloned().unwrap_or(built))
 }
 
 fn bot_config(state: &AppState, bot: &str) -> Result<BotConfig> {
@@ -168,11 +172,158 @@ async fn read_optional(request: RequestBuilder, token: &str) -> Result<Option<Va
             response.status()
         ));
     }
-    response
-        .json()
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_GOOGLE_RESPONSE_BYTES as u64)
+    {
+        return Err("Google API response was too large.".into());
+    }
+    let bytes = response
+        .bytes()
         .await
+        .map_err(|_| "Unexpected Google API response.")?;
+    if bytes.len() > MAX_GOOGLE_RESPONSE_BYTES {
+        return Err("Google API response was too large.".into());
+    }
+    serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|_| "Unexpected Google API response.".into())
+}
+
+async fn read_optional_with_retry<F>(
+    http: &Client,
+    service: Service,
+    data_dir: &std::path::Path,
+    make_req: F,
+) -> Result<Option<Value>>
+where
+    F: Fn(&Client) -> RequestBuilder,
+{
+    let token = oauth::access_token(http, service, data_dir).await?;
+    let response = make_req(http)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| "Could not reach Google.")?;
+    let response = if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        oauth::invalidate_cached_token(service);
+        let fresh = oauth::access_token(http, service, data_dir).await?;
+        make_req(http)
+            .bearer_auth(&fresh)
+            .send()
+            .await
+            .map_err(|_| "Could not reach Google.")?
+    } else {
+        response
+    };
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "Google returned {}. Check API access or reconnect this service.",
+            response.status()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_GOOGLE_RESPONSE_BYTES as u64)
+    {
+        return Err("Google API response was too large.".into());
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| "Unexpected Google API response.")?;
+    if bytes.len() > MAX_GOOGLE_RESPONSE_BYTES {
+        return Err("Google API response was too large.".into());
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| "Unexpected Google API response.".into())
+}
+
+fn decode_html_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn strip_html_to_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut cleaned = String::with_capacity(html.len());
+    let mut idx = 0;
+    while idx < html.len() {
+        let rest_lower = &lower[idx..];
+        let mut skipped = false;
+        for tag in ["<script", "<style"] {
+            if rest_lower.starts_with(tag) {
+                let end_tag = if tag == "<script" { "</script>" } else { "</style>" };
+                if let Some(rel_end) = rest_lower.find(end_tag) {
+                    idx += rel_end + end_tag.len();
+                } else {
+                    idx = html.len();
+                }
+                skipped = true;
+                break;
+            }
+        }
+        if skipped {
+            continue;
+        }
+        if let Some(ch) = html[idx..].chars().next() {
+            cleaned.push(ch);
+            idx += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut out = String::new();
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+    let mut last_ws = true;
+    for ch in cleaned.chars() {
+        if ch == '<' {
+            in_tag = true;
+            tag_buf.clear();
+            continue;
+        }
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                let t = tag_buf.trim().to_ascii_lowercase();
+                if t.starts_with("br")
+                    || t.starts_with("/p")
+                    || t.starts_with("/div")
+                    || t.starts_with("/tr")
+                    || t.starts_with("/li")
+                {
+                    if !out.ends_with('\n') && !out.is_empty() {
+                        out.push('\n');
+                    }
+                    last_ws = true;
+                }
+            } else {
+                tag_buf.push(ch);
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_ws && !out.is_empty() {
+                out.push(' ');
+            }
+            last_ws = true;
+        } else {
+            out.push(ch);
+            last_ws = false;
+        }
+    }
+    decode_html_entities(out.trim())
 }
 
 pub(crate) struct ReadSession {
@@ -193,7 +344,7 @@ impl ReadSession {
 
     pub(crate) async fn open(state: &AppState, bot: &str, service: Service) -> Result<Self> {
         Self::check_read_allowed(state, bot, service)?;
-        let _operation = service.operation()?;
+        let _operation = service.operation().await?;
         let http = client()?;
         let token = oauth::access_token(&http, service, &state.data_dir).await?;
         Self::check_read_allowed(state, bot, service)?;
@@ -266,6 +417,21 @@ async fn fetch_account_email(http: &Client, service: Service, token: &str) -> Op
                 .filter(|s| !s.is_empty())
         }
         Service::Calendar => {
+            if let Ok(data) = read(
+                http.get(CALENDAR_EVENTS)
+                    .query(&[("maxResults", "1"), ("fields", "summary")]),
+                token,
+            )
+            .await
+            {
+                if let Some(s) = data["summary"]
+                    .as_str()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(s);
+                }
+            }
             let data = read(
                 http.get(CALENDAR_PRIMARY).query(&[("fields", "id,summary")]),
                 token,
@@ -351,7 +517,7 @@ pub async fn google_connect(
     client_id: Option<String>,
     client_secret: Option<String>,
 ) -> Result<Option<String>> {
-    let _operation = service.operation()?;
+    let _operation = service.operation().await?;
     let http = client()?;
     let (access_token, can_send) = oauth::connect(&http, service, client_id, client_secret).await?;
     let email = fetch_account_email(&http, service, &access_token).await;
@@ -377,8 +543,8 @@ pub fn google_cancel_connect(service: Service) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn google_disconnect(state: State<'_, AppState>, service: Service) -> Result<()> {
-    let _operation = service.operation()?;
+pub async fn google_disconnect(state: State<'_, AppState>, service: Service) -> Result<()> {
+    let _operation = service.operation().await?;
     oauth::disconnect(service)?;
     update_meta(&state.data_dir, |m| {
         let target = match service {
@@ -413,7 +579,7 @@ pub fn google_set_access(
 
 #[tauri::command]
 pub async fn google_test(state: State<'_, AppState>, service: Service) -> Result<String> {
-    let _operation = service.operation()?;
+    let _operation = service.operation().await?;
     let http = client()?;
     let token = oauth::access_token(&http, service, &state.data_dir).await?;
     let email = fetch_account_email(&http, service, &token).await;
@@ -451,12 +617,12 @@ async fn fetch_events(
 ) -> Result<Vec<Event>> {
     let service = Service::Calendar;
     authorized(state, bot, service)?;
-    let _operation = service.operation()?;
+    let _operation = service.operation().await?;
     let http = client()?;
     let token = oauth::access_token(&http, service, &state.data_dir).await?;
     let now = chrono::Utc::now();
-    let time_min = now.to_rfc3339();
-    let limit = max_results.unwrap_or(20).clamp(1, 30).to_string();
+    let time_min = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let limit = max_results.unwrap_or(20).clamp(1, 50).to_string();
     let mut query = vec![
         ("timeMin", time_min.clone()),
         ("maxResults", limit),
@@ -468,7 +634,8 @@ async fn fetch_events(
         ),
     ];
     if let Some(d) = days {
-        let end = (now + chrono::Duration::days(d.clamp(1, 90) as i64)).to_rfc3339();
+        let end = (now + chrono::Duration::days(d.clamp(1, 90) as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         query.push(("timeMax", end));
     }
     let request = http.get(CALENDAR_EVENTS).query(&query);
@@ -504,29 +671,119 @@ pub async fn google_events(state: State<'_, AppState>, bot: String) -> Result<Ve
     fetch_events(&state, &bot, None, Some(20)).await
 }
 
+fn format_calendar_range(start_date: Option<&str>, end_date: Option<&str>, start_dt: Option<&str>, end_dt: Option<&str>) -> String {
+    if let Some(sd) = start_date.filter(|s| !s.is_empty()) {
+        if let Some(ed) = end_date.filter(|s| !s.is_empty()) {
+            if let (Ok(s), Ok(e)) = (
+                chrono::NaiveDate::parse_from_str(sd, "%Y-%m-%d"),
+                chrono::NaiveDate::parse_from_str(ed, "%Y-%m-%d"),
+            ) {
+                let last_day = e - chrono::Duration::days(1);
+                if last_day <= s {
+                    return format!("all-day {sd}");
+                }
+                return format!("all-day {sd} → {last_day}");
+            }
+        }
+        return format!("all-day {sd}");
+    }
+    let s = start_dt.unwrap_or("").chars().take(64).collect::<String>();
+    let e = end_dt.unwrap_or("").chars().take(64).collect::<String>();
+    if e.is_empty() { s } else { format!("{s} → {e}") }
+}
+
 pub(crate) async fn tool_calendar_events(
     state: &AppState,
     bot: &str,
     days: Option<u32>,
     max_results: Option<usize>,
 ) -> Result<String> {
-    let config = authorized(state, bot, Service::Calendar)?;
+    let service = Service::Calendar;
+    let config = authorized(state, bot, service)?;
     ensure_private_model_allowed(state, &config).await?;
-    let events = fetch_events(state, bot, Some(days.unwrap_or(14)), Some(max_results.unwrap_or(15))).await?;
-    if events.is_empty() {
-        return Ok(format!("No upcoming events in the next {} days.", days.unwrap_or(14).clamp(1, 90)));
-    }
-    let lines: Vec<String> = events
-        .into_iter()
-        .map(|e| {
-            if e.end.is_empty() {
-                format!("- {} ({})", e.title, e.start)
-            } else {
-                format!("- {} ({} → {})", e.title, e.start, e.end)
+    let _operation = service.operation().await?;
+    let http = client()?;
+    let now = chrono::Utc::now();
+    let window_days = days.unwrap_or(14).clamp(1, 90);
+    let time_min = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let time_max = (now + chrono::Duration::days(window_days as i64))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let limit = max_results.unwrap_or(25).clamp(1, 50).to_string();
+    let fields = "timeZone,nextPageToken,items(summary,status,start(date,dateTime),end(date,dateTime),location,hangoutLink,description,attendees(displayName,email,responseStatus,self))";
+    authorized(state, bot, service)?;
+    let data = read_optional_with_retry(&http, service, &state.data_dir, |c| {
+        c.get(CALENDAR_EVENTS).query(&[
+            ("timeMin", time_min.as_str()),
+            ("timeMax", time_max.as_str()),
+            ("maxResults", limit.as_str()),
+            ("singleEvents", "true"),
+            ("orderBy", "startTime"),
+            ("fields", fields),
+        ])
+    })
+    .await?
+    .unwrap_or(Value::Null);
+    authorized(state, bot, service)?;
+
+    let tz = data["timeZone"].as_str().unwrap_or("").trim();
+    let has_more = data["nextPageToken"].as_str().is_some_and(|s| !s.is_empty());
+    let mut lines = Vec::new();
+    for event in data["items"].as_array().into_iter().flatten() {
+        if event["status"].as_str() == Some("cancelled") {
+            continue;
+        }
+        let title: String = event["summary"]
+            .as_str()
+            .unwrap_or("Untitled event")
+            .chars()
+            .take(200)
+            .collect();
+        let when = format_calendar_range(
+            event["start"]["date"].as_str(),
+            event["end"]["date"].as_str(),
+            event["start"]["dateTime"].as_str(),
+            event["end"]["dateTime"].as_str(),
+        );
+        let mut rsvp = "";
+        if let Some(attendees) = event["attendees"].as_array() {
+            if let Some(me) = attendees.iter().find(|a| a["self"].as_bool() == Some(true)) {
+                rsvp = match me["responseStatus"].as_str() {
+                    Some("needsAction") => " [RSVP needed]",
+                    Some("tentative") => " [tentative]",
+                    Some("declined") => " [declined]",
+                    _ => "",
+                };
             }
-        })
-        .collect();
-    Ok(format!("Upcoming events:\n{}", lines.join("\n")))
+        }
+        let mut line = format!("- {title} ({when}){rsvp}");
+        if let Some(loc) = event["location"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let l: String = loc.chars().take(120).collect();
+            line.push_str(&format!(" | Location: {l}"));
+        }
+        if let Some(meet) = event["hangoutLink"].as_str().map(str::trim).filter(|s| s.starts_with("https://")) {
+            line.push_str(&format!(" | Meet: {meet}"));
+        }
+        if let Some(desc) = event["description"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let d: String = strip_html_to_text(desc).chars().take(160).collect();
+            if !d.is_empty() {
+                line.push_str(&format!("\n  {d}"));
+            }
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return Ok(format!("No upcoming events in the next {window_days} days."));
+    }
+    let header = if tz.is_empty() {
+        format!("Upcoming events (next {window_days} days):")
+    } else {
+        format!("Upcoming events (next {window_days} days, timezone: {tz}):")
+    };
+    let mut out = format!("{header}\n{}", lines.join("\n"));
+    if has_more {
+        out.push_str("\n(more events exist; increase max_results)");
+    }
+    Ok(out)
 }
 
 pub(crate) fn message_id(id: &str) -> Result<&str> {
@@ -566,7 +823,7 @@ async fn fetch_messages(
 ) -> Result<Vec<Message>> {
     let service = Service::Gmail;
     authorized(state, bot, service)?;
-    let _operation = service.operation()?;
+    let _operation = service.operation().await?;
     let http = client()?;
     let token = oauth::access_token(&http, service, &state.data_dir).await?;
     let limit = max_results.clamp(1, 15);
@@ -615,17 +872,88 @@ pub(crate) async fn tool_gmail_list_messages(
     query: Option<&str>,
     max_results: Option<usize>,
 ) -> Result<String> {
-    let config = authorized(state, bot, Service::Gmail)?;
+    let service = Service::Gmail;
+    let config = authorized(state, bot, service)?;
     ensure_private_model_allowed(state, &config).await?;
-    let msgs = fetch_messages(state, bot, query, max_results.unwrap_or(8)).await?;
-    if msgs.is_empty() {
+    let _operation = service.operation().await?;
+    let http = client()?;
+    let limit = max_results.unwrap_or(8).clamp(1, 15);
+    let q_owned = query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    authorized(state, bot, service)?;
+    let list = read_optional_with_retry(&http, service, &state.data_dir, |c| {
+        let mut req = c.get(format!("{GMAIL}/messages")).query(&[
+            ("labelIds", "INBOX"),
+            ("maxResults", &limit.to_string()),
+            ("fields", "messages(id)"),
+        ]);
+        if let Some(q) = q_owned.as_deref() {
+            req = req.query(&[("q", q)]);
+        }
+        req
+    })
+    .await?
+    .unwrap_or(Value::Null);
+    let ids: Vec<String> = list["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(limit)
+        .filter_map(|row| message_id(row["id"].as_str().unwrap_or("")).ok().map(str::to_owned))
+        .collect();
+    if ids.is_empty() {
         return Ok("No matching messages found in the inbox.".into());
     }
-    let lines: Vec<String> = msgs
+    let token = oauth::access_token(&http, service, &state.data_dir).await?;
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, id) in ids.into_iter().enumerate() {
+        let http_c = http.clone();
+        let tok_c = token.clone();
+        join_set.spawn(async move {
+            let req = http_c.get(format!("{GMAIL}/messages/{id}")).query(&[
+                ("format", "metadata"),
+                ("metadataHeaders", "From"),
+                ("metadataHeaders", "Subject"),
+                ("metadataHeaders", "Date"),
+                ("fields", "snippet,labelIds,payload(headers(name,value))"),
+            ]);
+            let data = read_optional(req, &tok_c).await;
+            (idx, id, data)
+        });
+    }
+    let mut results = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok((idx, id, Ok(Some(data)))) = joined {
+            results.push((idx, id, data));
+        }
+    }
+    results.sort_by_key(|(idx, _, _)| *idx);
+    authorized(state, bot, service)?;
+    if results.is_empty() {
+        return Ok("No matching messages found in the inbox.".into());
+    }
+    let lines: Vec<String> = results
         .into_iter()
-        .map(|m| {
-            let subj = if m.subject.is_empty() { "(No subject)" } else { &m.subject };
-            format!("- [id: {}] {} — from {} ({})", m.id, subj, m.from, m.date)
+        .map(|(_, id, data)| {
+            let is_unread = data["labelIds"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|l| l == "UNREAD"));
+            let unread_tag = if is_unread { "[UNREAD] " } else { "" };
+            let raw_subj = header(&data, "Subject");
+            let subj = if raw_subj.is_empty() { "(No subject)" } else { &raw_subj };
+            let mut line = format!(
+                "- {unread_tag}[id: {id}] {subj} — from {} ({})",
+                header(&data, "From"),
+                header(&data, "Date")
+            );
+            let snippet = decode_html_entities(data["snippet"].as_str().unwrap_or("").trim());
+            let snip_clipped: String = snippet.chars().take(180).collect();
+            if !snip_clipped.is_empty() {
+                line.push_str(&format!("\n  {snip_clipped}"));
+            }
+            line
         })
         .collect();
     Ok(format!("Inbox messages:\n{}", lines.join("\n")))
@@ -640,38 +968,54 @@ pub(crate) async fn tool_gmail_read_message(
     let config = authorized(state, bot, service)?;
     ensure_private_model_allowed(state, &config).await?;
     let id = message_id(raw_id.trim())?;
-    let _operation = service.operation()?;
+    let _operation = service.operation().await?;
     let http = client()?;
-    let token = oauth::access_token(&http, service, &state.data_dir).await?;
-    let request = http
-        .get(format!("{GMAIL}/messages/{id}"))
-        .query(&[("format", "full"), ("fields", "labelIds,snippet,payload")]);
     authorized(state, bot, service)?;
-    let mail = read(request, &token).await?;
+    let mail = read_optional_with_retry(&http, service, &state.data_dir, |c| {
+        c.get(format!("{GMAIL}/messages/{id}"))
+            .query(&[("format", "full"), ("fields", "labelIds,snippet,payload")])
+    })
+    .await?
+    .ok_or("Message no longer exists.")?;
     if !mail["labelIds"]
         .as_array()
         .is_some_and(|labels| labels.iter().any(|label| label == "INBOX"))
     {
         return Err("Only messages in the inbox can be read.".into());
     }
+    let is_unread = mail["labelIds"]
+        .as_array()
+        .is_some_and(|labels| labels.iter().any(|label| label == "UNREAD"));
     let text = plain_text(&mail["payload"], 0).unwrap_or_else(|| {
-        mail["snippet"]
-            .as_str()
-            .unwrap_or("")
+        decode_html_entities(mail["snippet"].as_str().unwrap_or(""))
             .chars()
             .take(2_000)
             .collect()
     });
     if text.trim().is_empty() {
-        return Err("This message has no readable plain-text content.".into());
+        return Err("This message has no readable content.".into());
     }
-    Ok(format!(
-        "From: {}\nSubject: {}\nDate: {}\n\n{}",
-        header(&mail, "From"),
-        header(&mail, "Subject"),
-        header(&mail, "Date"),
-        text.trim()
-    ))
+    let mut headers = vec![
+        format!("From: {}", header(&mail, "From")),
+        format!("Subject: {}", header(&mail, "Subject")),
+        format!("Date: {}", header(&mail, "Date")),
+    ];
+    let reply_to = header(&mail, "Reply-To");
+    if !reply_to.is_empty() {
+        headers.push(format!("Reply-To: {reply_to}"));
+    }
+    let to = header(&mail, "To");
+    if !to.is_empty() {
+        headers.push(format!("To: {to}"));
+    }
+    let cc = header(&mail, "Cc");
+    if !cc.is_empty() {
+        headers.push(format!("Cc: {cc}"));
+    }
+    if is_unread {
+        headers.push("Status: UNREAD".into());
+    }
+    Ok(format!("{}\n\n{}", headers.join("\n"), text.trim()))
 }
 
 fn encode_subject_header(subject: &str) -> String {
@@ -731,7 +1075,7 @@ pub(crate) async fn tool_gmail_send_message(
                 .into(),
         );
     }
-    let _operation = service.operation()?;
+    let _operation = service.operation().await?;
     let http = client()?;
     let token = oauth::access_token(&http, service, &state.data_dir).await?;
     authorized(state, bot, service)?;
@@ -768,11 +1112,29 @@ pub(crate) async fn tool_gmail_send_message(
         .json()
         .await
         .map_err(|_| "Email may have been sent, but Gmail returned an unexpected response.")?;
-    let sent_id = data["id"].as_str().unwrap_or("unknown");
+    let sent_id = data["id"]
+        .as_str()
+        .and_then(|s| message_id(s).ok())
+        .unwrap_or("unknown");
     Ok(format!("Email sent to {to} (id: {sent_id})."))
 }
 
-fn plain_text(part: &Value, depth: usize) -> Option<String> {
+fn decode_body_part(part: &Value) -> Option<String> {
+    let encoded = part["body"]["data"].as_str()?;
+    let encoded = if encoded.len() <= 64_000 {
+        encoded
+    } else {
+        encoded.get(..64_000)?
+    };
+    let clean: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = URL_SAFE_NO_PAD
+        .decode(clean.as_bytes())
+        .or_else(|_| URL_SAFE.decode(clean.as_bytes()))
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn find_mime_text(part: &Value, target_mime: &str, depth: usize) -> Option<String> {
     if depth > 8
         || part["filename"]
             .as_str()
@@ -786,26 +1148,24 @@ fn plain_text(part: &Value, depth: usize) -> Option<String> {
         return part["parts"]
             .as_array()?
             .iter()
-            .find_map(|child| plain_text(child, depth + 1));
+            .find_map(|child| find_mime_text(child, target_mime, depth + 1));
     }
-    if mime_type != "text/plain" {
+    if mime_type != target_mime {
         return None;
     }
-    let encoded = part["body"]["data"].as_str()?;
-    let encoded = if encoded.len() <= 64_000 {
-        encoded
+    let raw = decode_body_part(part)?;
+    let processed = if target_mime == "text/html" {
+        strip_html_to_text(&raw)
     } else {
-        encoded.get(..64_000)?
+        raw
     };
-    let bytes = URL_SAFE_NO_PAD
-        .decode(encoded)
-        .or_else(|_| URL_SAFE.decode(encoded))
-        .ok()?;
-    let text: String = String::from_utf8_lossy(&bytes)
-        .chars()
-        .take(8_000)
-        .collect();
+    let text: String = processed.chars().take(8_000).collect();
     (!text.trim().is_empty()).then_some(text)
+}
+
+fn plain_text(part: &Value, depth: usize) -> Option<String> {
+    find_mime_text(part, "text/plain", depth)
+        .or_else(|| find_mime_text(part, "text/html", depth))
 }
 
 #[tauri::command]
@@ -817,7 +1177,7 @@ pub async fn gmail_draft(
     let service = Service::Gmail;
     let config = authorized(&state, &bot, service)?;
     let id = message_id(&message)?;
-    let _operation = service.operation()?;
+    let _operation = service.operation().await?;
     let http = client()?;
     let model = local_model(&state, config).await?;
     let token = oauth::access_token(&http, service, &state.data_dir).await?;
@@ -908,5 +1268,27 @@ mod tests {
         // Defense-in-depth header injection rejection.
         assert!(build_gmail_raw_message("a@b.com\r\nBcc: x@y.com", "Hi", "Body").is_err());
         assert!(build_gmail_raw_message("a@b.com", "Hi\r\nCc: x@y.com", "Body").is_err());
+    }
+
+    #[test]
+    fn formats_calendar_all_day_and_datetime_ranges() {
+        assert_eq!(
+            format_calendar_range(Some("2026-12-30"), Some("2026-12-31"), None, None),
+            "all-day 2026-12-30"
+        );
+        assert_eq!(
+            format_calendar_range(Some("2026-12-30"), Some("2027-01-02"), None, None),
+            "all-day 2026-12-30 → 2027-01-01"
+        );
+        assert_eq!(
+            format_calendar_range(None, None, Some("2026-12-30T10:00:00Z"), Some("2026-12-30T11:00:00Z")),
+            "2026-12-30T10:00:00Z → 2026-12-30T11:00:00Z"
+        );
+    }
+
+    #[test]
+    fn strips_html_scripts_styles_and_decodes_entities() {
+        let html = "<html><head><style>body{color:red}</style></head><body><script>alert(1)</script><p>Hello &amp; <b>world</b>!</p><br>Next &lt;item&gt; &#39;ok&#39;</body></html>";
+        assert_eq!(strip_html_to_text(html), "Hello & world!\nNext <item> 'ok'");
     }
 }
