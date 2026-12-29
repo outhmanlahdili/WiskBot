@@ -4455,11 +4455,12 @@ fn promises_tool_action_without_calling(
     collected_tools: &[ToolCallRecord],
     tool_specs: &[ToolSpec],
 ) -> bool {
-    if !collected_tools.is_empty() || tool_specs.is_empty() || reply.trim_end().ends_with('?') {
+    let trimmed = reply.trim_end();
+    if !collected_tools.is_empty() || tool_specs.is_empty() || trimmed.ends_with('?') {
         return false;
     }
-    let lower = reply.to_lowercase();
-    [
+    let lower = trimmed.to_lowercase();
+    let has_phrase = [
         "i will now call",
         "i'll now call",
         "will now call the tool",
@@ -4476,9 +4477,23 @@ fn promises_tool_action_without_calling(
         "i'll now run",
         "then i will run the test",
         "now let me run",
+        "let's create",
+        "let's write",
+        "let me create",
+        "let me write",
+        "let's edit",
+        "let's run",
+        "now let's",
     ]
     .iter()
-    .any(|phrase| lower.contains(phrase))
+    .any(|phrase| lower.contains(phrase));
+    if has_phrase {
+        return true;
+    }
+    trimmed.ends_with(':')
+        && ["create", "write", "edit", "run", "call", "save"]
+            .iter()
+            .any(|verb| lower.contains(verb))
 }
 
 #[test]
@@ -4495,6 +4510,16 @@ fn detects_narrated_tool_action_without_calling() {
     ));
     assert!(promises_tool_action_without_calling(
         "`update_plan` to track the steps:\n1. Create calc.js",
+        &[],
+        &spec,
+    ));
+    assert!(promises_tool_action_without_calling(
+        "Here are the files for your Node.js CLI calculator.\n\nLet's create `calc.js` and `calc.test.js`:",
+        &[],
+        &spec,
+    ));
+    assert!(!promises_tool_action_without_calling(
+        "Here is an explanation of addition.",
         &[],
         &spec,
     ));

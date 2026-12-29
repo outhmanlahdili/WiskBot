@@ -2490,7 +2490,6 @@ pub(crate) fn parse_gemini_sse_line_with_tools(
 
     let mut reasoning = String::new();
     let mut text_out = String::new();
-    let mut emitted_function_call = false;
     for part in parts {
         if let Some(fc) = part.get("functionCall") {
             let name = fc
@@ -2505,7 +2504,6 @@ pub(crate) fn parse_gemini_sse_line_with_tools(
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             acc.push_complete_with_sig(None, name, args, thought_sig);
-            emitted_function_call = true;
             continue;
         }
         let Some(text) = part.get("text").and_then(|v| v.as_str()) else {
@@ -2521,9 +2519,7 @@ pub(crate) fn parse_gemini_sse_line_with_tools(
         }
     }
 
-    if text_out.is_empty() && !emitted_function_call {
-        check_gemini_finish_reason(&value)?;
-    }
+    check_gemini_finish_reason(&value)?;
 
     let mut deltas = Vec::new();
     if !reasoning.is_empty() {
@@ -3082,6 +3078,14 @@ mod tests {
         let line = r#"data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"planning..."}]},"finishReason":"MALFORMED_FUNCTION_CALL"}]}"#;
         let err = parse_gemini_sse_line_with_tools(line, &mut acc).unwrap_err();
         match err {
+            CoreError::Provider { message, .. } => {
+                assert!(message.contains("MALFORMED_FUNCTION_CALL"), "got: {message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let text_line = r#"data: {"candidates":[{"content":{"parts":[{"text":"Let's create calc.js:"}]},"finishReason":"MALFORMED_FUNCTION_CALL"}]}"#;
+        let err2 = parse_gemini_sse_line_with_tools(text_line, &mut acc).unwrap_err();
+        match err2 {
             CoreError::Provider { message, .. } => {
                 assert!(message.contains("MALFORMED_FUNCTION_CALL"), "got: {message}");
             }
