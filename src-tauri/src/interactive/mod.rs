@@ -84,6 +84,31 @@ async fn local(app: &AppHandle, bot: &str) -> Result<()> {
     .map_err(|e| e.to_string())
 }
 
+fn is_pending_blank_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank")
+}
+
+async fn wait_for_navigation(
+    view: &WebviewWindow,
+    previous_url: Option<&str>,
+    target_url: &str,
+) {
+    let wait_for_change = previous_url.is_some_and(|prev| prev != target_url);
+    for _ in 0..20 {
+        let Ok(cur) = view.url() else {
+            break;
+        };
+        let cur_str = cur.as_str();
+        if !is_pending_blank_url(cur_str)
+            && (!wait_for_change || previous_url != Some(cur_str))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
 fn public(url: &str) -> Result<()> {
     BrowserAction::Open { url: url.into() }
         .validate()
@@ -322,14 +347,23 @@ impl Ticket {
             return Err("Browser closed. Approval expired.".into());
         }
         if let BrowserAction::Open { url } = &self.action {
-            if let Some(s) = all.get_mut(bot) {
-                s.view(app)?
-                    .navigate(url.parse().map_err(|_| "Invalid URL")?)
+            let (nav_view, prev_url) = if let Some(s) = all.get_mut(bot) {
+                let view = s.view(app)?;
+                let prev = view.url().ok().map(|u| u.to_string());
+                view.navigate(url.parse().map_err(|_| "Invalid URL")?)
                     .map_err(|e| e.to_string())?;
                 s.transfer(false);
+                (Some(view), prev)
             } else {
-                all.insert(bot.into(), open(app, bot, url).await?);
+                let session = open(app, bot, url).await?;
+                let view = session.view(app).ok();
+                all.insert(bot.into(), session);
                 let _ = app.emit_to("main", "browser-session", bot);
+                (view, None)
+            };
+            drop(all);
+            if let Some(view) = nav_view {
+                wait_for_navigation(&view, prev_url.as_deref(), url).await;
             }
             return Ok("Opened browser. Request a snapshot once loaded.".into());
         }
@@ -382,6 +416,9 @@ async fn prepare(app: &AppHandle, bot: &str, action: &BrowserAction) -> Result<T
     }
     let s = s.ok_or("Open a browser page first.")?;
     let url = s.view(app)?.url().map_err(|e| e.to_string())?.to_string();
+    if is_pending_blank_url(&url) {
+        return Err("Page is still loading. Wait a moment and request a snapshot again.".into());
+    }
     public(&url)?;
     let mut preview = json!({});
     if let BrowserAction::Fill { target, .. } | BrowserAction::Click { target } = action {
@@ -516,5 +553,14 @@ mod tests {
         .unwrap();
         assert!(response.starts_with("HTTP/1.1 403"));
         stop.cancel();
+    }
+
+    #[test]
+    fn detects_pending_blank_urls() {
+        assert!(is_pending_blank_url(""));
+        assert!(is_pending_blank_url("about:blank"));
+        assert!(is_pending_blank_url("ABOUT:BLANK"));
+        assert!(!is_pending_blank_url("http://example.org"));
+        assert!(!is_pending_blank_url("https://quotes.toscrape.com/login"));
     }
 }
