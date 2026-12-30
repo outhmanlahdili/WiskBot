@@ -151,6 +151,9 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
             available.push(r#"- `web_fetch`: {"tool":"web_fetch","arguments":{"url":"https://example.com"}}"#);
         } else {
             available.push("- `web_search`, `web_fetch`, `web_browse`: search the web, fetch pages, or render JS-heavy public pages.");
+            if !perms.sandbox {
+                available.push("- `browser` (requires approval): interactive isolated desktop browser (`open`, `snapshot`, `click`, `fill`) for live public HTTPS pages, forms, and user Take over / Hand back on login, 2FA, or CAPTCHA.");
+            }
         }
     }
     if perms.update_memory != crate::models::PermissionMode::Deny {

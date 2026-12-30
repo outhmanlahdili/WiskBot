@@ -1484,10 +1484,21 @@ fn normalize_native_tool_args(tool_name: &str, args: &mut serde_json::Value) {
         "github_get_issue" | "github_comment_issue" => {
             move_alias(map, "issue_number", "number");
         }
+        "browser" => {
+            if let Some(a) = map.get("action").and_then(|v| v.as_str()) {
+                let lower = a.trim().to_ascii_lowercase();
+                map.insert("action".to_string(), serde_json::json!(lower));
+            }
+            for key in ["url", "target", "value"] {
+                if map.get(key).is_some_and(|v| v.is_null()) {
+                    map.remove(key);
+                }
+            }
+        }
         _ => {}
     }
 
-    for key in ["max_results", "days", "number", "start_line", "end_line", "max_chars"] {
+    for key in ["max_results", "days", "number", "start_line", "end_line", "max_chars", "target"] {
         let is_empty_optional = map
             .get(key)
             .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
@@ -3691,5 +3702,34 @@ mod tests {
         assert!(matches!(notion, ToolCall::NotionListPages));
 
         assert!(ToolCall::from_native("wisk_bot:unknown_tool", serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn from_native_normalizes_browser_nulls_case_and_target() {
+        let snap = ToolCall::from_native(
+            "browser",
+            serde_json::json!({ "action": "Snapshot", "url": null, "target": null, "value": null }),
+        )
+        .unwrap();
+        assert!(matches!(
+            snap,
+            ToolCall::Browser(crate::browser::BrowserAction::Snapshot {})
+        ));
+
+        let click = ToolCall::from_native(
+            "browser",
+            serde_json::json!({ "action": "click", "target": "3", "url": null }),
+        )
+        .unwrap();
+        assert!(matches!(
+            click,
+            ToolCall::Browser(crate::browser::BrowserAction::Click { target: 3 })
+        ));
+
+        assert!(ToolCall::from_native(
+            "browser",
+            serde_json::json!({ "action": "snapshot", "script": "x" }),
+        )
+        .is_err());
     }
 }

@@ -234,7 +234,7 @@ async fn open(app: &AppHandle, bot: &str, url: &str) -> Result<Session> {
     Ok(session)
 }
 
-async fn page(s: &mut Session, app: &AppHandle, params: Value) -> Result<Value> {
+async fn page(s: &mut Session, app: &AppHandle, bot: &str, params: Value) -> Result<Value> {
     let view = s.view(app)?;
     let js = format!("({})({params})", include_str!("page.js"));
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
@@ -253,6 +253,9 @@ async fn page(s: &mut Session, app: &AppHandle, params: Value) -> Result<Value> 
     let data: Value = serde_json::from_str(&raw).map_err(|_| "Page unavailable")?;
     if data["manual"] == true {
         s.transfer(true);
+        let _ = view.unminimize();
+        let _ = view.set_focus();
+        let _ = app.emit_to("main", "browser-session", bot);
         return Err("User control required. Stop and ask the user to complete sign-in or verification manually, then Hand back.".into());
     }
     if let Some(error) = data["error"].as_str() {
@@ -337,7 +340,7 @@ impl Ticket {
         let mut params = json!(self.action);
         params["url"] = json!(self.url);
         params["expected"] = self.preview;
-        let data = page(s, app, params).await?;
+        let data = page(s, app, bot, params).await?;
         if matches!(self.action, BrowserAction::Snapshot {}) {
             if data["url"] != self.url {
                 return Err("Page changed during snapshot.".into());
@@ -393,6 +396,7 @@ async fn prepare(app: &AppHandle, bot: &str, action: &BrowserAction) -> Result<T
         let data = page(
             s,
             app,
+            bot,
             json!({"url":url,"action":action.name(),"target":target}),
         )
         .await?;
