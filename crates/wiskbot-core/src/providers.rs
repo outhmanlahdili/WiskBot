@@ -1423,6 +1423,55 @@ fn openai_tools_json(tools: &[ToolSpec]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn sanitize_gemini_schema(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "additionalProperties"
+                        | "$schema"
+                        | "default"
+                        | "title"
+                        | "minimum"
+                        | "maximum"
+                        | "exclusiveMinimum"
+                        | "exclusiveMaximum"
+                        | "minLength"
+                        | "maxLength"
+                        | "pattern"
+                        | "uniqueItems"
+                        | "minItems"
+                        | "maxItems"
+                        | "const"
+                        | "examples"
+                        | "$defs"
+                        | "definitions"
+                ) {
+                    continue;
+                }
+                if k == "properties" {
+                    if let serde_json::Value::Object(props) = v {
+                        let clean_props: serde_json::Map<String, serde_json::Value> = props
+                            .iter()
+                            .map(|(pk, pv)| (pk.clone(), sanitize_gemini_schema(pv)))
+                            .collect();
+                        out.insert(k.clone(), serde_json::Value::Object(clean_props));
+                        continue;
+                    }
+                }
+                out.insert(k.clone(), sanitize_gemini_schema(v));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(sanitize_gemini_schema).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 fn gemini_tools_json(tools: &[ToolSpec]) -> Vec<serde_json::Value> {
     tools
         .iter()
@@ -1430,7 +1479,7 @@ fn gemini_tools_json(tools: &[ToolSpec]) -> Vec<serde_json::Value> {
             json!({
                 "name": t.name,
                 "description": t.description,
-                "parameters": t.parameters,
+                "parameters": sanitize_gemini_schema(&t.parameters),
             })
         })
         .collect()
@@ -3091,5 +3140,49 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn gemini_tools_json_strips_unsupported_keywords_and_preserves_title_property() {
+        let specs = vec![ToolSpec {
+            name: "demo".to_string(),
+            description: "Demo tool".to_string(),
+            parameters: json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "title": "DemoArgs",
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["open", "snapshot"],
+                        "description": "Action name"
+                    },
+                    "target": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Page title"
+                    }
+                },
+                "required": ["action"]
+            }),
+        }];
+        let out = gemini_tools_json(&specs);
+        let params = &out[0]["parameters"];
+        assert!(params.get("$schema").is_none());
+        assert!(params.get("title").is_none());
+        assert!(params.get("additionalProperties").is_none());
+        assert_eq!(params["type"], "object");
+        assert_eq!(params["required"], json!(["action"]));
+        assert_eq!(params["properties"]["action"]["enum"], json!(["open", "snapshot"]));
+        assert_eq!(params["properties"]["action"]["description"], "Action name");
+        assert!(params["properties"]["target"].get("minimum").is_none());
+        assert!(params["properties"]["target"].get("maximum").is_none());
+        assert_eq!(params["properties"]["title"]["type"], "string");
+        assert_eq!(params["properties"]["title"]["description"], "Page title");
     }
 }
