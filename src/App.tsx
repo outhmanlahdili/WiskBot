@@ -10,6 +10,10 @@ import {
 } from "./components/WorkflowLauncherModal";
 import { roomAddress } from "./lib/rooms";
 import {
+  ResearchCitationCoordinator,
+  type PendingCitationValidation,
+} from "./lib/researchCitations";
+import {
   deleteRoom,
   getOnboardingState,
   listRooms,
@@ -270,7 +274,7 @@ export function App() {
   const healthReqByProviderRef = useRef<Record<string, number>>({});
   const historyEpochByBotRef = useRef<Record<string, number>>({});
   const finishedStreamsRef = useRef<Set<string>>(new Set());
-  const researchSourcesByStreamRef = useRef<Record<string, CollectedCitationSource[]>>({});
+  const researchCitationsRef = useRef(new ResearchCitationCoordinator());
   const [citationValidationByMsgId, setCitationValidationByMsgId] = useState<
     Record<string, CitationValidationReport>
   >({});
@@ -765,20 +769,22 @@ export function App() {
             return { ...prev, [conversation_id]: message ? appendOnce(history, message) : history };
           });
         }
-        const pendingResearchSources = researchSourcesByStreamRef.current[stream_id];
-        if (pendingResearchSources) {
-          delete researchSourcesByStreamRef.current[stream_id];
-          if (message && !cancelled) {
-            void validateResearchCitations(message.content, pendingResearchSources)
-              .then((report) => {
-                if (!active) return;
-                setCitationValidationByMsgId((prev) => ({
-                  ...prev,
-                  [message.id]: report,
-                }));
-              })
-              .catch(() => {});
-          }
+        const pendingCitation = researchCitationsRef.current.recordDone(
+          stream_id,
+          message?.id ?? null,
+          message?.content ?? "",
+          Boolean(cancelled),
+        );
+        if (pendingCitation) {
+          void validateResearchCitations(pendingCitation.content, pendingCitation.sources)
+            .then((report) => {
+              if (!active) return;
+              setCitationValidationByMsgId((prev) => ({
+                ...prev,
+                [pendingCitation.messageId]: report,
+              }));
+            })
+            .catch(() => {});
         }
         setBudgetByBot((prev) => ({ ...prev, [conversation_id]: context_budget }));
         pulse(conversation_id, event.payload.bot_id, completionMood(event.payload));
@@ -798,7 +804,7 @@ export function App() {
         flushPendingDeltas();
         const { conversation_id, stream_id, error, partial_message, context_budget } = event.payload;
         delete pendingDeltas[conversation_id];
-        delete researchSourcesByStreamRef.current[stream_id];
+        researchCitationsRef.current.recordError(stream_id);
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
           if (prev[conversation_id] && prev[conversation_id].streamId !== stream_id) return prev;
@@ -2008,6 +2014,17 @@ export function App() {
     [bots, handleSaveOnboardingProgress, handleRequestSelectBot, refreshWorkspace, showToast],
   );
 
+  const runCitationValidation = useCallback((job: PendingCitationValidation) => {
+    void validateResearchCitations(job.content, job.sources)
+      .then((report) => {
+        setCitationValidationByMsgId((prev) => ({
+          ...prev,
+          [job.messageId]: report,
+        }));
+      })
+      .catch(() => {});
+  }, []);
+
   const handleStartWorkflowPrompt = useCallback(
     async (
       botId: string,
@@ -2018,7 +2035,13 @@ export function App() {
       try {
         const ack = await sendChatMessage(botId, prompt);
         if (researchSources && researchSources.length > 0) {
-          researchSourcesByStreamRef.current[ack.stream_id] = researchSources;
+          const pendingCitation = researchCitationsRef.current.registerSources(
+            ack.stream_id,
+            researchSources,
+          );
+          if (pendingCitation) {
+            runCitationValidation(pendingCitation);
+          }
         }
         setMessagesByBot((prev) => ({
           ...prev,
@@ -2035,7 +2058,7 @@ export function App() {
         showToast("error", formatBackendError(err));
       }
     },
-    [showToast],
+    [runCitationValidation, showToast],
   );
 
   return (

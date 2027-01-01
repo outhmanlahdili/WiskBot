@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { SegmentedControl } from "./ui/segmented-control-clean";
 
 export interface SelectedOnboardingModel {
   provider: string;
@@ -50,15 +51,15 @@ interface OnboardingModalProps {
   onProvidersChanged: () => Promise<void>;
 }
 
-const CLOUD_PROVIDERS = [
-  "google_ai_studio",
-  "openrouter",
-  "groq",
-  "openai",
-  "anthropic",
-  "deepseek",
-  "mistral",
-  "xai",
+const CLOUD_PROVIDERS: Array<{ id: string; shortName: string }> = [
+  { id: "google_ai_studio", shortName: "Google AI" },
+  { id: "openrouter", shortName: "OpenRouter" },
+  { id: "groq", shortName: "Groq" },
+  { id: "openai", shortName: "OpenAI" },
+  { id: "anthropic", shortName: "Anthropic" },
+  { id: "deepseek", shortName: "DeepSeek" },
+  { id: "mistral", shortName: "Mistral" },
+  { id: "xai", shortName: "xAI" },
 ];
 
 const GOALS: Array<{
@@ -70,39 +71,45 @@ const GOALS: Array<{
   {
     id: "research",
     title: "Research a topic",
-    subtitle: "Sourced report with real links and preview",
+    subtitle: "Sourced report with real links",
     icon: Search,
   },
   {
     id: "organize",
     title: "Organize my files",
-    subtitle: "Safe before/after preview (works offline)",
+    subtitle: "Safe preview, works offline",
     icon: FolderOpen,
   },
   {
     id: "inbox",
     title: "Manage my inbox",
-    subtitle: "Review Gmail and prepare editable drafts",
+    subtitle: "Review Gmail and draft replies",
     icon: MessageSquare,
   },
   {
     id: "briefing",
     title: "Prepare a daily briefing",
-    subtitle: "Configure existing daily check-in schedule",
+    subtitle: "Set up a daily check-in routine",
     icon: Clock,
   },
   {
     id: "coding",
     title: "Help with coding",
-    subtitle: "Architecture, debugging, and file reviews",
+    subtitle: "Debugging and code reviews",
     icon: Terminal,
   },
   {
     id: "blank",
-    title: "Start with a blank workspace",
-    subtitle: "Go straight to your bots and files",
+    title: "Blank workspace",
+    subtitle: "Go straight to your bots",
     icon: Brain,
   },
+];
+
+const AI_MODE_OPTIONS = [
+  { value: "local" as const, label: "Local" },
+  { value: "cloud" as const, label: "Cloud API" },
+  { value: "explore" as const, label: "Explore first" },
 ];
 
 export function OnboardingModal({
@@ -186,6 +193,7 @@ export function OnboardingModal({
   );
 
   const handleTestCloud = async () => {
+    if (cloudTesting) return;
     setCloudTesting(true);
     setCloudError("");
     try {
@@ -231,6 +239,13 @@ export function OnboardingModal({
     (providerMode === "local" && localReady) ||
     (providerMode === "cloud" && cloudReady);
 
+  const continueHint =
+    providerMode === "local" && !localReady
+      ? "Start a local runner or pick Explore first"
+      : providerMode === "cloud" && !cloudReady
+        ? "Test your key to continue"
+        : null;
+
   const handleFinish = async () => {
     setSubmitting(true);
     try {
@@ -244,12 +259,37 @@ export function OnboardingModal({
   const providerSummary = (id: string) => providers.find((p) => p.provider === id);
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) void onSkip(step); }}>
-      <DialogContent showCloseButton={false} className="max-w-[640px] max-h-[90vh] overflow-y-auto p-6">
-        <div className="flex items-center justify-between gap-3 mb-2">
-          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-            Step {stepIndex} of 3
-          </span>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !submitting) void onSkip(step);
+      }}
+    >
+      <DialogContent
+        showCloseButton={false}
+        className="w-[calc(100vw-2rem)] sm:max-w-[580px] max-h-[88vh] overflow-y-auto overflow-x-hidden p-6 gap-5"
+      >
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-1" aria-hidden="true">
+              {[1, 2, 3].map((i) => (
+                <span
+                  key={i}
+                  className="h-1 w-5 rounded-full transition-colors duration-150"
+                  style={{
+                    background:
+                      i <= stepIndex ? "var(--brand-emerald)" : "var(--border-subtle)",
+                  }}
+                />
+              ))}
+            </div>
+            <span
+              className="text-[12px] tabular-nums whitespace-nowrap"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Step {stepIndex} of 3
+            </span>
+          </div>
           <Button
             type="button"
             variant="ghost"
@@ -268,7 +308,7 @@ export function OnboardingModal({
               <DialogTitle className="text-[24px] font-semibold tracking-tight">
                 Meet your local AI team
               </DialogTitle>
-              <DialogDescription className="max-w-[420px] text-[14px] leading-relaxed">
+              <DialogDescription className="max-w-[400px] text-[13.5px] leading-relaxed">
                 Your bots, memory, and files stay on your computer. Run local models offline, or bring your own API keys—no WiskBot account required.
               </DialogDescription>
             </DialogHeader>
@@ -281,55 +321,45 @@ export function OnboardingModal({
         )}
 
         {step === "provider" && (
-          <div className="space-y-4">
+          <div className="space-y-4 min-w-0">
             <DialogHeader>
               <DialogTitle className="text-[20px]">Choose your AI</DialogTitle>
               <DialogDescription>
-                Use a local model offline, connect an API provider, or explore WiskBot first.
+                Run offline on your PC, connect an API provider, or explore first.
               </DialogDescription>
             </DialogHeader>
 
-            <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="AI mode">
-              {[
-                { id: "local" as const, label: "Run locally", note: "Offline · free" },
-                { id: "cloud" as const, label: "Cloud provider", note: "BYO API key" },
-                { id: "explore" as const, label: "Explore first", note: "No model needed" },
-              ].map((opt) => {
-                const active = providerMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setProviderMode(opt.id)}
-                    className="rounded-xl p-3 text-left transition-colors"
-                    style={{
-                      background: active ? "var(--brand-emerald-soft)" : "var(--bg-sidebar)",
-                      color: active ? "var(--brand-emerald-ink)" : "var(--text-primary)",
-                    }}
-                  >
-                    <div className="text-[13px] font-semibold">{opt.label}</div>
-                    <div className="text-[11.5px] opacity-80">{opt.note}</div>
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              kind="tabs"
+              variant="tray"
+              size="lg"
+              fullWidth
+              aria-label="AI mode"
+              value={providerMode}
+              onChange={(val) => setProviderMode(val)}
+              options={AI_MODE_OPTIONS}
+            />
 
             {providerMode === "local" && (
-              <div className="space-y-3 rounded-xl p-4" style={{ background: "var(--bg-sidebar)" }}>
-                <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                    Local model runners (works offline once installed)
+              <div
+                className="space-y-2.5 rounded-xl p-4 min-w-0"
+                style={{ background: "var(--bg-sidebar)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-[12px] font-medium"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    Offline model runners on this computer
                   </span>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
+                    size="xs"
                     disabled={detectingLocal}
                     onClick={() => void detectLocalRunners()}
                   >
-                    <RefreshCw size={13} aria-hidden="true" />
+                    <RefreshCw size={12} aria-hidden="true" />
                     {detectingLocal ? "Checking…" : "Refresh"}
                   </Button>
                 </div>
@@ -338,62 +368,89 @@ export function OnboardingModal({
                   const h = id === "ollama" ? ollamaHealth : lmStudioHealth;
                   const label = id === "ollama" ? "Ollama" : "LM Studio";
                   const chosen = selectedLocalProvider === id;
+                  const ready = Boolean(h?.available && h.models.length > 0);
                   return (
                     <div
                       key={id}
-                      className="rounded-lg p-3 space-y-2"
-                      style={{
-                        background: "var(--bg-surface)",
-                        outline: chosen ? "1.5px solid var(--brand-emerald)" : "none",
-                      }}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => {
                         setSelectedLocalProvider(id);
                         if (h?.models[0]) setSelectedLocalModel(h.models[0]);
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedLocalProvider(id);
+                          if (h?.models[0]) setSelectedLocalModel(h.models[0]);
+                        }
+                      }}
+                      className="rounded-lg p-3.5 space-y-2 cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                      style={{
+                        background: "var(--bg-surface)",
+                        border: `1px solid ${chosen ? "var(--brand-emerald)" : "var(--border-subtle)"}`,
+                      }}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
                           <ProviderLogo provider={id} size={18} />
-                          <span className="text-[13.5px] font-semibold">{label}</span>
+                          <span className="text-[13.5px] font-medium">{label}</span>
                         </div>
                         <span
-                          className="text-[11.5px] font-medium"
+                          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium whitespace-nowrap shrink-0"
                           style={{
-                            color: h?.available && h.models.length > 0
-                              ? "var(--brand-emerald-ink)"
-                              : "var(--text-muted)",
+                            color: ready ? "var(--brand-emerald-ink)" : "var(--text-muted)",
                           }}
                         >
+                          <span
+                            className="size-1.5 rounded-full shrink-0"
+                            style={{
+                              background: ready
+                                ? "var(--brand-emerald)"
+                                : "var(--text-muted)",
+                              opacity: ready ? 1 : 0.45,
+                            }}
+                          />
                           {detectingLocal && !h
                             ? "Checking…"
-                            : h?.available && h.models.length > 0
-                              ? `${h.models.length} model${h.models.length === 1 ? "" : "s"}`
+                            : ready
+                              ? `${h!.models.length} model${h!.models.length === 1 ? "" : "s"}`
                               : h?.available
                                 ? "No models loaded"
-                                : "Server not reachable"}
+                                : "Not running"}
                         </span>
                       </div>
                       {h && h.models.length === 0 && h.recovery_hint && (
-                        <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                        <p className="text-[12px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
                           {h.recovery_hint}
                         </p>
                       )}
-                      {chosen && h?.available && h.models.length > 0 && (
-                        <div className="flex items-center gap-2 pt-1">
+                      {chosen && ready && (
+                        <div
+                          className="flex flex-wrap items-center gap-2.5 pt-1"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <select
-                            className="flex-1 rounded-md px-2.5 py-1.5 text-[13px]"
-                            style={{ background: "var(--bg-sidebar)", color: "var(--text-primary)" }}
+                            className="flex-1 min-w-[160px] h-8 rounded-lg px-2.5 text-[12.5px] appearance-auto outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                            style={{
+                              background: "var(--bg-sidebar)",
+                              color: "var(--text-primary)",
+                              border: "1px solid var(--border-subtle)",
+                            }}
                             value={selectedLocalModel}
                             onChange={(e) => setSelectedLocalModel(e.target.value)}
                             aria-label={`Choose ${label} model`}
                           >
-                            {h.models.map((m) => (
+                            {h!.models.map((m) => (
                               <option key={m} value={m}>
                                 {m}
                               </option>
                             ))}
                           </select>
-                          <span className="text-[11.5px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
+                          <span
+                            className="text-[11.5px] whitespace-nowrap"
+                            style={{ color: "var(--text-muted)" }}
+                          >
                             Tools: {estimateToolSupport(id, selectedLocalModel) === "likely" ? "likely" : "unverified"}
                           </span>
                         </div>
@@ -405,13 +462,17 @@ export function OnboardingModal({
             )}
 
             {providerMode === "cloud" && (
-              <div className="space-y-3 rounded-xl p-4" style={{ background: "var(--bg-sidebar)" }}>
-                <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  Cloud API calls leave your computer and may incur provider charges. Keys are stored in your OS keyring—never inside `onboarding.json`.
+              <div
+                className="space-y-3.5 rounded-xl p-4 min-w-0"
+                style={{ background: "var(--bg-sidebar)" }}
+              >
+                <p className="text-[12px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  Cloud requests leave your computer and may incur provider charges. Keys stay in your OS keyring.
                 </p>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {CLOUD_PROVIDERS.map((id) => {
-                    const spec = providerSummary(id);
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {CLOUD_PROVIDERS.map(({ id, shortName }) => {
+                    const saved = Boolean(providerSummary(id)?.has_api_key);
                     const active = selectedCloudProvider === id;
                     return (
                       <button
@@ -423,30 +484,54 @@ export function OnboardingModal({
                           setCloudError("");
                           setSelectedCloudModel("");
                         }}
-                        className="flex items-center gap-1.5 rounded-lg px-2 py-2 text-[12px] font-medium truncate"
+                        className="flex items-center gap-2 h-9 rounded-lg px-2.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
                         style={{
-                          background: active ? "var(--brand-emerald-soft)" : "var(--bg-surface)",
-                          color: active ? "var(--brand-emerald-ink)" : "var(--text-primary)",
+                          background: active
+                            ? "var(--brand-emerald-soft)"
+                            : "var(--bg-surface)",
+                          color: active
+                            ? "var(--brand-emerald-ink)"
+                            : "var(--text-primary)",
+                          border: `1px solid ${active ? "var(--brand-emerald)" : "var(--border-subtle)"}`,
                         }}
                       >
-                        <ProviderLogo provider={id} size={14} />
-                        <span className="truncate">{spec?.name ?? id}</span>
+                        <ProviderLogo provider={id} size={15} />
+                        <span className="truncate">{shortName}</span>
+                        {saved && (
+                          <span
+                            className="ml-auto size-1.5 rounded-full shrink-0"
+                            style={{ background: "var(--brand-emerald)" }}
+                            title="Key saved in OS keyring"
+                          />
+                        )}
                       </button>
                     );
                   })}
                 </div>
-                <div className="flex gap-2">
+
+                <div className="flex items-center gap-2">
                   <Input
                     type="password"
                     autoComplete="off"
                     value={cloudKeyInput}
                     onChange={(e) => setCloudKeyInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleTestCloud();
+                      }
+                    }}
                     placeholder={
                       providerSummary(selectedCloudProvider)?.has_api_key
-                        ? "Saved in keyring (enter new key to replace)"
+                        ? "Saved in keyring — enter a new key to replace"
                         : "Paste API key"
                     }
                     aria-label="Provider API key"
+                    className="flex-1"
+                    style={{
+                      background: "var(--bg-surface)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
                   />
                   <Button
                     type="button"
@@ -457,25 +542,38 @@ export function OnboardingModal({
                     {cloudTesting ? "Testing…" : "Test"}
                   </Button>
                 </div>
+
                 {cloudError && (
                   <div
                     role="alert"
-                    className="flex items-start gap-2 rounded-lg px-3 py-2 text-[12px]"
-                    style={{ background: "var(--danger-bg)", color: "var(--danger-text)" }}
+                    className="flex items-start gap-2 rounded-lg px-3 py-2 text-[12px] leading-relaxed"
+                    style={{
+                      background: "var(--danger-bg)",
+                      color: "var(--danger-text)",
+                      border: "1px solid var(--danger-border)",
+                    }}
                   >
                     <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-                    <span>{cloudError}</span>
+                    <span className="min-w-0 break-words">{cloudError}</span>
                   </div>
                 )}
+
                 {cloudHealth?.available && cloudHealth.models.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-[12px]" style={{ color: "var(--brand-emerald-ink)" }}>
+                  <div className="space-y-2">
+                    <div
+                      className="flex items-center gap-1.5 text-[12px]"
+                      style={{ color: "var(--brand-emerald-ink)" }}
+                    >
                       <Check size={14} aria-hidden="true" />
                       <span>{cloudHealth.status_message}</span>
                     </div>
                     <select
-                      className="w-full rounded-md px-2.5 py-1.5 text-[13px]"
-                      style={{ background: "var(--bg-surface)", color: "var(--text-primary)" }}
+                      className="w-full h-9 rounded-lg px-2.5 text-[13px] appearance-auto outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                      style={{
+                        background: "var(--bg-surface)",
+                        color: "var(--text-primary)",
+                        border: "1px solid var(--border-subtle)",
+                      }}
                       value={selectedCloudModel}
                       onChange={(e) => setSelectedCloudModel(e.target.value)}
                       aria-label="Choose cloud model"
@@ -492,39 +590,49 @@ export function OnboardingModal({
             )}
 
             {providerMode === "explore" && (
-              <div className="rounded-xl p-4 text-[13px] space-y-1.5" style={{ background: "var(--bg-sidebar)" }}>
-                <p className="font-medium">No problem—look around first.</p>
+              <div
+                className="rounded-xl p-4 text-[13px] space-y-1.5 leading-relaxed"
+                style={{ background: "var(--bg-sidebar)" }}
+              >
+                <p className="font-medium">Look around first</p>
                 <p style={{ color: "var(--text-secondary)" }}>
-                  File Organizer works immediately without a model. Chat, Research, and Inbox drafts will ask you to pick a model when you&apos;re ready. WiskBot never simulates fake AI replies.
+                  File Organizer works immediately without a model. Chat, Research, and Inbox drafts will prompt you to pick a model when you&apos;re ready. WiskBot never simulates fake AI replies.
                 </p>
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <Button type="button" variant="ghost" onClick={() => void goToStep("welcome")}>
                 Back
               </Button>
-              <Button
-                type="button"
-                disabled={!canContinueFromProvider}
-                onClick={() => void goToStep("goal")}
-              >
-                Continue
-              </Button>
+              <div className="flex items-center gap-3">
+                {continueHint && (
+                  <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {continueHint}
+                  </span>
+                )}
+                <Button
+                  type="button"
+                  disabled={!canContinueFromProvider}
+                  onClick={() => void goToStep("goal")}
+                >
+                  Continue
+                </Button>
+              </div>
             </div>
           </div>
         )}
 
         {step === "goal" && (
-          <div className="space-y-4">
+          <div className="space-y-4 min-w-0">
             <DialogHeader>
-              <DialogTitle className="text-[20px]">What do you want to accomplish first?</DialogTitle>
+              <DialogTitle className="text-[20px]">What do you want to start with?</DialogTitle>
               <DialogDescription>
-                Pick a starting point. You can switch or open any workflow later from the composer menu.
+                Pick a starting point. You can open any workflow anytime from the composer menu.
               </DialogDescription>
             </DialogHeader>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {GOALS.map((g) => {
                 const Icon = g.icon;
                 const active = selectedGoal === g.id;
@@ -533,23 +641,41 @@ export function OnboardingModal({
                     key={g.id}
                     type="button"
                     onClick={() => setSelectedGoal(g.id)}
-                    className="flex items-start gap-3 rounded-xl p-3 text-left transition-colors"
+                    className="flex items-start gap-3 rounded-xl p-3.5 text-left cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
                     style={{
-                      background: active ? "var(--brand-emerald-soft)" : "var(--bg-sidebar)",
-                      color: active ? "var(--brand-emerald-ink)" : "var(--text-primary)",
+                      background: active
+                        ? "var(--brand-emerald-soft)"
+                        : "var(--bg-sidebar)",
+                      color: active
+                        ? "var(--brand-emerald-ink)"
+                        : "var(--text-primary)",
+                      border: `1px solid ${active ? "var(--brand-emerald)" : "var(--border-subtle)"}`,
                     }}
                   >
-                    <Icon size={17} strokeWidth={1.5} className="mt-0.5 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold">{g.title}</div>
-                      <div className="text-[12px] opacity-80">{g.subtitle}</div>
+                    <Icon
+                      size={16}
+                      strokeWidth={1.5}
+                      className="mt-0.5 shrink-0 opacity-85"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-[13px] font-medium">{g.title}</div>
+                      <div
+                        className="text-[12px] leading-snug"
+                        style={{
+                          color: active ? "var(--brand-emerald-ink)" : "var(--text-muted)",
+                          opacity: active ? 0.85 : 1,
+                        }}
+                      >
+                        {g.subtitle}
+                      </div>
                     </div>
                   </button>
                 );
               })}
             </div>
 
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center justify-between pt-1">
               <Button type="button" variant="ghost" onClick={() => void goToStep("provider")}>
                 Back
               </Button>

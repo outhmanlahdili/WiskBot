@@ -4657,6 +4657,30 @@ button.starter-card:focus-visible .starter-card__go {
   overflow: hidden;
 }
 
+.starter-card__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.starter-card__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.starter-card__dot--ready {
+  background: var(--brand-emerald);
+  opacity: 1;
+}
+
 .room-welcome__avatars {
   display: inline-flex;
   align-items: center;

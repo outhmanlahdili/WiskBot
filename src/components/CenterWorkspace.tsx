@@ -498,14 +498,18 @@ const ChatMessageItem = memo(function ChatMessageItem({
                   return (
                     <div
                       role="alert"
-                      className="mt-2 rounded-lg px-3 py-2 text-[12px] space-y-1"
-                      style={{ background: "var(--danger-bg)", color: "var(--danger-text)" }}
+                      className="mt-2 rounded-lg px-3 py-2 text-[12px] space-y-1 min-w-0"
+                      style={{
+                        background: "var(--danger-bg)",
+                        color: "var(--danger-text)",
+                        border: "1px solid var(--danger-border)",
+                      }}
                     >
-                      <div className="flex items-center gap-1.5 font-semibold">
-                        <AlertTriangle size={13} aria-hidden="true" />
+                      <div className="flex items-center gap-1.5 font-medium">
+                        <AlertTriangle size={13} className="shrink-0" aria-hidden="true" />
                         <span>
-                          Unverified citations — {unknown_urls.length} URL
-                          {unknown_urls.length === 1 ? "" : "s"} not in collected sources
+                          Unmatched source URLs — {unknown_urls.length} URL
+                          {unknown_urls.length === 1 ? "" : "s"} not in this run&apos;s collected sources
                         </span>
                       </div>
                       <ul className="list-disc pl-4 space-y-0.5 break-all">
@@ -519,18 +523,18 @@ const ChatMessageItem = memo(function ChatMessageItem({
                 if (verified) {
                   return (
                     <div
-                      className="mt-2 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px]"
+                      className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px]"
                       style={{
                         background: "var(--brand-emerald-soft)",
                         color: "var(--brand-emerald-ink)",
+                        border: "1px solid var(--success-border)",
                       }}
                     >
-                      <ShieldCheck size={13} aria-hidden="true" />
+                      <ShieldCheck size={13} className="shrink-0" aria-hidden="true" />
                       <span>
-                        Citations verified: {verified_visited_urls.length} visited page
-                        {verified_visited_urls.length === 1 ? "" : "s"} ·{" "}
-                        {verified_snippet_urls.length} snippet
-                        {verified_snippet_urls.length === 1 ? "" : "s"}
+                        URLs matched collected sources · {verified_visited_urls.length} visited page
+                        {verified_visited_urls.length === 1 ? "" : "s"},{" "}
+                        {verified_snippet_urls.length} snippet-only
                       </span>
                     </div>
                   );
@@ -541,10 +545,11 @@ const ChatMessageItem = memo(function ChatMessageItem({
                     style={{
                       background: "var(--bg-sidebar)",
                       color: "var(--text-secondary)",
+                      border: "1px solid var(--border-subtle)",
                     }}
                   >
-                    <AlertTriangle size={13} aria-hidden="true" />
-                    <span>No collected source URLs were cited in this report.</span>
+                    <AlertTriangle size={13} className="shrink-0" aria-hidden="true" />
+                    <span>No collected source URLs were linked in this report.</span>
                   </div>
                 );
               })()}
@@ -1711,26 +1716,26 @@ export function CenterWorkspace({
                       [
                         {
                           kind: "research" as const,
-                          kicker: "Workflow",
-                          title: "Research Assistant — sourced report with citations",
-                          status:
-                            providerHealth?.available
-                              ? "Ready"
-                              : "Select model",
+                          name: "Research",
+                          title: "Sourced report with real links",
+                          status: providerHealth?.available ? "Ready" : "Select model",
+                          ready: Boolean(providerHealth?.available),
                           icon: Search,
                         },
                         {
                           kind: "organize" as const,
-                          kicker: "Workflow",
-                          title: "File Organizer — safe before/after folder preview",
+                          name: "File Organizer",
+                          title: "Safe before/after folder preview",
                           status: "Offline-ready",
+                          ready: true,
                           icon: FolderOpen,
                         },
                         {
                           kind: "inbox" as const,
-                          kicker: "Workflow",
-                          title: "Inbox Assistant — review Gmail & draft replies",
+                          name: "Inbox",
+                          title: "Review Gmail & draft replies",
                           status: "Approval-gated",
+                          ready: false,
                           icon: MessageSquare,
                         },
                       ]
@@ -1748,16 +1753,23 @@ export function CenterWorkspace({
                           <span className="starter-card__top">
                             <span className="starter-card__meta">
                               <CardIcon size={14} strokeWidth={1.5} aria-hidden="true" />
-                              <span className="starter-card__kicker">{card.kicker}</span>
+                              <span className="starter-card__kicker">{card.name}</span>
                             </span>
-                            <span
-                              className="text-[11px] font-medium"
-                              style={{ color: "var(--text-muted)" }}
-                            >
-                              {card.status}
-                            </span>
+                            <ArrowUp
+                              size={13}
+                              strokeWidth={1.5}
+                              className="starter-card__go"
+                              aria-hidden="true"
+                            />
                           </span>
                           <span className="starter-card__prompt">{card.title}</span>
+                          <span className="starter-card__status">
+                            <span
+                              className={`starter-card__dot${card.ready ? " starter-card__dot--ready" : ""}`}
+                              aria-hidden="true"
+                            />
+                            <span>{card.status}</span>
+                          </span>
                         </button>
                       );
                     })
