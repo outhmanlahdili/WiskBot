@@ -449,7 +449,6 @@ pub enum ToolCall {
         #[serde(default)]
         arguments: serde_json::Value,
     },
-    ProposeComputerTask { goal: String },
     UpdatePlan {
         #[serde(default)]
         title: Option<String>,
@@ -605,7 +604,6 @@ fn strip_builtin_tool_namespace(name: &str) -> &str {
                 | "browser"
                 | "web_browse"
                 | "mcp_call"
-                | "propose_computer_task"
                 | "update_plan"
                 | "github_list_issues"
                 | "github_get_issue"
@@ -683,7 +681,6 @@ impl ToolCall {
             ToolCall::Browser(_) => "browser",
             ToolCall::WebBrowse { .. } => "web_browse",
             ToolCall::McpCall { .. } => "mcp_call",
-            ToolCall::ProposeComputerTask { .. } => "propose_computer_task",
             ToolCall::UpdatePlan { .. } => "update_plan",
             ToolCall::GithubListIssues { .. } => "github_list_issues",
             ToolCall::GithubGetIssue { .. } => "github_get_issue",
@@ -722,7 +719,6 @@ impl ToolCall {
             | ToolCall::WebSearch { .. }
             | ToolCall::WebFetch { .. }
             | ToolCall::WebBrowse { .. }
-            | ToolCall::ProposeComputerTask { .. }
             | ToolCall::UpdatePlan { .. }
             | ToolCall::GithubListIssues { .. }
             | ToolCall::GithubGetIssue { .. }
@@ -752,7 +748,6 @@ impl ToolCall {
             | ToolCall::WebSearch { .. }
             | ToolCall::WebFetch { .. }
             | ToolCall::WebBrowse { .. }
-            | ToolCall::ProposeComputerTask { .. }
             | ToolCall::UpdatePlan { .. }
             | ToolCall::GithubListIssues { .. }
             | ToolCall::GithubGetIssue { .. }
@@ -1026,14 +1021,6 @@ impl ToolCall {
                     return Err(CoreError::Validation(
                         "MCP tool arguments must be a JSON object".to_string(),
                     ));
-                }
-                Ok(())
-            }
-            ToolCall::ProposeComputerTask { goal } => {
-                if goal.trim().is_empty() || goal.len() > 1000
-                    || goal.chars().any(|c| c.is_control() || is_bidi_control(c))
-                {
-                    return Err(CoreError::Validation("Enter a single printable computer task of up to 1000 bytes.".into()));
                 }
                 Ok(())
             }
@@ -1323,7 +1310,6 @@ impl ToolCall {
                 let snippet: String = pretty.chars().take(1200).collect();
                 format!("Server: {server_id}\nTool: {tool_name}\n\n{snippet}")
             }
-            ToolCall::ProposeComputerTask { goal } => goal.trim().to_owned(),
             ToolCall::UpdatePlan { title, steps } => {
                 let mut lines = Vec::with_capacity(steps.len() + 1);
                 if let Some(t) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1538,16 +1524,6 @@ pub fn builtin_tool_specs_for_profile(
             });
         }
     }
-    if !perms.sandbox {
-        specs.push(ToolSpec {
-            name: "propose_computer_task".into(),
-            description: "Offer a Windows desktop task for user review on their PC. Use for tasks requiring GUI interaction. Only propose a goal, never include secrets. The user selects a window and approves each action later. Stop after proposing and report that user review is needed.".into(),
-            parameters: serde_json::json!({
-                "type":"object", "properties":{"goal":{"type":"string","maxLength":1000}},
-                "required":["goal"], "additionalProperties":false
-            }),
-        });
-    }
     if !profile.compact_prompt {
         specs.push(ToolSpec {
             name: "update_plan".to_string(),
@@ -1708,10 +1684,7 @@ pub fn evaluate_tool_policy_with_task(
         | ToolCall::GmailReadMessage { .. } => PolicyVerdict::Deny {
             reason: "Connector tools require desktop chat connector policy.".into(),
         },
-        ToolCall::ProposeComputerTask { .. } if permissions.sandbox => PolicyVerdict::Deny {
-            reason: "Desktop tasks are unavailable in Linux sandbox mode.".into(),
-        },
-        ToolCall::ProposeComputerTask { .. } | ToolCall::UpdatePlan { .. } => PolicyVerdict::AutoAllow,
+        ToolCall::UpdatePlan { .. } => PolicyVerdict::AutoAllow,
     }
 }
 
@@ -2571,11 +2544,6 @@ pub fn execute_sync_tool_with_guard(
             }
             Ok(format!("Updated bots/{bot_id}/MEMORY.md ({mode})"))
         }
-        // Chat and scheduled runs persist this tool record in the bot's private history.
-        // The desktop consumes it as an editable suggestion. No OS access occurs here.
-        ToolCall::ProposeComputerTask { .. } => Ok(
-            "Proposed for review on the user's Windows PC. Waiting for window selection and approval.".into(),
-        ),
         ToolCall::UpdatePlan { title, steps } => {
             let done = steps
                 .iter()
@@ -3214,25 +3182,6 @@ mod tests {
             tokio::join!(run_scoped_command(dir.path(), command, cancel.clone(), COMMAND_TIMEOUT_SECS), stop)
         }).await.expect("running shell should cancel promptly");
         assert!(matches!(result, Err(CoreError::Cancelled)));
-    }
-
-    #[test]
-    fn desktop_proposal_is_data_only_and_blocked_in_sandboxes() {
-        let mut perms = ToolPermissions::default();
-        let name = "propose_computer_task";
-        let goal = "Open the print preview";
-        let call = ToolCall::from_native(name, serde_json::json!({"goal": goal})).unwrap();
-        assert_eq!(call.arguments_preview(), goal);
-        assert!(builtin_tool_specs(&perms).iter().any(|tool| tool.name == name));
-        let dir = tempdir().unwrap();
-        let store = BotStore::new(dir.path().to_owned());
-        let output = execute_sync_tool(&call, None, None, "wisk", &store, &CancellationToken::new()).unwrap();
-        assert!(output.contains("Waiting for window selection"));
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        assert!(ToolCall::from_native(name, serde_json::json!({"goal": "  "})).is_err());
-        perms.sandbox = true;
-        assert!(matches!(evaluate_tool_policy(&call, &perms, false), PolicyVerdict::Deny { .. }));
-        assert!(!builtin_tool_specs(&perms).iter().any(|tool| tool.name == name));
     }
 
     #[tokio::test]

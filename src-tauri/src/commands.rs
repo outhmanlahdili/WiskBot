@@ -1257,9 +1257,6 @@ pub async fn resolve_tool_approval(
 }
 
 fn room_policy(call: &wiskbot_core::ToolCall, verdict: PolicyVerdict) -> PolicyVerdict {
-    if matches!(call, ToolCall::ProposeComputerTask { .. }) {
-        return PolicyVerdict::Deny { reason: "Computer tasks require a private chat.".into() };
-    }
     if call.is_connector_tool() {
         return PolicyVerdict::Deny {
             reason: "Connector tools are disabled in shared rooms to keep personal accounts private.".into(),
@@ -1596,9 +1593,6 @@ pub async fn send_chat_message(
                                 perms.update_memory = wiskbot_core::PermissionMode::Deny;
                             }
                             let mut specs = builtin_tool_specs_for_profile(&perms, capability_profile);
-                            if in_room {
-                                specs.retain(|spec| spec.name != "propose_computer_task");
-                            }
                             if !in_room && perms.network && c.execution_target == wiskbot_core::ExecutionTarget::Local {
                                 specs.push(wiskbot_core::browser::BrowserAction::spec());
                             }
@@ -3362,11 +3356,6 @@ pub async fn send_chat_message(
                         ),
                     ));
                 }
-            }
-            if collected_tools.iter().any(|record| record.ok && record.tool == "propose_computer_task") {
-                final_text = "Computer task ready for review on this PC.".into();
-                hit_turn_limit = false;
-                break;
             }
         }
 

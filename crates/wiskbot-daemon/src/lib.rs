@@ -498,25 +498,17 @@ mod tests {
                     ),
                 )
                 .unwrap();
-            let mut reply = wiskbot_core::ChatMessage::new(
-                wiskbot_core::ChatRole::Assistant,
-                "Second remote msg".to_string(),
-                Some("ollama".to_string()),
-                Some("llama3.2".to_string()),
-            );
-            let proposal = wiskbot_core::ToolCall::ProposeComputerTask {
-                goal: "Review the print preview".into(),
-            };
-            reply.tool_calls.push(wiskbot_core::ToolCallRecord {
-                id: "remote-proposal".into(),
-                tool: proposal.name().into(),
-                arguments_preview: proposal.arguments_preview(),
-                risk_level: proposal.risk_level(),
-                decision: wiskbot_core::ApprovalOutcome::AutoAllowed,
-                ok: true,
-                output: "Ready for review".into(),
-            });
-            store2.append_message("wisk", &reply).unwrap();
+            store2
+                .append_message(
+                    "wisk",
+                    &wiskbot_core::ChatMessage::new(
+                        wiskbot_core::ChatRole::Assistant,
+                        "Second remote msg".to_string(),
+                        Some("ollama".to_string()),
+                        Some("llama3.2".to_string()),
+                    ),
+                )
+                .unwrap();
         }
         let token = generate_daemon_token().unwrap();
         let state = Arc::new(DaemonState::new_with_shutdown(
@@ -604,9 +596,6 @@ mod tests {
         assert!(inc.messages_cursor_found);
         assert_eq!(inc.messages.len(), 1);
         assert_eq!(inc.messages[0].content, "Second remote msg");
-        let suggestion = &inc.messages[0].tool_calls[0];
-        assert_eq!(suggestion.tool, "propose_computer_task");
-        assert_eq!(suggestion.arguments_preview, "Review the print preview");
 
         // PUT /sync/bots/wisk preserves daemon allowed_root & fresher last_run_at
         let mut push_cfg = pulled.config.clone();

@@ -54,7 +54,6 @@ import { GmailWatcher } from "./GmailWatcher";
 import { FolderWatcher } from "./FolderWatcher";
 import { BotConnectorsList } from "./BotConnectorsList";
 import { BotComputer } from "./BotComputer";
-import { DesktopTask } from "./DesktopTask";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import {
   Select,
@@ -1295,7 +1294,6 @@ export function RightInspector({
                   onExecutionTargetChange={setExecutionTarget}
                 />
               </div>
-              <DesktopTask key={bot.id} bot={bot.id} available={!bot.config.permissions.sandbox} />
 
               <div className="inspector-block">
                 <div className="inspector-block__heading">

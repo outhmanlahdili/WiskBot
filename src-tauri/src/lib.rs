@@ -1,4 +1,3 @@
-mod computer_use;
 mod commands;
 mod connectors;
 mod github;
@@ -142,10 +141,6 @@ pub fn run() {
             github::oauth::github_device_cancel,
             github::oauth::github_sign_out,
             github::oauth::github_list_repos,
-            computer_use::computer_windows,
-            computer_use::computer_task_control,
-            computer_use::computer_task_advance,
-            computer_use::computer_task_decide,
             connectors::connectors_settings_get,
             connectors::connectors_settings_set,
             notion::notion_status,

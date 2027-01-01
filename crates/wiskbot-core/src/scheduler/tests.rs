@@ -631,27 +631,6 @@ async fn context_tag_is_deterministic_sha256_and_legacy_hash_requires_rereview()
 }
 
 #[tokio::test]
-async fn scheduled_and_daemon_computer_proposals_only_reach_private_history() {
-    for target in [ExecutionTarget::Local, ExecutionTarget::Remote] {
-        let (_dir, store, mut config) = setup();
-        config.execution_target = target;
-        mock(&mut config, vec![
-            "```wiskbot_tool\n{\"tool\":\"propose_computer_task\",\"arguments\":{\"goal\":\"Preview report\"}}\n```",
-        ]);
-        save(&store, &config);
-        let result = host(&store, target).manual("wisk", Some("brief".into()), None).await.unwrap();
-        assert_eq!(result.status, "completed");
-        assert!(result.queued_approvals.is_empty());
-        let messages = store.load_messages("wisk").unwrap();
-        let record = &messages.last().unwrap().tool_calls[0];
-        assert_eq!(record.tool, "propose_computer_task");
-        assert!(record.ok);
-        assert_eq!(record.arguments_preview, "Preview report");
-        assert!(!store.bots_dir().join("wisk/computer-task.json").exists());
-    }
-}
-
-#[tokio::test]
 async fn runner_processes_all_parallel_native_tool_calls_and_blocks_self_scheduling() {
     let (_dir, s, mut cfg) = setup();
     let folder = tempdir().unwrap();

@@ -677,13 +677,6 @@ pub(crate) async fn execute_headless_run(
             break;
         }
 
-        // Persist the handoff now, even if the model goes offline before another turn.
-        if collected_tools.iter().any(|record| record.ok && record.tool == "propose_computer_task") {
-            status_label = "completed".into();
-            final_text = "Computer task ready for review on your Windows PC.".into();
-            break;
-        }
-
         conversation_messages.push(ProviderMessage::text(ChatRole::Assistant, turn_output));
         conversation_messages.push(ProviderMessage::text(
             ChatRole::User,
