@@ -14,6 +14,26 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Enforces strict shared-room isolation on top of normal tool policy.
+/// Connectors and private `MEMORY.md` edits are always denied; every remaining
+/// non-denied tool requires explicit one-time user approval.
+pub fn room_policy(call: &ToolCall, verdict: PolicyVerdict) -> PolicyVerdict {
+    if call.is_connector_tool() {
+        return PolicyVerdict::Deny {
+            reason: "Connector tools are disabled in shared rooms to keep personal accounts private.".into(),
+        };
+    }
+    match (call, verdict) {
+        (ToolCall::UpdateMemory { .. }, _) => PolicyVerdict::Deny {
+            reason: "Private bot memory cannot be changed in a room.".into(),
+        },
+        (_, denied @ PolicyVerdict::Deny { .. }) => denied,
+        _ => PolicyVerdict::RequireApproval {
+            allow_session_option: false,
+        },
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Room {
     pub id: String,

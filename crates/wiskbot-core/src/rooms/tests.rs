@@ -294,7 +294,7 @@ fn interrupted_approval_is_not_reused_or_replayed() {
     retry.workflow_approval(&reopened, None).unwrap();
     retry.workflow_approval(&reopened, Some(true)).unwrap();
     drop(retry);
-    assert_eq!(read(&reopened, &room).status, Status::Failed);
+    assert_eq!(read(&reopened, &room).status, Status::Interrupted);
     assert!(step(&reopened, &room, &first).is_err());
 }
 
@@ -424,4 +424,112 @@ fn workflow_isolation_keeps_cloud_bot_memory_empty_and_connectors_denied() {
         evaluate_tool_policy(&ToolCall::GmailListMessages { query: None, max_results: None }, &cfg.permissions, true),
         PolicyVerdict::Deny { .. }
     ));
+}
+
+#[test]
+fn room_policy_denies_memory_and_connectors_and_gates_everything_else() {
+    assert!(matches!(
+        room_policy(
+            &ToolCall::UpdateMemory {
+                content: "secret".into(),
+                mode: "append".into(),
+            },
+            PolicyVerdict::AutoAllow,
+        ),
+        PolicyVerdict::Deny { .. }
+    ));
+    assert!(matches!(
+        room_policy(
+            &ToolCall::GmailListMessages {
+                query: None,
+                max_results: None,
+            },
+            PolicyVerdict::AutoAllow,
+        ),
+        PolicyVerdict::Deny { .. }
+    ));
+    assert!(matches!(
+        room_policy(
+            &ToolCall::ReadFile {
+                path: "notes.txt".into(),
+                start_line: None,
+                end_line: None,
+            },
+            PolicyVerdict::AutoAllow,
+        ),
+        PolicyVerdict::RequireApproval {
+            allow_session_option: false
+        }
+    ));
+    assert!(matches!(
+        room_policy(
+            &ToolCall::RunCommand {
+                command: "echo ok".into(),
+            },
+            PolicyVerdict::Deny {
+                reason: "blocked".into()
+            },
+        ),
+        PolicyVerdict::Deny { .. }
+    ));
+}
+
+#[test]
+fn legacy_workflow_json_and_legacy_approvals_migrate_cleanly() {
+    let (dir, store, room) = setup();
+    let room_dir = dir.path().join("rooms").join(&room.id);
+    // Exact pre-Sprint-1 workflow.json shape (missing version, steps, timestamps, budgets, resume_context).
+    let legacy_wf = serde_json::json!({
+        "id": "wf_legacy",
+        "members": ["wisk", "code"],
+        "task": "Migrate me cleanly",
+        "current": 1,
+        "outputs": ["step one complete"],
+        "status": "paused",
+        "in_flight": false,
+        "error": null,
+        "approved_tool": false,
+        "pause_after": false
+    });
+    fs::write(
+        room_dir.join("workflow.json"),
+        serde_json::to_string_pretty(&legacy_wf).unwrap(),
+    )
+    .unwrap();
+    // Exact pre-Sprint-1 pending_approvals.json shape (missing room_id, workflow_key, context_tag).
+    let legacy_approvals = serde_json::json!({
+        "version": 1,
+        "items": [{
+            "request_id": "qappr_legacy_1",
+            "bot_id": "wisk",
+            "tool_call": { "tool": "run_command", "arguments": { "command": "echo hi" } },
+            "tool": "run_command",
+            "arguments_preview": "echo hi",
+            "risk_level": "high",
+            "status": "pending",
+            "created_at": "2027-01-01T00:00:00Z"
+        }]
+    });
+    fs::write(
+        dir.path().join(PENDING_APPROVALS_FILE),
+        serde_json::to_string_pretty(&legacy_approvals).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = read(&store, &room);
+    assert_eq!(loaded.version, 1);
+    assert_eq!(loaded.status, Status::Paused);
+    assert_eq!(loaded.steps.len(), 2);
+    assert_eq!(loaded.steps[0].status, Status::Completed);
+    assert_eq!(
+        loaded.steps[0].handoff_summary.as_deref(),
+        Some("step one complete")
+    );
+    assert_eq!(loaded.steps[1].status, Status::Paused);
+    assert!(loaded.max_total_turns >= 6);
+
+    let pending = store.load_pending_approvals(None).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].room_id.is_none());
+    assert!(pending[0].workflow_key.is_none());
 }

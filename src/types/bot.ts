@@ -343,6 +343,9 @@ export interface BotRoutineStatus {
 export interface QueuedApproval {
   sandbox?: boolean;
   run_id?: string | null;
+  room_id?: string | null;
+  workflow_key?: string | null;
+  context_tag?: string | null;
   execution_target?: ExecutionTarget | null;
   trigger?: RoutineTrigger | null;
   request_id: string;

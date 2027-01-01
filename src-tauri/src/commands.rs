@@ -545,22 +545,34 @@ use wiskbot_core::workflows::{Control, Status as WorkflowStatus, Workflow};
 
 #[tauri::command]
 pub async fn room_workflow(
+    app: AppHandle,
     room_id: String,
     key: Option<String>,
     control: Control,
     state: State<'_, AppState>,
 ) -> Result<Option<Workflow>, ErrorPayload> {
     let cancel = matches!(control, Control::Cancel);
+    let should_wake = matches!(control, Control::Start { .. } | Control::Resume);
+    let emit_change = !matches!(control, Control::Read);
     let thread = format!("room:{room_id}");
-    let expected = key.clone();
-    let run = with_store(state.store.clone(), move |s| {
-        Ok(s.workflow(&room_id, expected.as_deref(), control)?)
-    }).await?;
-    if cancel && key.is_some() {
+    if cancel {
+        state.scheduler.cancel_workflow(&room_id);
         let streams = state.active_streams.lock().map_err(|_| lock_error("stream"))?;
-        if let Some(stream) = streams.get(&thread).filter(|s| s.workflow_key == key) {
+        if let Some(stream) = streams.get(&thread).filter(|s| s.workflow_key.is_some()) {
             stream.cancel.cancel();
         }
+    }
+    let rid = room_id.clone();
+    let expected = key.clone();
+    let run = with_store(state.store.clone(), move |s| {
+        Ok(s.workflow(&rid, expected.as_deref(), control)?)
+    })
+    .await?;
+    if should_wake {
+        state.scheduler.notify();
+    }
+    if emit_change {
+        let _ = app.emit("workflow-state-changed", room_id);
     }
     Ok(run)
 }
@@ -1275,22 +1287,7 @@ pub async fn resolve_tool_approval(
     }
 }
 
-fn room_policy(call: &wiskbot_core::ToolCall, verdict: PolicyVerdict) -> PolicyVerdict {
-    if call.is_connector_tool() {
-        return PolicyVerdict::Deny {
-            reason: "Connector tools are disabled in shared rooms to keep personal accounts private.".into(),
-        };
-    }
-    match (call, verdict) {
-        (wiskbot_core::ToolCall::UpdateMemory { .. }, _) => PolicyVerdict::Deny {
-            reason: "Private bot memory cannot be changed in a room.".into(),
-        },
-        (_, denied @ PolicyVerdict::Deny { .. }) => denied,
-        _ => PolicyVerdict::RequireApproval {
-            allow_session_option: false,
-        },
-    }
-}
+use wiskbot_core::rooms::room_policy;
 
 #[test]
 fn room_tools_require_individual_approval_and_cannot_edit_memory() {
@@ -1430,18 +1427,13 @@ pub async fn send_chat_message(
         }));
     }
 
-    // WB-09: Allow cloud/BYOK bots in RoomWorkflow while preserving strict room isolation
-    // (`begin_workflow_turn` clears `memory_md`, `in_room` disables personal connectors, and
-    // `room_policy` enforces per-tool approval).
-    if workflow_key.is_some() && (room_id.is_none() || handoff_from.is_some()) {
-        return Err(
-            CoreError::Validation(
-                "Workflow steps require a room without manual handoff.".into(),
-            )
-            .into(),
-        );
+    // Room workflows are owned exclusively by Rust's shared Scheduler (no React dispatch).
+    if workflow_key.is_some() {
+        return Err(CoreError::Validation(
+            "Room workflows run autonomously in the background scheduler and cannot be dispatched from chat.".into(),
+        )
+        .into());
     }
-    let step_key = workflow_key.clone();
     let conversation_id = room_id
         .as_ref()
         .map(|id| format!("room:{id}"))
@@ -1460,11 +1452,7 @@ pub async fn send_chat_message(
             let mut user_msg = ChatMessage::new(ChatRole::User, trimmed_for_append, None, None);
             if let Some(id) = room_id {
                 user_msg.handoff_from = handoff_from;
-                let (turn, context) = if let Some(key) = step_key {
-                    store.begin_workflow_turn(&id, &key, bot, &mut user_msg)?
-                } else {
-                    store.begin_room_turn(&id, bot, &mut user_msg)?
-                };
+                let (turn, context) = store.begin_room_turn(&id, bot, &mut user_msg)?;
                 return Ok((user_msg, context, execution_lock, Some(turn)));
             }
             let mut history = store
@@ -4000,6 +3988,7 @@ pub async fn list_queued_approvals(
 
 #[tauri::command]
 pub async fn resolve_queued_approval(
+    app: AppHandle,
     request_id: String,
     bot_id: String,
     decision: ApprovalDecision,
@@ -4019,16 +4008,25 @@ pub async fn resolve_queued_approval(
         .as_ref()
         .is_some_and(|q| q.execution_target == Some(ExecutionTarget::Local))
     {
-        return state
+        let resp = state
             .scheduler
             .resolve(&bot_id, &request_id, decision)
             .await
-            .map_err(Into::into);
+            .map_err(ErrorPayload::from)?;
+        if let Some(ref rid) = resp.approval.room_id {
+            let _ = app.emit("workflow-state-changed", rid);
+        }
+        return Ok(resp);
     }
 
     // Otherwise route to daemon (covers both local 24/7 bots and remote-VPS-only approvals).
     match resolve_daemon_approval(&state.data_dir, &request_id, &bot_id, decision).await {
-        Ok(resp) => return Ok(resp),
+        Ok(resp) => {
+            if let Some(ref rid) = resp.approval.room_id {
+                let _ = app.emit("workflow-state-changed", rid);
+            }
+            return Ok(resp);
+        }
         Err(DaemonClientError::Remote(err)) => return Err(err.into()),
         // Only legacy requests stored on local disk can execute offline by the desktop.
         Err(DaemonClientError::Unreachable(_))
@@ -4038,11 +4036,15 @@ pub async fn resolve_queued_approval(
         Err(err) => return Err(CoreError::from(err).into()),
     }
 
-    state
+    let resp = state
         .scheduler
         .resolve(&bot_id, &request_id, decision)
         .await
-        .map_err(Into::into)
+        .map_err(ErrorPayload::from)?;
+    if let Some(ref rid) = resp.approval.room_id {
+        let _ = app.emit("workflow-state-changed", rid);
+    }
+    Ok(resp)
 }
 
 fn build_connection_summary(data_dir: &std::path::Path) -> wiskbot_core::DaemonConnectionSummary {

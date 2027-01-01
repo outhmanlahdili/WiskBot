@@ -551,7 +551,7 @@ interface CenterWorkspaceProps {
   onOpenDesktopPreview?: () => void;
   onCloseDesktopPreview?: () => void;
   onReact: ReactToMessage;
-  onSendMessage: (content: string, handoffFrom?: string, workflowKey?: string) => Promise<boolean>;
+  onSendMessage: (content: string, handoffFrom?: string) => Promise<boolean>;
   onStopGeneration: () => Promise<void>;
   onClearHistory: () => Promise<void>;
   onSwitchModel: (provider: string, modelId: string, reasoningEffort?: ReasoningEffort) => Promise<void>;
@@ -1089,7 +1089,7 @@ export function CenterWorkspace({
         <header className="center-pane__topbar room-topbar">
           <h2 className="truncate"># {room.name}</h2>
           <span>{members.length} of {room.members.length} available</span>
-          <RoomWorkflow key={room.id} roomId={room.id} members={members} send={onSendMessage}
+          <RoomWorkflow key={room.id} roomId={room.id} members={members}
             streaming={isStreaming} approval={pendingApproval?.request_id} />
         </header>
       ) : (

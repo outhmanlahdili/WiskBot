@@ -462,6 +462,16 @@ export function App() {
       void refreshDaemonState();
     }, 10000);
     const unlisten = listen<string>("routine-state-changed", () => void refreshDaemonState());
+    const unworkflow = listen<string>("workflow-state-changed", ({ payload: rid }) => {
+      void refreshDaemonState();
+      if (rid && selectedBotIdRef.current === `room:${rid}`) {
+        void loadRoomHistory(rid)
+          .then((history) => {
+            setMessagesByBot((prev) => ({ ...prev, [`room:${rid}`]: history }));
+          })
+          .catch(() => {});
+      }
+    });
     const unwatch = listen<string>("folder-watch-finished", ({ payload: id }) => {
       if (selectedBotIdRef.current === id && !streamingByBotRef.current[id]) {
         void loadBotChatState(id);
@@ -470,6 +480,7 @@ export function App() {
     return () => {
       window.clearInterval(timer);
       void unlisten.then((stop) => stop());
+      void unworkflow.then((stop) => stop());
       void unwatch.then((stop) => stop());
     };
   }, [refreshDaemonState, loadBotChatState]);
@@ -1166,7 +1177,7 @@ export function App() {
   }, [thread, showToast, pulse]);
 
   const handleSendMessage = useCallback(
-    async (content: string, handoffFrom?: string, workflowKey?: string): Promise<boolean> => {
+    async (content: string, handoffFrom?: string): Promise<boolean> => {
       if (!thread || !isTauriRuntime()) return false;
       const address = activeRoom ? roomAddress(content, members) : null;
       const last = messagesByBot[thread]?.at(-1)?.room_bot_id;
@@ -1187,7 +1198,7 @@ export function App() {
         return next;
       });
       try {
-        const ack = await sendChatMessage(recipient.id, task, activeRoom?.id, handoffFrom, workflowKey);
+        const ack = await sendChatMessage(recipient.id, task, activeRoom?.id, handoffFrom);
         // A fast local reply can finish before the IPC acknowledgement. In that
         // case use the persisted order, so a handoff points at the latest reply.
         if (finishedStreamsRef.current.has(ack.stream_id)) {
@@ -1795,9 +1806,11 @@ export function App() {
     rawPendingApproval && activeStream && rawPendingApproval.stream_id === activeStream.streamId
       ? rawPendingApproval
       : null;
-  const activeQueuedApprovals = activeBot && !activeRoom
-    ? queuedApprovals.filter((q) => q.bot_id === activeBot.id)
-    : [];
+  const activeQueuedApprovals = activeRoom
+    ? queuedApprovals.filter((q) => q.room_id === activeRoom.id)
+    : activeBot
+      ? queuedApprovals.filter((q) => q.bot_id === activeBot.id && !q.room_id)
+      : [];
   const activeBudget = budgetByBot[thread] ?? null;
   const activeProviderName = activeBot?.config?.model.provider ?? "ollama";
   const activeProviderHealth = healthByProvider[activeProviderName] ?? null;

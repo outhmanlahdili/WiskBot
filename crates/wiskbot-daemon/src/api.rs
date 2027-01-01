@@ -227,6 +227,63 @@ async fn resolve_approval(
     }
 }
 
+#[derive(Deserialize)]
+struct RoomWorkflowRequest {
+    #[serde(default)]
+    key: Option<String>,
+    control: wiskbot_core::workflows::Control,
+}
+
+async fn get_room_workflow(
+    State(state): State<Arc<DaemonState>>,
+    Path(room_id): Path<String>,
+) -> Response {
+    if let Err(err) = validate_bot_id(&room_id) {
+        return core_error_response(err);
+    }
+    let res = with_store(Arc::clone(&state.store), move |store| {
+        store.workflow(&room_id, None, wiskbot_core::workflows::Control::Read)
+    })
+    .await;
+    match res {
+        Ok(run) => (StatusCode::OK, Json(run)).into_response(),
+        Err(err) => core_error_response(err),
+    }
+}
+
+async fn post_room_workflow(
+    State(state): State<Arc<DaemonState>>,
+    Path(room_id): Path<String>,
+    Json(req): Json<RoomWorkflowRequest>,
+) -> Response {
+    if let Err(err) = validate_bot_id(&room_id) {
+        return core_error_response(err);
+    }
+    let is_cancel = matches!(req.control, wiskbot_core::workflows::Control::Cancel);
+    let should_wake = matches!(
+        req.control,
+        wiskbot_core::workflows::Control::Start { .. }
+            | wiskbot_core::workflows::Control::Resume
+    );
+    if is_cancel {
+        state.scheduler.cancel_workflow(&room_id);
+    }
+    let rid = room_id.clone();
+    let res = with_store(Arc::clone(&state.store), move |store| {
+        store.workflow(&rid, req.key.as_deref(), req.control)
+    })
+    .await;
+    match res {
+        Ok(run) => {
+            if should_wake {
+                state.scheduler.notify();
+            }
+            (StatusCode::OK, Json(run)).into_response()
+        }
+        Err(err) => core_error_response(err),
+    }
+}
+
 async fn cancel_run(
     State(state): State<Arc<DaemonState>>,
     Path((bot, routine)): Path<(String, String)>,
@@ -636,6 +693,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/approvals", get(list_approvals))
         .route("/approvals/{request_id}", post(resolve_approval))
         .route("/bots/{id}/cancel/{routine}", post(cancel_run))
+        .route("/rooms/{id}/workflow", get(get_room_workflow).post(post_room_workflow))
         .route("/bots/{id}/sandbox", delete(sandbox_remove))
         .route("/bots/{id}/sandbox/control", post(sandbox_control))
         .route("/bots/{id}/sandbox/execute", post(sandbox_execute))

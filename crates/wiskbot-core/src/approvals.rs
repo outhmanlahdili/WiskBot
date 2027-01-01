@@ -15,6 +15,25 @@ const APPROVALS_LOCK_FILE: &str = ".pending_approvals.lock";
 const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB safety cap
 const MAX_QUEUED_ITEMS: usize = 200;
 const MAX_REQUEST_ID_LEN: usize = 80;
+const MAX_WORKFLOW_KEY_LEN: usize = 120;
+
+/// Strictly validates a workflow step key (`<workflow_id>_<step_index>`).
+pub fn validate_workflow_key(key: &str) -> Result<(), CoreError> {
+    if key.is_empty() || key.len() > MAX_WORKFLOW_KEY_LEN {
+        return Err(CoreError::Validation(
+            "Workflow key must be 1..=120 characters".to_string(),
+        ));
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(CoreError::Validation(
+            "Workflow key may only contain ASCII letters, digits, '_', and '-'".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 static QUEUED_APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -60,6 +79,12 @@ pub struct QueuedApproval {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_target: Option<crate::ExecutionTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<crate::run_state::Trigger>,
@@ -92,6 +117,9 @@ impl QueuedApproval {
         Self {
             sandbox: false,
             run_id: None,
+            room_id: None,
+            workflow_key: None,
+            context_tag: None,
             execution_target: None,
             trigger: None,
             request_id: format!("qappr_{millis}_{pid}_{seq}"),
@@ -114,6 +142,12 @@ impl QueuedApproval {
     fn sanitize_from_tool_call(&mut self) -> Result<(), CoreError> {
         validate_request_id(&self.request_id)?;
         validate_bot_id(&self.bot_id)?;
+        if let Some(ref rid) = self.room_id {
+            validate_bot_id(rid)?;
+        }
+        if let Some(ref key) = self.workflow_key {
+            validate_workflow_key(key)?;
+        }
         self.tool_call.validate()?;
         self.tool = self.tool_call.name().to_string();
         self.arguments_preview = self.tool_call.arguments_preview();
@@ -210,6 +244,98 @@ impl BotStore {
         validate_request_id(request_id)?;
         let items = self.load_queued_approvals()?;
         Ok(items.into_iter().find(|i| i.request_id == request_id))
+    }
+
+    /// Returns approvals stuck in `Approved` (claimed, outcome uncertain until terminal update).
+    pub fn load_uncertain_approvals(
+        &self,
+        bot_id: Option<&str>,
+    ) -> Result<Vec<QueuedApproval>, CoreError> {
+        if let Some(id) = bot_id {
+            validate_bot_id(id)?;
+        }
+        let items = self.load_queued_approvals()?;
+        Ok(items
+            .into_iter()
+            .filter(|i| {
+                i.status == QueuedApprovalStatus::Approved
+                    && bot_id.map(|id| i.bot_id == id).unwrap_or(true)
+            })
+            .collect())
+    }
+
+    /// Returns all queue records matching a specific bot routine run.
+    pub fn find_approvals_for_run(
+        &self,
+        bot_id: &str,
+        routine_id: &str,
+        run_id: &str,
+    ) -> Result<Vec<QueuedApproval>, CoreError> {
+        validate_bot_id(bot_id)?;
+        let items = self.load_queued_approvals()?;
+        Ok(items
+            .into_iter()
+            .filter(|i| {
+                i.bot_id == bot_id
+                    && i.routine_id.as_deref() == Some(routine_id)
+                    && i.run_id.as_deref() == Some(run_id)
+            })
+            .collect())
+    }
+
+    /// Returns all queue records matching a specific room workflow step.
+    pub fn find_approvals_for_workflow(
+        &self,
+        room_id: &str,
+        workflow_key: &str,
+    ) -> Result<Vec<QueuedApproval>, CoreError> {
+        validate_bot_id(room_id)?;
+        validate_workflow_key(workflow_key)?;
+        let items = self.load_queued_approvals()?;
+        Ok(items
+            .into_iter()
+            .filter(|i| {
+                i.room_id.as_deref() == Some(room_id)
+                    && i.workflow_key.as_deref() == Some(workflow_key)
+            })
+            .collect())
+    }
+
+    /// Atomically invalidates all unresolved `Pending` approvals belonging to a cancelled workflow.
+    pub fn cancel_pending_approvals_for_workflow(
+        &self,
+        room_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<QueuedApproval>, CoreError> {
+        validate_bot_id(room_id)?;
+        let prefix = format!("{workflow_id}_");
+        let path = self.pending_approvals_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        with_file_lock(&self.approvals_lock_path(), || {
+            let mut items = self.load_queued_approvals_unlocked()?;
+            let mut cancelled = Vec::new();
+            let now = now_rfc3339();
+            for item in &mut items {
+                if item.status == QueuedApprovalStatus::Pending
+                    && item.room_id.as_deref() == Some(room_id)
+                    && item
+                        .workflow_key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with(&prefix))
+                {
+                    item.status = QueuedApprovalStatus::Denied;
+                    item.resolved_at = Some(now.clone());
+                    item.execution_output = Some("Cancelled with workflow.".to_string());
+                    cancelled.push(item.clone());
+                }
+            }
+            if !cancelled.is_empty() {
+                self.save_approval_queue(&items)?;
+            }
+            Ok(cancelled)
+        })
     }
 
     /// Appends a new headless pending approval into `<data_dir>/pending_approvals.json` atomically.

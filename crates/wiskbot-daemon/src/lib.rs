@@ -947,4 +947,128 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[tokio::test]
+    async fn at8_daemon_executes_remote_room_workflow_without_desktop_ui() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn spawn_ollama(reply_text: &'static str) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = [0; 16384];
+                let mut req = Vec::new();
+                loop {
+                    let n = socket.read(&mut buf).unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    let body = String::from_utf8_lossy(&req);
+                    if let Some((h, d)) = body.split_once("\r\n\r\n") {
+                        let len = h
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length: ")?
+                                    .parse::<usize>()
+                                    .ok()
+                            })
+                            .unwrap_or(0);
+                        if d.len() >= len {
+                            break;
+                        }
+                    }
+                }
+                let json = serde_json::json!({
+                    "message": { "role": "assistant", "content": reply_text },
+                    "done": true
+                });
+                let content = format!("{json}\n");
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",
+                    content.len()
+                );
+            });
+            url
+        }
+
+        let (_data_dir, _work_dir, state) = test_state();
+        let room = {
+            let store = state.store.lock().unwrap();
+            let mut wisk = store.get_bot("wisk").unwrap().config.unwrap();
+            wisk.execution_target = ExecutionTarget::Remote;
+            wisk.model.provider = "ollama".into();
+            wisk.model.model_id = "test".into();
+            wisk.model.base_url = Some(spawn_ollama("Daemon step 1 done"));
+            store
+                .save_raw_config("wisk", &serde_json::to_string(&wisk).unwrap())
+                .unwrap();
+
+            let mut code = store.get_bot("code").unwrap().config.unwrap();
+            code.execution_target = ExecutionTarget::Remote;
+            code.model.provider = "ollama".into();
+            code.model.model_id = "test".into();
+            code.model.base_url = Some(spawn_ollama("Daemon step 2 done"));
+            store
+                .save_raw_config("code", &serde_json::to_string(&code).unwrap())
+                .unwrap();
+
+            store
+                .create_room("Daemon Squad".into(), vec!["wisk".into(), "code".into()])
+                .unwrap()
+        };
+
+        let app = api::build_router(Arc::clone(&state));
+        let token = state.auth_token.clone();
+
+        // Start workflow via authenticated daemon HTTP API.
+        let start_body = serde_json::json!({
+            "control": {
+                "action": "start",
+                "members": ["wisk", "code"],
+                "task": "Run headless on daemon"
+            }
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/rooms/{}/workflow", room.id))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(start_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Tick daemon scheduler directly and drain — zero React, zero Tauri.
+        state.scheduler.tick_workflows().await.unwrap();
+        state.wait_for_in_flight_tasks(Duration::from_secs(5)).await;
+
+        // Read workflow state via HTTP API.
+        let get_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/rooms/{}/workflow", room.id))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        let bytes = get_resp.into_body().collect().await.unwrap().to_bytes();
+        let wf: Option<wiskbot_core::workflows::Workflow> = serde_json::from_slice(&bytes).unwrap();
+        let wf = wf.expect("workflow persisted");
+        assert_eq!(wf.status, wiskbot_core::workflows::Status::Completed);
+        assert_eq!(wf.outputs, vec!["Daemon step 1 done", "Daemon step 2 done"]);
+    }
 }

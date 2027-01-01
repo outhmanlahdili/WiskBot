@@ -1,7 +1,7 @@
 //! Durable per-bot routine progress. The bot's configuration remains user-owned.
 use crate::storage::{read_optional_string_bounded, with_file_lock, write_string_safely};
 use crate::validation::{ensure_contained_bot_dir, reject_symlink_or_reparse, safe_bot_dir};
-use crate::{BotConfig, BotStore, CoreError, ExecutionTarget, RoutineConfig};
+use crate::{BotConfig, BotStore, CoreError, ExecutionTarget, ProviderMessage, RoutineConfig};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -60,6 +60,12 @@ pub struct Progress {
     pub context_tag: Option<String>,
     #[serde(default)]
     pub retries: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resume_context: Vec<ProviderMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_deliverables: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_note: Option<String>,
 }
 
 impl Progress {
@@ -86,6 +92,9 @@ impl Progress {
             paused_message_id: None,
             context_tag: None,
             retries: 0,
+            resume_context: Vec::new(),
+            missing_deliverables: Vec::new(),
+            verification_note: None,
         }
     }
 

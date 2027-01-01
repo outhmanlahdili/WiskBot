@@ -202,15 +202,42 @@ export function loadRoomHistory(roomId: string) {
   return invoke<ChatMessage[]>("load_room_history", { roomId });
 }
 
+export interface WorkflowStep {
+  member: string;
+  status: RoomRun["status"];
+  started_at?: string | null;
+  finished_at?: string | null;
+  handoff_summary?: string | null;
+  deliverables: string[];
+  missing_deliverables: string[];
+  tool_calls_count: number;
+  error?: string | null;
+}
+
 export interface RoomRun {
+  version?: number;
   id: string;
   members: string[];
   task: string;
   current: number;
   outputs: string[];
-  status: "running" | "waiting_approval" | "paused" | "completed" | "failed" | "cancelled";
+  status:
+    | "queued"
+    | "running"
+    | "waiting_approval"
+    | "paused"
+    | "interrupted"
+    | "completed"
+    | "failed"
+    | "cancelled";
   in_flight: boolean;
   pause_after: boolean;
+  pending_approval_id?: string | null;
+  steps?: WorkflowStep[];
+  turns_used?: number;
+  max_total_turns?: number;
+  created_at?: string | null;
+  updated_at?: string | null;
   error: string | null;
 }
 
@@ -228,9 +255,8 @@ export async function sendChatMessage(
   content: string,
   roomId?: string,
   handoffFrom?: string,
-  workflowKey?: string,
 ): Promise<SendMessageAck> {
-  return invoke<SendMessageAck>("send_chat_message", { botId, content, roomId, handoffFrom, workflowKey });
+  return invoke<SendMessageAck>("send_chat_message", { botId, content, roomId, handoffFrom });
 }
 
 export async function stopGeneration(botId: string): Promise<boolean> {

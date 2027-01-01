@@ -116,6 +116,7 @@ pub fn spawn_scheduler_loop(
 ) -> tokio::task::JoinHandle<()> {
     let interval_secs = tick_secs.max(5);
     tokio::spawn(async move {
+        let wake = state.scheduler.wake_handle();
         // Run an initial wake/startup catch-up pass shortly after boot.
         run_scheduler_tick(Arc::clone(&state)).await;
 
@@ -129,6 +130,10 @@ pub fn spawn_scheduler_loop(
                 _ = shutdown.cancelled() => {
                     info!("Scheduler loop shutting down");
                     break;
+                }
+                _ = wake.notified() => {
+                    ticker.reset();
+                    run_scheduler_tick(Arc::clone(&state)).await;
                 }
                 _ = ticker.tick() => {
                     run_scheduler_tick(Arc::clone(&state)).await;

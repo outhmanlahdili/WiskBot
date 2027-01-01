@@ -714,3 +714,656 @@ async fn runner_processes_all_parallel_native_tool_calls_and_blocks_self_schedul
     assert_eq!(run.tool_calls[2].decision, ApprovalOutcome::Blocked);
     assert!(run.tool_calls[2].output.contains("Self-scheduling tools are blocked"));
 }
+
+fn mock_capture(
+    cfg: &mut BotConfig,
+    replies: Vec<serde_json::Value>,
+) -> Arc<Mutex<Vec<String>>> {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    cfg.model.base_url = Some(format!("http://{}", server.local_addr().unwrap()));
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = Arc::clone(&captured);
+    std::thread::spawn(move || {
+        for reply in replies {
+            let Ok((mut socket, _)) = server.accept() else {
+                return;
+            };
+            socket.set_read_timeout(Some(Wait::from_secs(5))).unwrap();
+            let mut buf = [0; 32768];
+            let mut request = Vec::new();
+            loop {
+                let Ok(n) = socket.read(&mut buf) else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buf[..n]);
+                let body = String::from_utf8_lossy(&request);
+                if let Some((headers, data)) = body.split_once("\r\n\r\n") {
+                    let len = headers
+                        .lines()
+                        .find_map(|h| {
+                            h.to_lowercase()
+                                .strip_prefix("content-length: ")?
+                                .parse::<usize>()
+                                .ok()
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= len {
+                        if let Ok(mut guard) = cap_clone.lock() {
+                            guard.push(data[..len].to_string());
+                        }
+                        break;
+                    }
+                }
+            }
+            if reply.get("http_error").is_some() {
+                let body = r#"{"error":"upstream failure"}"#;
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                continue;
+            }
+            let content = format!("{reply}\n");
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",
+                content.len()
+            );
+        }
+    });
+    captured
+}
+
+fn mock_reply(text: &str) -> serde_json::Value {
+    serde_json::json!({ "message": { "role": "assistant", "content": text }, "done": true })
+}
+
+fn setup_two_bot_room(
+    s: &BotStore,
+    target: ExecutionTarget,
+    wisk_replies: Vec<serde_json::Value>,
+    code_replies: Vec<serde_json::Value>,
+) -> (crate::rooms::Room, TempDir, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+    let work = tempdir().unwrap();
+    let mut wisk_cfg = s.get_bot("wisk").unwrap().config.unwrap();
+    wisk_cfg.execution_target = target;
+    wisk_cfg.model.provider = "ollama".into();
+    wisk_cfg.model.model_id = "test".into();
+    wisk_cfg.permissions.allowed_root = Some(work.path().display().to_string());
+    wisk_cfg.permissions.write_files = PermissionMode::Ask;
+    let wisk_cap = mock_capture(&mut wisk_cfg, wisk_replies);
+    s.save_raw_config("wisk", &serde_json::to_string(&wisk_cfg).unwrap())
+        .unwrap();
+
+    let mut code_cfg = s.get_bot("code").unwrap().config.unwrap();
+    code_cfg.execution_target = target;
+    code_cfg.model.provider = "ollama".into();
+    code_cfg.model.model_id = "test".into();
+    code_cfg.permissions.allowed_root = Some(work.path().display().to_string());
+    code_cfg.permissions.write_files = PermissionMode::Ask;
+    let code_cap = mock_capture(&mut code_cfg, code_replies);
+    s.save_raw_config("code", &serde_json::to_string(&code_cfg).unwrap())
+        .unwrap();
+
+    let room = s
+        .create_room("Squad".into(), vec!["wisk".into(), "code".into()])
+        .unwrap();
+    (room, work, wisk_cap, code_cap)
+}
+
+#[tokio::test]
+async fn at1_autonomous_multi_agent_workflow_and_concurrent_ticks_single_owner() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    let (room, _work, wisk_cap, code_cap) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![mock_reply("Step 1 research output")],
+        vec![mock_reply("Step 2 final deliverable")],
+    );
+
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Draft a brief".into(),
+        },
+    )
+    .unwrap();
+
+    let h = host(&s, ExecutionTarget::Local);
+    // Fire concurrent ticks (EC-2): only one runner should execute step 0 -> step 1.
+    let (r1, r2) = tokio::join!(h.tick_workflows(), h.tick_workflows());
+    r1.unwrap();
+    r2.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let wf = s
+        .workflow(&room.id, None, Control::Read)
+        .unwrap()
+        .unwrap();
+    assert_eq!(wf.status, WfStatus::Completed);
+    assert_eq!(wf.current, 2);
+    assert_eq!(wf.outputs, vec!["Step 1 research output", "Step 2 final deliverable"]);
+    assert_eq!(wisk_cap.lock().unwrap().len(), 1);
+    assert_eq!(code_cap.lock().unwrap().len(), 1);
+    // Structured handoff passed step 1 summary to step 2.
+    assert!(code_cap.lock().unwrap()[0].contains("Step 1 research output"));
+}
+
+#[tokio::test]
+async fn at2_clean_exit_checkpoints_running_local_workflow_as_paused() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    let (room, _work, _wc, _cc) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![mock_reply("First")],
+        vec![mock_reply("Second")],
+    );
+    let wf = s
+        .workflow(
+            &room.id,
+            None,
+            Control::Start {
+                members: vec!["wisk".into(), "code".into()],
+                task: "Exit test".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(wf.status, WfStatus::Queued);
+    assert_eq!(s.checkpoint_running_local_workflows_for_exit().unwrap(), 1);
+
+    let reopened = BotStore::new(dir.path().to_owned());
+    let paused = reopened
+        .workflow(&room.id, None, Control::Read)
+        .unwrap()
+        .unwrap();
+    assert_eq!(paused.status, WfStatus::Paused);
+    assert!(paused.error.as_deref().unwrap_or("").contains("exit"));
+
+    // Manual Resume -> scheduler completes autonomously.
+    reopened
+        .workflow(&room.id, Some(&paused.key()), Control::Resume)
+        .unwrap();
+    let h = host(&reopened, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+    assert_eq!(
+        reopened
+            .workflow(&room.id, None, Control::Read)
+            .unwrap()
+            .unwrap()
+            .status,
+        WfStatus::Completed
+    );
+}
+
+#[tokio::test]
+async fn at3_and_ec7_workflow_pending_approval_survives_restart_with_room_privacy() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    s.save_memory("wisk", "TOP-SECRET-PRIVATE-MEMORY-XYZ").unwrap();
+    s.append_message(
+        "wisk",
+        &ChatMessage::new(ChatRole::User, "PRIVATE-CHAT-HISTORY-999".into(), None, None),
+    )
+    .unwrap();
+
+    let write_call = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "Requesting write",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "summary.md", "content": "verified content" }
+                }
+            }]
+        },
+        "done": true
+    });
+    let (room, work, wisk_cap, _code_cap) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![write_call, mock_reply("Wrote summary.md cleanly.")],
+        vec![mock_reply("Reviewed summary.md.")],
+    );
+
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Write summary.md and review".into(),
+        },
+    )
+    .unwrap();
+
+    let h1 = host(&s, ExecutionTarget::Local);
+    h1.tick_workflows().await.unwrap();
+    h1.drain(Wait::from_secs(5)).await;
+
+    // Simulate full restart (new BotStore + new Scheduler).
+    let reopened = BotStore::new(dir.path().to_owned());
+    assert_eq!(reopened.checkpoint_running_local_workflows_for_exit().unwrap(), 0);
+    let wf = reopened
+        .workflow(&room.id, None, Control::Read)
+        .unwrap()
+        .unwrap();
+    assert_eq!(wf.status, WfStatus::WaitingApproval);
+    assert!(wf.pending_approval_id.is_some());
+    assert!(!work.path().join("summary.md").exists());
+
+    // Ensure privacy isolation in persisted resume_context (EC-7).
+    let resume_json = serde_json::to_string(&wf.resume_context).unwrap();
+    assert!(!resume_json.contains("TOP-SECRET-PRIVATE-MEMORY-XYZ"));
+    assert!(!resume_json.contains("PRIVATE-CHAT-HISTORY-999"));
+
+    let pending = reopened.load_pending_approvals(None).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].room_id.as_deref(), Some(room.id.as_str()));
+
+    let h2 = host(&reopened, ExecutionTarget::Local);
+    let resp = h2
+        .resolve(&pending[0].bot_id, &pending[0].request_id, ApprovalDecision::ApproveOnce)
+        .await
+        .unwrap();
+    assert!(resp.executed);
+    assert_eq!(
+        std::fs::read_to_string(work.path().join("summary.md")).unwrap(),
+        "verified content"
+    );
+
+    h2.tick_workflows().await.unwrap();
+    h2.drain(Wait::from_secs(5)).await;
+
+    // Verify resumed provider prompt also never contained private data.
+    let caps = wisk_cap.lock().unwrap();
+    assert!(caps.len() >= 2);
+    assert!(!caps[1].contains("TOP-SECRET-PRIVATE-MEMORY-XYZ"));
+    assert!(!caps[1].contains("PRIVATE-CHAT-HISTORY-999"));
+
+    let done = reopened
+        .workflow(&room.id, None, Control::Read)
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.status, WfStatus::Completed);
+}
+
+#[tokio::test]
+async fn at4_and_ec8_rejected_workflow_action_never_executes_and_blocks_repeat() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+
+    let first_write = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "blocked.txt", "content": "attempt 1" }
+                }
+            }]
+        },
+        "done": true
+    });
+    // Bot tries to bypass denial by changing content for the same target path!
+    let repeat_write = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "blocked.txt", "content": "attempt 2 bypass" }
+                }
+            }]
+        },
+        "done": true
+    });
+
+    let (room, work, _wc, _cc) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![first_write, repeat_write],
+        vec![mock_reply("Should not run")],
+    );
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Try writing blocked.txt".into(),
+        },
+    )
+    .unwrap();
+
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let pending = s.load_pending_approvals(None).unwrap();
+    assert_eq!(pending.len(), 1);
+    let denied = h
+        .resolve(&pending[0].bot_id, &pending[0].request_id, ApprovalDecision::Deny)
+        .await
+        .unwrap();
+    assert!(!denied.executed);
+    assert!(!work.path().join("blocked.txt").exists());
+    assert!(s
+        .load_audit_log("wisk")
+        .unwrap()
+        .iter()
+        .any(|a| a.status == "denied"));
+
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    // Must NOT enqueue a second approval; must pause with clear explanation.
+    assert!(s.load_pending_approvals(None).unwrap().is_empty());
+    let wf = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(wf.status, WfStatus::Paused);
+    assert!(wf.error.as_deref().unwrap_or("").contains("denied"));
+    assert!(!work.path().join("blocked.txt").exists());
+}
+
+#[tokio::test]
+async fn at5_ec1_ec5_crash_boundaries_and_active_owner_protection() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    let (room, _work, _wc, _cc) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![],
+        vec![],
+    );
+
+    // EC-1 (workflow): simulate crash between pending_approvals.json enqueue and workflow.json WaitingApproval update.
+    let wf = s
+        .workflow(
+            &room.id,
+            None,
+            Control::Start {
+                members: vec!["wisk".into(), "code".into()],
+                task: "Crash boundary test".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let (turn, _) = s
+        .begin_workflow_turn(&room.id, &wf.key(), s.get_bot("wisk").unwrap(), &mut ChatMessage::new(ChatRole::User, "hi".into(), None, None))
+        .unwrap();
+    let mut qa = QueuedApproval::new(
+        "wisk".into(),
+        None,
+        Some("Room".into()),
+        ToolCall::RunCommand {
+            command: "echo safe".into(),
+        },
+    );
+    qa.room_id = Some(room.id.clone());
+    qa.workflow_key = Some(wf.key());
+    qa.context_tag = Some("sha256:test".into());
+    let saved_qa = s.enqueue_approval(qa).unwrap();
+
+    // EC-5: while `.turn.lock` is HELD by legitimate owner, Control::Read MUST NOT mark Interrupted!
+    let live = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(live.status, WfStatus::Running);
+    assert!(live.in_flight);
+
+    // Drop lock (simulate crash before workflow.json updated).
+    drop(turn);
+    let reconciled = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(reconciled.status, WfStatus::WaitingApproval);
+    assert_eq!(
+        reconciled.pending_approval_id.as_deref(),
+        Some(saved_qa.request_id.as_str())
+    );
+
+    // AT-5: claim approval (`Approved`), simulate crash while lock held vs lock dropped.
+    s.claim_pending_approval(&saved_qa.request_id, "wisk").unwrap();
+    assert!(s.claim_pending_approval(&saved_qa.request_id, "wisk").is_err());
+    let interrupted = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(interrupted.status, WfStatus::Interrupted);
+    assert!(interrupted.error.as_deref().unwrap_or("").contains("audit"));
+
+    // EC-1 (routine): crash between pending_approvals.json enqueue and routine_state.json update.
+    let (_d2, s2, mut cfg2) = setup();
+    cfg2.execution_target = ExecutionTarget::Local;
+    save(&s2, &cfg2);
+    s2.edit_state("wisk", |_, st| {
+        st.local_confirmed = true;
+        let p = st.routines.get_mut("brief").unwrap();
+        p.status = Status::Running;
+        p.run_id = Some("run_crash_1".into());
+        Ok(())
+    })
+    .unwrap();
+    let mut rqa = QueuedApproval::new(
+        "wisk".into(),
+        Some("brief".into()),
+        Some("Brief".into()),
+        ToolCall::RunCommand {
+            command: "echo r".into(),
+        },
+    );
+    rqa.run_id = Some("run_crash_1".into());
+    rqa.execution_target = Some(ExecutionTarget::Local);
+    let saved_rqa = s2.enqueue_approval(rqa).unwrap();
+
+    // EC-5 (routine): active lock protects Running state from premature Interrupted.
+    let routine_lock = s2.try_run_lock("wisk").unwrap();
+    assert!(collect_due(&s2, "wisk", ExecutionTarget::Local).unwrap().is_empty());
+    assert_eq!(
+        s2.routine_state(&cfg2).unwrap().routines["brief"].status,
+        Status::Running
+    );
+    drop(routine_lock);
+
+    // Once lock is free, reconcile forward to AwaitingApproval!
+    collect_due(&s2, "wisk", ExecutionTarget::Local).unwrap();
+    let p_after = &s2.routine_state(&cfg2).unwrap().routines["brief"];
+    assert_eq!(p_after.status, Status::AwaitingApproval);
+    assert_eq!(
+        p_after.pending_approval_id.as_deref(),
+        Some(saved_rqa.request_id.as_str())
+    );
+
+    // Claim (`Approved`) + free lock -> Interrupted with uncertain-outcome notice.
+    s2.claim_pending_approval(&saved_rqa.request_id, "wisk").unwrap();
+    collect_due(&s2, "wisk", ExecutionTarget::Local).unwrap();
+    let p_stuck = &s2.routine_state(&cfg2).unwrap().routines["brief"];
+    assert_eq!(p_stuck.status, Status::Interrupted);
+    assert!(p_stuck.last_error.as_deref().unwrap_or("").contains("approved"));
+}
+
+#[tokio::test]
+async fn at6_failed_provider_preserves_prior_step_and_valid_json() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    let (room, _work, _wc, _cc) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![mock_reply("Step 0 preserved")],
+        vec![serde_json::json!({ "http_error": true })],
+    );
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Handle failure".into(),
+        },
+    )
+    .unwrap();
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let wf = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(wf.status, WfStatus::Failed);
+    assert_eq!(wf.outputs, vec!["Step 0 preserved"]);
+    assert_eq!(wf.steps[0].status, WfStatus::Completed);
+    assert_eq!(wf.steps[1].status, WfStatus::Failed);
+    assert!(wf.error.is_some());
+}
+
+#[tokio::test]
+async fn at7_and_ec3_cancel_stops_dispatch_and_invalidates_pending_approval() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    let write_call = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "never.txt", "content": "nope" }
+                }
+            }]
+        },
+        "done": true
+    });
+    let (room, work, _wc, code_cap) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![write_call],
+        vec![mock_reply("Should never be called")],
+    );
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Cancel test".into(),
+        },
+    )
+    .unwrap();
+
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let wf = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    let req_id = wf.pending_approval_id.clone().unwrap();
+    s.workflow(&room.id, Some(&wf.key()), Control::Cancel).unwrap();
+
+    // Pending approval is invalidated immediately.
+    assert!(s.load_pending_approvals(None).unwrap().is_empty());
+    let cancelled = s.get_queued_approval(&req_id).unwrap().unwrap();
+    assert_eq!(cancelled.status, QueuedApprovalStatus::Denied);
+
+    // Approving after cancellation (EC-3) fails closed and never executes.
+    assert!(h
+        .resolve("wisk", &req_id, ApprovalDecision::ApproveOnce)
+        .await
+        .is_err());
+    assert!(!work.path().join("never.txt").exists());
+    assert_eq!(code_cap.lock().unwrap().len(), 0);
+    assert_eq!(
+        s.workflow(&room.id, None, Control::Read).unwrap().unwrap().status,
+        WfStatus::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn ec4_approval_blocked_after_permission_change() {
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    let write_call = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "perm.txt", "content": "nope" }
+                }
+            }]
+        },
+        "done": true
+    });
+    let (room, work, _wc, _cc) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![write_call],
+        vec![],
+    );
+    s.workflow(
+        &room.id,
+        None,
+        crate::workflows::Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Permission change".into(),
+        },
+    )
+    .unwrap();
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let pending = s.load_pending_approvals(None).unwrap();
+    assert_eq!(pending.len(), 1);
+
+    // Revoke file_write permission BEFORE user clicks Approve.
+    let mut cfg = s.get_bot("wisk").unwrap().config.unwrap();
+    cfg.permissions.write_files = PermissionMode::Deny;
+    s.save_raw_config("wisk", &serde_json::to_string(&cfg).unwrap())
+        .unwrap();
+
+    assert!(h
+        .resolve(&pending[0].bot_id, &pending[0].request_id, ApprovalDecision::ApproveOnce)
+        .await
+        .is_err());
+    assert!(!work.path().join("perm.txt").exists());
+}
+
+#[tokio::test]
+async fn ec9_headless_runner_verifies_claimed_deliverables() {
+    let (_dir, s, mut cfg) = setup();
+    let folder = tempdir().unwrap();
+    cfg.permissions.allowed_root = Some(folder.path().display().to_string());
+    cfg.schedule.routines[0].prompt = "Save report.md with findings".into();
+    // Both initial reply and nudged reply falsely claim report.md was saved.
+    let _cap = mock_capture(
+        &mut cfg,
+        vec![
+            mock_reply("I have saved `report.md` for you."),
+            mock_reply("I created `report.md` successfully."),
+        ],
+    );
+    save(&s, &cfg);
+    let h = host(&s, ExecutionTarget::Local);
+    let run = h.manual("wisk", Some("brief".into()), None).await.unwrap();
+    assert_eq!(run.status, "completed");
+    let text = run.assistant_message.unwrap().content;
+    assert!(text.contains("Verification warning"));
+    assert!(text.contains("report.md"));
+    let p = &s.routine_state(&cfg).unwrap().routines["brief"];
+    assert_eq!(p.missing_deliverables, vec!["report.md"]);
+    assert!(p.verification_note.is_some());
+}

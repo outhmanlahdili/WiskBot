@@ -258,10 +258,14 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 #[cfg(windows)]
                 tray::remove();
-                let scheduler = &app.state::<AppState>().scheduler;
+                let state = app.state::<AppState>();
+                let scheduler = &state.scheduler;
                 scheduler.shutdown.cancel();
                 tauri::async_runtime::block_on(scheduler.drain(std::time::Duration::from_secs(3)));
-                let mcp_manager = &app.state::<AppState>().mcp_manager;
+                if let Ok(store) = state.store.lock() {
+                    let _ = store.checkpoint_running_local_workflows_for_exit();
+                }
+                let mcp_manager = &state.mcp_manager;
                 tauri::async_runtime::block_on(mcp_manager.stop_all());
                 tauri::async_runtime::block_on(desktop::stop_all(app));
             }

@@ -282,13 +282,19 @@ pub(crate) async fn execute_headless_run(
         reasoning_effort: cfg.model.reasoning_effort,
     };
 
+    let base_prepared_len = prepared.messages.len();
     let mut conversation_messages: Vec<ProviderMessage> = prepared.messages;
     let mut collected_tools: Vec<ToolCallRecord> = Vec::new();
     let mut queued_approvals: Vec<QueuedApproval> = Vec::new();
     let mut final_text = String::new();
     let mut status_label = "failed".to_string();
     let mut user_msg_persisted = resume.is_some();
+    let mut nudged_missing_files = false;
     if let Some(result) = resume {
+        // Restore prior pre-approval tool/assistant context (strictly bounded).
+        if !progress.resume_context.is_empty() {
+            conversation_messages.extend(progress.resume_context.clone());
+        }
         let instruction = "Continue the original routine. Do not repeat the action.";
         conversation_messages.push(ProviderMessage::text(
             ChatRole::User,
@@ -297,6 +303,7 @@ pub(crate) async fn execute_headless_run(
     }
 
     let tool_specs = builtin_tool_specs(&cfg.permissions);
+    let user_prompt_for_verify = user_msg.content.clone();
 
     for turn in MAX_HEADLESS_TOOL_TURNS - progress.remaining_tool_turns..MAX_HEADLESS_TOOL_TURNS {
         progress.remaining_tool_turns = MAX_HEADLESS_TOOL_TURNS - turn - 1;
@@ -372,8 +379,54 @@ pub(crate) async fn execute_headless_run(
         } else {
             match parse_tool_call_from_response(&turn_output) {
                 Ok(None) => {
+                    let bot_verify = bot_id.clone();
+                    let reply_verify = turn_output.clone();
+                    let prompt_verify = user_prompt_for_verify.clone();
+                    let tools_verify = collected_tools.clone();
+                    let missing = with_store(Arc::clone(&store), move |s| {
+                        Ok(crate::deliverables::missing_claimed_deliverables(
+                            s,
+                            &bot_verify,
+                            &reply_verify,
+                            &prompt_verify,
+                            &tools_verify,
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default();
+                    if !missing.is_empty() && !nudged_missing_files && turn + 1 < MAX_HEADLESS_TOOL_TURNS {
+                        nudged_missing_files = true;
+                        let missing_list = missing
+                            .iter()
+                            .map(|p| format!("`{p}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::Assistant,
+                            turn_output,
+                        ));
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::User,
+                            format!(
+                                "[System check] You referenced {missing_list} in your reply, but those file(s) do not exist on disk yet. Call `write_file` now to create each missing file before answering, or correct your reply to list only files that were actually written."
+                            ),
+                        ));
+                        continue;
+                    }
                     status_label = "completed".into();
-                    final_text = turn_output;
+                    if !missing.is_empty() {
+                        let note = format!(
+                            "Verification warning: referenced deliverable file(s) not found on disk: {}.",
+                            missing.join(", ")
+                        );
+                        progress.missing_deliverables = missing;
+                        progress.verification_note = Some(note.clone());
+                        final_text = format!("{turn_output}\n\n_{note}_");
+                    } else {
+                        progress.missing_deliverables.clear();
+                        progress.verification_note = None;
+                        final_text = turn_output;
+                    }
                     break;
                 }
                 Ok(Some(parsed)) => {
@@ -619,6 +672,19 @@ pub(crate) async fn execute_headless_run(
                                 with_store(Arc::clone(&store), move |s| s.enqueue_approval(queued))
                                     .await?;
 
+                            // Fix crash window (B3): persist `AwaitingApproval` linkage immediately
+                            // after `pending_approvals.json` write, before appending pause message.
+                            if let Some(ref rid) = routine_id {
+                                let resume_snapshot = conversation_messages
+                                    .get(base_prepared_len..)
+                                    .unwrap_or(&[])
+                                    .to_vec();
+                                progress.resume_context =
+                                    crate::workflows::bound_resume_context(resume_snapshot);
+                                progress.status = crate::run_state::Status::AwaitingApproval;
+                                let _ = host.persist(&bot_id, rid.clone(), progress.clone()).await;
+                            }
+
                             let record = ToolCallRecord {
                                 id: next_tool_record_id(),
                                 tool: tool_name.clone(),
@@ -716,6 +782,11 @@ pub(crate) async fn execute_headless_run(
     .await?;
 
     progress.paused_message_id = assistant_message.as_ref().map(|m| m.id.clone());
+    if status_label != "awaiting_approval" {
+        progress.resume_context.clear();
+    } else if let Some(ref rid) = routine_id {
+        let _ = host.persist(&bot_id, rid.clone(), progress.clone()).await;
+    }
     Ok(TriggerRunResponse {
         bot_id,
         routine_id,
@@ -807,7 +878,12 @@ pub(crate) async fn resolve_and_execute_queued_approval(
     {
         PolicyVerdict::Deny { reason: "Execution environment changed. Run again.".into() }
     } else {
-        evaluate_tool_policy(&claimed.tool_call, &fresh_perms, false)
+        let base = evaluate_tool_policy(&claimed.tool_call, &fresh_perms, false);
+        if claimed.room_id.is_some() {
+            crate::rooms::room_policy(&claimed.tool_call, base)
+        } else {
+            base
+        }
     };
     if let PolicyVerdict::Deny { reason } = policy {
         let record = ToolCallRecord {
@@ -934,4 +1010,609 @@ pub(crate) async fn resolve_and_execute_queued_approval(
         executed: ok,
         output: output_text,
     })
+}
+
+/// Resolves provider request settings (API format, key requirement, base URL, secret) for a bot.
+async fn resolve_provider_request_config(
+    data_dir: &Path,
+    secret: fn(&str) -> Result<Option<String>, CoreError>,
+    cfg: &crate::BotConfig,
+) -> Result<ProviderRequestConfig, CoreError> {
+    let provider_for_meta = cfg.model.provider.clone();
+    let bot_base_override = cfg.model.base_url.clone();
+    let data_dir_for_providers = data_dir.to_path_buf();
+    let (api_format_override, requires_key_override, effective_base_url) =
+        tokio::task::spawn_blocking(
+            move || -> Result<(Option<ProviderApiFormat>, Option<bool>, Option<String>), CoreError> {
+                let pstore = ProviderStore::new(data_dir_for_providers);
+                if let Some(custom) = pstore.get_custom_provider(&provider_for_meta)? {
+                    let base = bot_base_override
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or(Some(custom.base_url));
+                    return Ok((Some(custom.api_format), Some(custom.requires_api_key), base));
+                }
+                if !is_builtin_provider(&provider_for_meta) {
+                    return Err(CoreError::Validation(format!(
+                        "Unsupported or missing provider '{}'",
+                        provider_for_meta
+                    )));
+                }
+                let base = if !provider_requires_api_key(&provider_for_meta) {
+                    bot_base_override
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or(pstore.local_base_url(&provider_for_meta)?)
+                } else {
+                    bot_base_override
+                };
+                Ok((None, None, base))
+            },
+        )
+        .await
+        .map_err(|e| CoreError::Validation(format!("Provider config lookup failed: {e}")))??;
+
+    let validated_base_url =
+        resolve_and_validate_provider_url(&cfg.model.provider, effective_base_url.as_deref())?;
+
+    let provider_for_secret = cfg.model.provider.clone();
+    let api_key = tokio::task::spawn_blocking(move || secret(&provider_for_secret))
+        .await
+        .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))??;
+
+    let requires_key =
+        requires_key_override.unwrap_or_else(|| provider_requires_api_key(&cfg.model.provider));
+    if requires_key && api_key.is_none() {
+        return Err(CoreError::Validation(format!(
+            "Missing API key for '{}' (configure in OS keyring or environment variable)",
+            cfg.model.provider
+        )));
+    }
+
+    Ok(ProviderRequestConfig {
+        provider: cfg.model.provider.clone(),
+        api_format: api_format_override,
+        model_id: cfg.model.model_id.clone(),
+        base_url: Some(validated_base_url),
+        api_key,
+        requires_api_key: requires_key_override,
+        temperature: cfg.model.temperature,
+        reasoning_effort: cfg.model.reasoning_effort,
+    })
+}
+
+/// Executes one step of a durable multi-agent room workflow entirely inside Rust.
+/// Enforces room isolation (`room_policy`, no `MEMORY.md`, no personal connectors), persistent
+/// approvals via `pending_approvals.json`, denied-action repetition blocking, and deliverable verification.
+pub(crate) async fn execute_workflow_step(
+    host: &Scheduler,
+    room_id: String,
+    cancel: CancellationToken,
+) -> Result<crate::workflows::Status, CoreError> {
+    use crate::workflows::{
+        is_repeated_denied_call, workflow_context_tag, Status as WfStatus, StepOutcome,
+        MAX_TURNS_PER_STEP_DEFAULT,
+    };
+
+    let store = host.store.clone();
+    let data_dir = host.data_dir.clone();
+    let target = host.target;
+
+    let room_id_load = room_id.clone();
+    let init = with_store(Arc::clone(&store), move |s| {
+        let Some(wf) = s.read_workflow_snapshot(&room_id_load)? else {
+            return Ok(None);
+        };
+        if !wf.runnable() {
+            return Ok(Some((None, wf)));
+        }
+        let Some(member_id) = wf.members.get(wf.current).cloned() else {
+            return Ok(Some((None, wf)));
+        };
+        let bot = s.runtime_bot(&member_id)?;
+        let Some(cfg) = bot.config.clone() else {
+            return Err(CoreError::Validation(format!(
+                "Room member @{member_id} has an invalid config.json."
+            )));
+        };
+        if cfg.execution_target != target {
+            return Ok(Some((None, wf)));
+        }
+        // Single ownership: acquire bot's `.routine.lock` BEFORE room `.turn.lock`.
+        let bot_lock = s.try_run_lock(&member_id)?;
+        let key = wf.key();
+        let mut prompt_msg = ChatMessage::new(ChatRole::User, String::new(), None, None);
+        let (room_turn, prepared) = s.begin_workflow_turn(&room_id_load, &key, bot.clone(), &mut prompt_msg)?;
+        let fresh_wf = s
+            .read_workflow_snapshot(&room_id_load)?
+            .ok_or_else(|| CoreError::Validation("Missing workflow.".into()))?;
+        Ok(Some((
+            Some((bot_lock, room_turn, bot, cfg, prepared, prompt_msg)),
+            fresh_wf,
+        )))
+    })
+    .await?;
+
+    let Some((Some((_bot_lock, room_turn, bot, cfg, prepared, prompt_msg)), wf)) = init else {
+        return Ok(init
+            .map(|(_, w)| w.status)
+            .unwrap_or(WfStatus::Completed));
+    };
+
+    let bot_id = bot.id.clone();
+    let key = wf.key();
+    let base_prompt_len = prepared.messages.len();
+    let max_step_turns = if wf.step_remaining_turns > 0 {
+        wf.step_remaining_turns
+    } else {
+        MAX_TURNS_PER_STEP_DEFAULT
+    };
+    let remaining_total = wf.max_total_turns.saturating_sub(wf.turns_used);
+    if remaining_total == 0 {
+        let store_fail = store.clone();
+        let err_msg = "Workflow reached its maximum execution turn limit.".to_string();
+        let _ = with_store(store_fail, move |s| {
+            let _ = room_turn.finish_workflow_detailed(
+                s,
+                None,
+                WfStatus::Failed,
+                StepOutcome {
+                    error: Some(err_msg),
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .await;
+        return Ok(WfStatus::Failed);
+    }
+
+    let req_cfg = match resolve_provider_request_config(&data_dir, host.secret, &cfg).await {
+        Ok(c) => c,
+        Err(err) => {
+            let reason = err.to_string();
+            let _ = with_store(Arc::clone(&store), move |s| {
+                let _ = room_turn.finish_workflow_detailed(
+                    s,
+                    None,
+                    WfStatus::Failed,
+                    StepOutcome {
+                        error: Some(reason),
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .await;
+            return Ok(WfStatus::Failed);
+        }
+    };
+
+    // Room workflows never include personal connector tools.
+    let tool_specs = builtin_tool_specs(&cfg.permissions);
+    let mut conversation_messages: Vec<ProviderMessage> = prepared.messages;
+    if !wf.resume_context.is_empty() {
+        conversation_messages.extend(wf.resume_context.clone());
+    }
+    let denied_signatures = wf.denied_signatures.clone();
+    let mut turns_this_run: usize = 0;
+    let mut tool_calls_this_run: usize = 0;
+    let mut nudged_missing_files = false;
+    let turn_budget = max_step_turns.min(remaining_total);
+    let mut final_text = String::new();
+    let mut outcome_status = WfStatus::Failed;
+    let mut step_error: Option<String> = None;
+    let mut verified_deliverables: Vec<String> = Vec::new();
+    let mut missing_deliverables: Vec<String> = Vec::new();
+    let mut paused_already_persisted = false;
+
+    for turn_idx in 0..turn_budget {
+        if cancel.is_cancelled() {
+            let rid = room_id.clone();
+            let k = key.clone();
+            let _ = with_store(Arc::clone(&store), move |s| {
+                s.mark_workflow_cancelled_step_exit(
+                    &rid,
+                    &k,
+                    Some("Paused on cancellation/exit. Resume when ready.".into()),
+                )
+            })
+            .await;
+            return Ok(WfStatus::Cancelled);
+        }
+
+        turns_this_run += 1;
+        let stream_res = match stream_chat_turn(
+            &req_cfg,
+            &conversation_messages,
+            &tool_specs,
+            cancel.clone(),
+            |_| {},
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(CoreError::Cancelled) => {
+                let rid = room_id.clone();
+                let k = key.clone();
+                let _ = with_store(Arc::clone(&store), move |s| {
+                    s.mark_workflow_cancelled_step_exit(
+                        &rid,
+                        &k,
+                        Some("Paused on cancellation/exit. Resume when ready.".into()),
+                    )
+                })
+                .await;
+                return Ok(WfStatus::Cancelled);
+            }
+            Err(err) => {
+                step_error = Some(err.to_string());
+                outcome_status = WfStatus::Failed;
+                break;
+            }
+        };
+
+        let turn_output = stream_res.text;
+        let native_calls = stream_res.tool_calls;
+
+        // Parse first tool call (native or fenced); room workflows gate EVERY tool individually.
+        let candidate: Result<Option<(ToolCall, String)>, String> = if let Some(native) =
+            native_calls.into_iter().next()
+        {
+            if is_self_scheduling_tool(&native.name) {
+                Err("Self-scheduling tools are blocked inside room workflows.".into())
+            } else {
+                ToolCall::from_native(&native.name, native.arguments)
+                    .map(|c| Some((c, turn_output.clone())))
+                    .map_err(|e| e.to_string())
+            }
+        } else {
+            match parse_tool_call_from_response(&turn_output) {
+                Ok(None) => Ok(None),
+                Ok(Some(parsed)) => Ok(Some((parsed.call, parsed.preamble))),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+
+        match candidate {
+            Err(reason) => {
+                tool_calls_this_run += 1;
+                conversation_messages.push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                conversation_messages.push(ProviderMessage::text(
+                    ChatRole::User,
+                    format!("[Tool Error] {reason}. Fix the call or answer directly."),
+                ));
+                if turn_idx + 1 == turn_budget {
+                    step_error = Some("Workflow step reached its tool turn limit.".into());
+                    outcome_status = WfStatus::Failed;
+                }
+            }
+            Ok(None) => {
+                // Verify claimed deliverables exist on disk (no silent hallucinated success).
+                let cited = crate::deliverables::extract_cited_deliverables(&turn_output);
+                let bot_verify = bot_id.clone();
+                let reply_verify = turn_output.clone();
+                let prompt_verify = prompt_msg.content.clone();
+                let has_denials = !denied_signatures.is_empty();
+                let (missing, existing) = with_store(Arc::clone(&store), move |s| {
+                    let existing: Vec<String> = cited
+                        .into_iter()
+                        .filter(|p| s.workspace_file(&bot_verify, p).is_ok())
+                        .collect();
+                    let missing = if has_denials {
+                        Vec::new()
+                    } else {
+                        crate::deliverables::missing_claimed_deliverables(
+                            s,
+                            &bot_verify,
+                            &reply_verify,
+                            &prompt_verify,
+                            &[],
+                        )
+                    };
+                    Ok((missing, existing))
+                })
+                .await
+                .unwrap_or_default();
+
+                if !missing.is_empty() && !nudged_missing_files && turn_idx + 1 < turn_budget {
+                    nudged_missing_files = true;
+                    let missing_list = missing
+                        .iter()
+                        .map(|p| format!("`{p}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    conversation_messages.push(ProviderMessage::text(
+                        ChatRole::Assistant,
+                        turn_output,
+                    ));
+                    conversation_messages.push(ProviderMessage::text(
+                        ChatRole::User,
+                        format!(
+                            "[System check] You referenced {missing_list}, but those file(s) do not exist on disk yet. Request `write_file` now to create them, or correct your reply."
+                        ),
+                    ));
+                    continue;
+                }
+
+                // If a required action was denied and the agent explicitly says it cannot proceed, pause cleanly.
+                let lower = turn_output.to_ascii_lowercase();
+                if has_denials
+                    && (lower.contains("cannot proceed")
+                        || lower.contains("unable to proceed")
+                        || lower.contains("cannot complete")
+                        || lower.contains("denied action is required"))
+                {
+                    let reason = format!(
+                        "Paused because a denied action was needed to continue. {}",
+                        turn_output.chars().take(240).collect::<String>()
+                    );
+                    let rid = room_id.clone();
+                    let k = key.clone();
+                    let _ = with_store(Arc::clone(&store), move |s| {
+                        s.checkpoint_workflow_pause(
+                            &rid,
+                            &k,
+                            reason,
+                            turns_this_run,
+                            tool_calls_this_run,
+                        )
+                    })
+                    .await;
+                    paused_already_persisted = true;
+                    outcome_status = WfStatus::Paused;
+                    break;
+                }
+
+                verified_deliverables = existing;
+                if !missing.is_empty() {
+                    let note = format!(
+                        "Verification warning: referenced deliverable file(s) not found on disk: {}.",
+                        missing.join(", ")
+                    );
+                    missing_deliverables = missing;
+                    step_error = Some(note.clone());
+                    final_text = format!("{turn_output}\n\n_{note}_");
+                } else {
+                    final_text = turn_output;
+                }
+                outcome_status = WfStatus::Completed;
+                break;
+            }
+            Ok(Some((call, preamble))) => {
+                tool_calls_this_run += 1;
+                let tool_name = call.name().to_string();
+                let args_preview = call.arguments_preview();
+                let risk_level = call.risk_level();
+
+                // Re-read fresh bot permissions before evaluating tool policy.
+                let bot_perm_id = bot_id.clone();
+                let room_id_perm = room_id.clone();
+                let (fresh_bot, fresh_room, fresh_perms) =
+                    with_store(Arc::clone(&store), move |s| {
+                        let b = s.runtime_bot(&bot_perm_id)?;
+                        let perms = b
+                            .config
+                            .as_ref()
+                            .map(|c| c.permissions.clone())
+                            .ok_or_else(|| CoreError::Validation("Invalid bot config".into()))?;
+                        let (room, _) = s.read_room(&room_id_perm)?;
+                        Ok((b, room, perms))
+                    })
+                    .await?;
+
+                let base_verdict = evaluate_tool_policy(&call, &fresh_perms, false);
+                let verdict = crate::rooms::room_policy(&call, base_verdict);
+
+                match verdict {
+                    PolicyVerdict::Deny { reason } => {
+                        let record = ToolCallRecord {
+                            id: next_tool_record_id(),
+                            tool: tool_name.clone(),
+                            arguments_preview: args_preview,
+                            risk_level,
+                            decision: ApprovalOutcome::Blocked,
+                            ok: false,
+                            output: reason.clone(),
+                        };
+                        log_audit_async(&store, &bot_id, &record, "blocked").await?;
+                        conversation_messages
+                            .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+                        conversation_messages.push(ProviderMessage::text(
+                            ChatRole::User,
+                            format!("[Tool Blocked: {tool_name}] {reason}"),
+                        ));
+                        if turn_idx + 1 == turn_budget {
+                            step_error = Some("Workflow step reached its tool turn limit.".into());
+                            outcome_status = WfStatus::Failed;
+                        }
+                    }
+                    PolicyVerdict::RequireApproval { .. } | PolicyVerdict::AutoAllow => {
+                        // Guard against repeating or bypassing a previously denied action.
+                        if is_repeated_denied_call(&denied_signatures, &call) {
+                            let reason = format!(
+                                "Workflow paused: @{bot_id} attempted to repeat or bypass the denied action `{tool_name}` ({args_preview})."
+                            );
+                            let record = ToolCallRecord {
+                                id: next_tool_record_id(),
+                                tool: tool_name,
+                                arguments_preview: args_preview,
+                                risk_level,
+                                decision: ApprovalOutcome::Blocked,
+                                ok: false,
+                                output: reason.clone(),
+                            };
+                            log_audit_async(&store, &bot_id, &record, "blocked").await?;
+                            let rid = room_id.clone();
+                            let k = key.clone();
+                            let reason_save = reason.clone();
+                            let _ = with_store(Arc::clone(&store), move |s| {
+                                s.checkpoint_workflow_pause(
+                                    &rid,
+                                    &k,
+                                    reason_save,
+                                    turns_this_run,
+                                    tool_calls_this_run,
+                                )
+                            })
+                            .await;
+                            paused_already_persisted = true;
+                            outcome_status = WfStatus::Paused;
+                            break;
+                        }
+
+                        // Persist pending approval FIRST, then checkpoint workflow.json SECOND.
+                        let ctx_tag = workflow_context_tag(&fresh_room, &wf, &fresh_bot, &call)?;
+                        let mut queued = QueuedApproval::new(
+                            bot_id.clone(),
+                            None,
+                            Some(format!("Room #{}", fresh_room.name)),
+                            call.clone(),
+                        );
+                        queued.room_id = Some(room_id.clone());
+                        queued.workflow_key = Some(key.clone());
+                        queued.context_tag = Some(ctx_tag.clone());
+                        queued.execution_target = Some(host.target);
+                        queued.sandbox = fresh_perms.sandbox;
+
+                        let saved_queued =
+                            with_store(Arc::clone(&store), move |s| s.enqueue_approval(queued))
+                                .await?;
+
+                        let mut resume_snapshot =
+                            conversation_messages[base_prompt_len..].to_vec();
+                        resume_snapshot.push(ProviderMessage::text(
+                            ChatRole::Assistant,
+                            turn_output,
+                        ));
+
+                        let rid = room_id.clone();
+                        let k = key.clone();
+                        let req_id = saved_queued.request_id.clone();
+                        let rem_turns = turn_budget.saturating_sub(turn_idx + 1).max(1);
+                        let saved_wf = with_store(Arc::clone(&store), move |s| {
+                            s.checkpoint_workflow_waiting_approval(
+                                &rid,
+                                &k,
+                                req_id,
+                                ctx_tag,
+                                resume_snapshot,
+                                rem_turns,
+                                turns_this_run,
+                                tool_calls_this_run,
+                            )
+                        })
+                        .await;
+                        if let Err(CoreError::Cancelled) = saved_wf {
+                            // Workflow was cancelled mid-pause: immediately invalidate the queued approval.
+                            let rid_c = room_id.clone();
+                            let wf_id_c = wf.id.clone();
+                            let _ = with_store(Arc::clone(&store), move |s| {
+                                s.cancel_pending_approvals_for_workflow(&rid_c, &wf_id_c)
+                            })
+                            .await;
+                            return Ok(WfStatus::Cancelled);
+                        }
+                        saved_wf?;
+
+                        let record = ToolCallRecord {
+                            id: next_tool_record_id(),
+                            tool: tool_name.clone(),
+                            arguments_preview: args_preview,
+                            risk_level,
+                            decision: ApprovalOutcome::Queued,
+                            ok: true,
+                            output: format!(
+                                "Queued for approval (request_id: {}). Action was not executed.",
+                                saved_queued.request_id
+                            ),
+                        };
+                        log_audit_async(&store, &bot_id, &record, "queued_for_approval").await?;
+
+                        // Idempotently append pause message to room transcript.
+                        let pause_msg_id = format!("{key}_pause_{}", saved_queued.request_id);
+                        let pause_text = if preamble.trim().is_empty() {
+                            format!("Workflow paused: `{tool_name}` requires your approval.")
+                        } else {
+                            format!(
+                                "{preamble}\n\n_Workflow paused: `{tool_name}` requires your approval._"
+                            )
+                        };
+                        let rid_msg = room_id.clone();
+                        let bot_msg = bot_id.clone();
+                        let prov_msg = req_cfg.provider.clone();
+                        let mod_msg = req_cfg.model_id.clone();
+                        let _ = with_store(Arc::clone(&store), move |s| {
+                            let (_, dir) = s.read_room(&rid_msg)?;
+                            if !BotStore::load_history_at(&dir)?
+                                .iter()
+                                .any(|m| m.id == pause_msg_id)
+                            {
+                                let mut msg = ChatMessage::with_tools(
+                                    ChatRole::Assistant,
+                                    pause_text,
+                                    Some(prov_msg),
+                                    Some(mod_msg),
+                                    vec![record],
+                                );
+                                msg.id = pause_msg_id;
+                                msg.room_bot_id = Some(bot_msg);
+                                BotStore::append_history_at(&dir, &msg)?;
+                            }
+                            Ok(())
+                        })
+                        .await;
+
+                        paused_already_persisted = true;
+                        outcome_status = WfStatus::WaitingApproval;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if paused_already_persisted {
+        return Ok(outcome_status);
+    }
+
+    let provider_finish = req_cfg.provider;
+    let model_finish = req_cfg.model_id;
+    let outcome = StepOutcome {
+        deliverables: verified_deliverables,
+        missing_deliverables,
+        tool_calls_count: tool_calls_this_run,
+        turns_used: turns_this_run,
+        error: step_error,
+    };
+    let rid_final = room_id.clone();
+    let res = with_store(Arc::clone(&store), move |s| {
+        let mut reply_msg = if outcome_status == WfStatus::Completed && !final_text.trim().is_empty()
+        {
+            Some(ChatMessage::new(
+                ChatRole::Assistant,
+                final_text,
+                Some(provider_finish),
+                Some(model_finish),
+            ))
+        } else {
+            None
+        };
+        let _ = room_turn.finish_workflow_detailed(s, reply_msg.as_mut(), outcome_status, outcome)?;
+        let next_status = s
+            .read_workflow_snapshot(&rid_final)?
+            .map(|w| w.status)
+            .unwrap_or(outcome_status);
+        Ok(next_status)
+    })
+    .await;
+    match res {
+        Ok(next_status) => Ok(next_status),
+        Err(CoreError::Cancelled) => Ok(WfStatus::Cancelled),
+        Err(err) => Err(err),
+    }
 }

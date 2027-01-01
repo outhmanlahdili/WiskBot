@@ -29,7 +29,22 @@ pub fn start(
             crate::tray::notify(&events, status);
         },
     );
+    let wf_events = app.clone();
+    scheduler.set_workflow_changed_callback(move |room_id, wf_status| {
+        let _ = wf_events.emit("workflow-state-changed", room_id);
+        let mapped = match wf_status {
+            wiskbot_core::workflows::Status::Completed => Some(Status::Completed),
+            wiskbot_core::workflows::Status::WaitingApproval => Some(Status::AwaitingApproval),
+            wiskbot_core::workflows::Status::Failed => Some(Status::Failed),
+            wiskbot_core::workflows::Status::Interrupted => Some(Status::Interrupted),
+            _ => None,
+        };
+        if let Some(s) = mapped {
+            crate::tray::notify(&wf_events, s);
+        }
+    });
     let host = scheduler.clone();
+    let sched_wake = scheduler.wake_handle();
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
         let mut gmail_tick = tokio::time::interval(Duration::from_secs(120));
@@ -44,6 +59,9 @@ pub fn start(
                     crate::gmail_watch::poll(app.clone());
                     continue;
                 }
+                _ = sched_wake.notified() => {
+                    ticker.reset();
+                }
                 _ = ticker.tick() => {},
                 _ = wake.notified() => {
                     ticker.reset();
@@ -51,7 +69,7 @@ pub fn start(
                     let _ = app.emit("routine-state-changed", "");
                 }
             }
-            // Keep startup, resume and the fallback timer on one serial dispatch path.
+            // Keep startup, resume, workflow triggers and the fallback timer on one serial dispatch path.
             if let Err(e) = host.tick().await {
                 eprintln!("Local schedule check failed: {e}");
             }
