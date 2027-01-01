@@ -1367,3 +1367,279 @@ async fn ec9_headless_runner_verifies_claimed_deliverables() {
     assert_eq!(p.missing_deliverables, vec!["report.md"]);
     assert!(p.verification_note.is_some());
 }
+
+#[tokio::test]
+async fn room_workflow_approvals_never_leak_to_private_history_bidirectional() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    s.save_memory("wisk", "PRIVATE-MEM-SENTINEL-1").unwrap();
+    s.append_message(
+        "wisk",
+        &ChatMessage::new(ChatRole::User, "PRIVATE-CHAT-SENTINEL-1".into(), None, None),
+    )
+    .unwrap();
+
+    // Turn 1: approved write succeeds
+    // Turn 2: rejected write is denied
+    // Turn 3: approved read of missing file fails
+    // Turn 4: step 0 finishes cleanly
+    let approved_write = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "Writing room-ok.txt",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "room-ok.txt", "content": "ROOM-SECRET-OUTPUT-OK" }
+                }
+            }]
+        },
+        "done": true
+    });
+    let rejected_write = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "Trying room-deny.txt",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "room-deny.txt", "content": "ROOM-SECRET-DENIED" }
+                }
+            }]
+        },
+        "done": true
+    });
+    let failed_read = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "Reading missing file",
+            "tool_calls": [{
+                "function": {
+                    "name": "read_file",
+                    "arguments": { "path": "does-not-exist-room-err.txt" }
+                }
+            }]
+        },
+        "done": true
+    });
+
+    let (room, work, wisk_cap, _cc) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![
+            approved_write,
+            rejected_write,
+            failed_read,
+            mock_reply("Step 1 finished after mixed approval outcomes."),
+        ],
+        vec![mock_reply("Step 2 complete.")],
+    );
+
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Test room approval isolation".into(),
+        },
+    )
+    .unwrap();
+
+    let h = host(&s, ExecutionTarget::Local);
+    // 1. Approved write
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+    let p1 = s.load_pending_approvals(None).unwrap();
+    assert_eq!(p1.len(), 1);
+    let r1 = h
+        .resolve(&p1[0].bot_id, &p1[0].request_id, ApprovalDecision::ApproveOnce)
+        .await
+        .unwrap();
+    assert!(r1.executed);
+    assert_eq!(
+        std::fs::read_to_string(work.path().join("room-ok.txt")).unwrap(),
+        "ROOM-SECRET-OUTPUT-OK"
+    );
+
+    // 2. Rejected write
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+    let p2 = s.load_pending_approvals(None).unwrap();
+    assert_eq!(p2.len(), 1);
+    let r2 = h
+        .resolve(&p2[0].bot_id, &p2[0].request_id, ApprovalDecision::Deny)
+        .await
+        .unwrap();
+    assert!(!r2.executed);
+    assert!(!work.path().join("room-deny.txt").exists());
+
+    // 3. Approved read that fails at execution time
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+    let p3 = s.load_pending_approvals(None).unwrap();
+    assert_eq!(p3.len(), 1);
+    let r3 = h
+        .resolve(&p3[0].bot_id, &p3[0].request_id, ApprovalDecision::ApproveOnce)
+        .await
+        .unwrap();
+    assert!(!r3.executed);
+    assert_eq!(r3.approval.status, QueuedApprovalStatus::Failed);
+
+    // Finish step 0 + step 1
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+    let done = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(done.status, WfStatus::Completed);
+
+    // Private -> room isolation: no private memory or private chat sent to room provider calls.
+    for req in wisk_cap.lock().unwrap().iter() {
+        assert!(!req.contains("PRIVATE-MEM-SENTINEL-1"));
+        assert!(!req.contains("PRIVATE-CHAT-SENTINEL-1"));
+    }
+
+    // Room -> private isolation: private history & MEMORY.md completely untouched across approved, rejected, and failed room actions.
+    let private_msgs = s.load_messages("wisk").unwrap();
+    assert_eq!(private_msgs.len(), 1);
+    assert_eq!(private_msgs[0].content, "PRIVATE-CHAT-SENTINEL-1");
+    assert!(private_msgs[0].tool_calls.is_empty());
+    assert_eq!(s.get_bot("wisk").unwrap().memory_md, "PRIVATE-MEM-SENTINEL-1");
+
+    // Room history DID receive the room-scoped tool outcomes.
+    let room_msgs = s.room_history(&room.id).unwrap();
+    assert!(room_msgs
+        .iter()
+        .any(|m| m.content.contains("Executed approved workflow action `write_file`")));
+    assert!(room_msgs
+        .iter()
+        .any(|m| m.content.contains("Denied workflow action `write_file`")));
+    assert!(room_msgs
+        .iter()
+        .any(|m| m.content.contains("Approved workflow action `read_file` failed")));
+
+    // Audit log recorded all three outcomes.
+    let audit = s.load_audit_log("wisk").unwrap();
+    assert!(audit.iter().any(|a| a.status == "success"));
+    assert!(audit.iter().any(|a| a.status == "denied"));
+    assert!(audit.iter().any(|a| a.status == "error"));
+}
+
+#[tokio::test]
+async fn private_routine_approval_still_appends_to_private_history() {
+    let (_dir, s, mut cfg) = setup();
+    let folder = tempdir().unwrap();
+    cfg.execution_target = ExecutionTarget::Local;
+    cfg.permissions.allowed_root = Some(folder.path().display().to_string());
+    cfg.permissions.write_files = PermissionMode::Ask;
+    let write_call = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "private-routine.txt", "content": "ok" }
+                }
+            }]
+        },
+        "done": true
+    });
+    let _cap = mock_capture(&mut cfg, vec![write_call, mock_reply("Done.")]);
+    save(&s, &cfg);
+
+    let h = host(&s, ExecutionTarget::Local);
+    let run = h.manual("wisk", Some("brief".into()), None).await.unwrap();
+    assert_eq!(run.status, "awaiting_approval");
+    let pending = s.load_pending_approvals(Some("wisk")).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].room_id.is_none());
+
+    let res = h
+        .resolve("wisk", &pending[0].request_id, ApprovalDecision::ApproveOnce)
+        .await
+        .unwrap();
+    assert!(res.executed);
+    assert!(s
+        .load_messages("wisk")
+        .unwrap()
+        .iter()
+        .any(|m| m.content.contains("Executed approved routine action `write_file`")));
+}
+
+#[tokio::test]
+async fn mixed_local_remote_workflow_rejected_and_midrun_flip_fails_cleanly() {
+    use crate::workflows::{Control, Status as WfStatus};
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    let (room, _work, _wc, _cc) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![mock_reply("Step 1 done")],
+        vec![mock_reply("Should never run")],
+    );
+
+    // 1. Mixed targets rejected immediately at Start.
+    let mut code_cfg = s.get_bot("code").unwrap().config.unwrap();
+    code_cfg.execution_target = ExecutionTarget::Remote;
+    s.save_raw_config("code", &serde_json::to_string(&code_cfg).unwrap())
+        .unwrap();
+
+    let err = s
+        .workflow(
+            &room.id,
+            None,
+            Control::Start {
+                members: vec!["wisk".into(), "code".into()],
+                task: "Mixed targets".into(),
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("Mixed Local/Remote"));
+
+    // 2. Flip back to Local, start workflow, pause after step 0, then flip code -> Remote.
+    code_cfg.execution_target = ExecutionTarget::Local;
+    s.save_raw_config("code", &serde_json::to_string(&code_cfg).unwrap())
+        .unwrap();
+    let wf = s
+        .workflow(
+            &room.id,
+            None,
+            Control::Start {
+                members: vec!["wisk".into(), "code".into()],
+                task: "Flip midrun".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let (turn, _) = s
+        .begin_workflow_turn(
+            &room.id,
+            &wf.key(),
+            s.get_bot("wisk").unwrap(),
+            &mut ChatMessage::new(ChatRole::User, "hi".into(), None, None),
+        )
+        .unwrap();
+    let mut reply = ChatMessage::new(ChatRole::Assistant, "Step 1 done".into(), None, None);
+    turn.finish_workflow(&s, Some(&mut reply), WfStatus::Completed)
+        .unwrap();
+    drop(turn);
+
+    // Now flip step 1 member to Remote mid-workflow.
+    code_cfg.execution_target = ExecutionTarget::Remote;
+    s.save_raw_config("code", &serde_json::to_string(&code_cfg).unwrap())
+        .unwrap();
+
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let failed = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(failed.status, WfStatus::Failed);
+    assert!(failed
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("Mixed Local/Remote"));
+}

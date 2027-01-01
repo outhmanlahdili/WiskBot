@@ -798,6 +798,33 @@ pub(crate) async fn execute_headless_run(
     })
 }
 
+fn append_approval_outcome_message(
+    s: &BotStore,
+    bot_id: &str,
+    room_id: Option<&str>,
+    workflow_key: Option<&str>,
+    request_id: &str,
+    mut msg: ChatMessage,
+) -> Result<(), CoreError> {
+    if let Some(rid) = room_id {
+        let (_, dir) = s.read_room(rid)?;
+        let det_id = match workflow_key {
+            Some(wk) => format!("{wk}_tool_{request_id}"),
+            None => format!("tool_{request_id}"),
+        };
+        if !BotStore::load_history_at(&dir)?
+            .iter()
+            .any(|m| m.id == det_id)
+        {
+            msg.id = det_id;
+            msg.room_bot_id = Some(bot_id.to_string());
+            BotStore::append_history_at(&dir, &msg)?;
+        }
+        return Ok(());
+    }
+    s.append_message(bot_id, &msg)
+}
+
 /// Atomically claims and resolves a queued headless approval.
 /// Uses `claim_pending_approval` (`Pending -> Approved`) BEFORE execution to prevent TOCTOU
 /// double-execution and enforces `bot_id` ownership to prevent cross-bot confusion.
@@ -822,13 +849,19 @@ pub(crate) async fn resolve_and_execute_queued_approval(
     .await?;
 
     let bot_id = claimed.bot_id.clone();
+    let room_id = claimed.room_id.clone();
+    let wf_key = claimed.workflow_key.clone();
     // Always derive tool metadata directly from the validated `tool_call` (never trust raw disk strings).
     let tool_name = claimed.tool_call.name().to_string();
     let args_preview = claimed.tool_call.arguments_preview();
     let risk_level = claimed.tool_call.risk_level();
 
     if decision == ApprovalDecision::Deny {
-        let output = "User denied this queued headless action.".to_string();
+        let output = if room_id.is_some() {
+            "User denied this queued workflow action.".to_string()
+        } else {
+            "User denied this queued headless action.".to_string()
+        };
         let record = ToolCallRecord {
             id: next_tool_record_id(),
             tool: tool_name.clone(),
@@ -843,15 +876,29 @@ pub(crate) async fn resolve_and_execute_queued_approval(
         let req_id_upd = request_id.to_string();
         let out_clone = output.clone();
         let bot_upd = bot_id.clone();
+        let room_id_upd = room_id.clone();
+        let wf_key_upd = wf_key.clone();
+        let summary = if room_id.is_some() {
+            format!("Denied workflow action `{tool_name}`.")
+        } else {
+            format!("Denied queued routine action `{tool_name}`.")
+        };
         let updated = with_store(Arc::clone(&store), move |s| {
             let msg = ChatMessage::with_tools(
                 ChatRole::Assistant,
-                format!("Denied queued routine action `{tool_name}`."),
+                summary,
                 None,
                 None,
                 vec![record],
             );
-            s.append_message(&bot_upd, &msg)?;
+            append_approval_outcome_message(
+                s,
+                &bot_upd,
+                room_id_upd.as_deref(),
+                wf_key_upd.as_deref(),
+                &req_id_upd,
+                msg,
+            )?;
             s.update_queued_approval(&req_id_upd, QueuedApprovalStatus::Denied, Some(out_clone))
         })
         .await?;
@@ -991,16 +1038,30 @@ pub(crate) async fn resolve_and_execute_queued_approval(
     };
     let req_id_upd = request_id.to_string();
     let bot_upd = bot_id.clone();
+    let room_id_upd = room_id;
+    let wf_key_upd = wf_key;
     let out_for_store = bounded_output;
-    let summary = if ok {
-        format!("Executed approved routine action `{tool_name}`.")
+    let scope_label = if room_id_upd.is_some() {
+        "workflow"
     } else {
-        format!("Approved routine action `{tool_name}` failed: {output_text}")
+        "routine"
+    };
+    let summary = if ok {
+        format!("Executed approved {scope_label} action `{tool_name}`.")
+    } else {
+        format!("Approved {scope_label} action `{tool_name}` failed: {output_text}")
     };
 
     let updated = with_store(Arc::clone(&store), move |s| {
         let msg = ChatMessage::with_tools(ChatRole::Assistant, summary, None, None, vec![record]);
-        s.append_message(&bot_upd, &msg)?;
+        append_approval_outcome_message(
+            s,
+            &bot_upd,
+            room_id_upd.as_deref(),
+            wf_key_upd.as_deref(),
+            &req_id_upd,
+            msg,
+        )?;
         s.update_queued_approval(&req_id_upd, next_status, Some(out_for_store))
     })
     .await?;

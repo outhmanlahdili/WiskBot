@@ -332,9 +332,22 @@ impl Workflow {
     }
 
     fn check_members(&self, store: &BotStore, room: &Room) -> Result<(), CoreError> {
+        let mut expected_target: Option<ExecutionTarget> = None;
         for id in &self.members {
-            if !room.members.contains(id) || !store.get_bot(id).is_ok_and(|b| b.config.is_some()) {
+            if !room.members.contains(id) {
                 return Err(invalid(&format!("Unavailable room member @{id}.")));
+            }
+            let Some(cfg) = store.get_bot(id).ok().and_then(|b| b.config) else {
+                return Err(invalid(&format!("Unavailable room member @{id}.")));
+            };
+            match expected_target {
+                None => expected_target = Some(cfg.execution_target),
+                Some(prev) if prev != cfg.execution_target => {
+                    return Err(invalid(
+                        "All workflow members must use the same execution target (all Local or all Remote). Mixed Local/Remote workflows are not supported while room synchronization is unavailable.",
+                    ));
+                }
+                Some(_) => {}
             }
         }
         Ok(())

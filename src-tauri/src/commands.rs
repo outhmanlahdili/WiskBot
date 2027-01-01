@@ -564,7 +564,43 @@ pub async fn room_workflow(
     }
     let rid = room_id.clone();
     let expected = key.clone();
+    let data_dir = state.data_dir.clone();
     let run = with_store(state.store.clone(), move |s| {
+        if let Control::Start { ref members, .. } = control {
+            let conn = wiskbot_core::read_daemon_connection_config(&data_dir);
+            if conn.mode == wiskbot_core::DaemonConnectionMode::Remote {
+                let any_remote = members.iter().any(|id| {
+                    s.get_bot(id)
+                        .ok()
+                        .and_then(|b| b.config)
+                        .is_some_and(|c| c.execution_target == ExecutionTarget::Remote)
+                });
+                if any_remote {
+                    return Err(CoreError::Validation(
+                        "Remote VPS room workflows are not supported yet while room synchronization is unavailable. Switch workflow members to Local or run rooms directly on the daemon host.".into(),
+                    )
+                    .into());
+                }
+            }
+        } else if matches!(control, Control::Resume) {
+            let conn = wiskbot_core::read_daemon_connection_config(&data_dir);
+            if conn.mode == wiskbot_core::DaemonConnectionMode::Remote {
+                if let Ok(Some(existing)) = s.workflow(&rid, None, Control::Read) {
+                    let any_remote = existing.members.iter().any(|id| {
+                        s.get_bot(id)
+                            .ok()
+                            .and_then(|b| b.config)
+                            .is_some_and(|c| c.execution_target == ExecutionTarget::Remote)
+                    });
+                    if any_remote {
+                        return Err(CoreError::Validation(
+                            "Remote VPS room workflows are not supported yet while room synchronization is unavailable. Switch workflow members to Local or run rooms directly on the daemon host.".into(),
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
         Ok(s.workflow(&rid, expected.as_deref(), control)?)
     })
     .await?;
