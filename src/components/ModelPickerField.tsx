@@ -33,34 +33,17 @@ export function ModelPickerField(props: Props) {
         aria-label={compact ? label : undefined}
         className={
           compact
-            ? "h-8 w-full min-w-0 rounded-full px-3 text-[12.5px] font-medium jelly-pressable"
-            : "w-full min-w-0 rounded-full px-4 font-medium jelly-pressable"
+            ? "h-8 w-full min-w-0 rounded-full px-3 text-[12.5px]"
+            : "w-full min-w-0 rounded-full px-4"
         }
       >
         <SelectValue placeholder={`Choose a ${label.toLowerCase()}`} />
       </SelectTrigger>
-      <SelectContent
-        position="popper"
-        className="z-[60] w-[var(--radix-select-trigger-width)] max-h-80 rounded-[20px]"
-        style={{
-          background: "var(--paper)",
-          boxShadow: "var(--shadow-popover), var(--hairline-inset)",
-        }}
-      >
+      <SelectContent position="popper" className="z-[60] w-[var(--radix-select-trigger-width)] max-h-80 rounded-xl">
         {Array.from(options, ([key, text]) => key && (
-          <SelectItem
-            key={key}
-            value={key}
-            textValue={text}
-            className="min-w-0 rounded-[12px] jelly-pressable [&>span:last-child]:min-w-0"
-          >
+          <SelectItem key={key} value={key} textValue={text} className="min-w-0 [&>span:last-child]:min-w-0">
             {label === "Provider" && <ProviderLogo provider={key} size={14} />}
-            <span
-              className={`truncate${label === "Model" ? " jx-mono" : " font-medium"}`}
-              style={label === "Model" ? { fontFamily: "var(--font-mono)" } : undefined}
-            >
-              {text}
-            </span>
+            <span className="truncate">{text}</span>
           </SelectItem>
         ))}
       </SelectContent>

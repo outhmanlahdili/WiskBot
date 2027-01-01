@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { motion } from "motion/react";
 import {
   Brain,
   Check,
@@ -442,50 +441,27 @@ export function ApprovalCard({
   }
 
   return (
-    <motion.section
-      initial={{ opacity: 0, y: 10, scale: 0.96 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ type: "spring", stiffness: 420, damping: 26, mass: 0.75 }}
+    <section
       role="group"
       aria-label={`${meta.label} approval request`}
       aria-busy={submitting}
-      className="approval-card jx-face"
+      className="approval-card"
       data-risk={riskTone}
       onKeyDown={handleKeyDown}
-      style={{
-        borderRadius: 20,
-        background: "var(--paper)",
-        boxShadow: "var(--shadow-stage-item), var(--hairline-inset)",
-      }}
     >
       <header className="approval-card__head">
         <div className="approval-card__lead">
-          <span
-            className="approval-card__icon-tile jx-icon"
-            style={{
-              borderRadius: 12,
-              background: isHigh ? "var(--action-soft, rgba(255, 70, 106, 0.14))" : "var(--faint)",
-              color: isHigh ? "var(--action)" : "var(--ink)",
-              boxShadow: "var(--hairline-inset)",
-            }}
-            aria-hidden="true"
-          >
+          <span className="approval-card__icon-tile" aria-hidden="true">
             {meta.connector ? (
               <ConnectorLogo service={meta.connector} size={17} />
             ) : (
-              <Icon size={16} strokeWidth={1.6} className="approval-card__icon" />
+              <Icon size={16} strokeWidth={1.5} className="approval-card__icon" />
             )}
           </span>
           <div className="approval-card__heading">
-            <span className="approval-card__title" style={{ fontWeight: 600, letterSpacing: "-0.02em" }}>
-              {meta.label}
-            </span>
+            <span className="approval-card__title">{meta.label}</span>
             {sourceLabel && (
-              <span
-                className="approval-card__subtitle jx-mono jx-tabular"
-                style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}
-                title={sourceLabel}
-              >
+              <span className="approval-card__subtitle" title={sourceLabel}>
                 {sourceLabel}
               </span>
             )}
@@ -493,32 +469,20 @@ export function ApprovalCard({
         </div>
 
         <div className="approval-card__head-actions">
-          <span
-            className={`approval-card__risk approval-card__risk--${riskTone} jx-mono jx-tabular`}
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontVariantNumeric: "tabular-nums",
-              borderRadius: 999,
-              fontWeight: 600,
-              ...(isHigh
-                ? { background: "var(--action)", color: "var(--action-ink, #ffffff)" }
-                : { background: "var(--control-gray)", color: isMedium ? "var(--warning-text)" : "var(--sub)" }),
-            }}
-          >
-            {isHigh && <ShieldAlert size={13} aria-hidden="true" />}
+          <span className={`approval-card__risk approval-card__risk--${riskTone}`}>
+            {isHigh && <ShieldAlert size={14} aria-hidden="true" />}
             {riskLabel}
           </span>
           {copyValue && (
             <button
               type="button"
-              className="approval-card__copy-btn jelly-pressable"
+              className="approval-card__copy-btn"
               onClick={handleCopy}
               aria-label={copied ? "Copied" : "Copy action preview"}
               title={copied ? "Copied" : "Copy preview"}
-              style={{ borderRadius: 999, background: "var(--control-gray)" }}
             >
               {copied ? (
-                <Check size={14} strokeWidth={1.7} aria-hidden="true" />
+                <Check size={14} strokeWidth={1.6} aria-hidden="true" />
               ) : (
                 <Copy size={14} strokeWidth={1.5} aria-hidden="true" />
               )}
@@ -532,11 +496,7 @@ export function ApprovalCard({
           {fields.map((field) => (
             <div key={field.label} className="approval-card__field">
               <dt className="approval-card__field-label">{field.label}</dt>
-              <dd
-                className="approval-card__field-value jx-mono"
-                style={{ fontFamily: "var(--font-mono)" }}
-                dir="auto"
-              >
+              <dd className="approval-card__field-value" dir="auto">
                 {field.value}
               </dd>
             </div>
@@ -545,26 +505,22 @@ export function ApprovalCard({
       )}
 
       {body && effectiveContentKind === "prose" && (
-        <div
-          className="approval-card__prose"
-          style={{ borderRadius: 14, background: "var(--faint)", boxShadow: "var(--hairline-inset)" }}
-          dir="auto"
-        >
+        <div className="approval-card__prose" dir="auto">
           {body}
         </div>
       )}
 
       {diff ? (
         <div className="approval-card__diff">
-          <div className="approval-card__diff-pane approval-card__diff-pane--before" style={{ borderRadius: 14 }}>
-            <span className="approval-card__diff-label jx-mono">Before</span>
-            <pre className="approval-card__code approval-card__code--scroll jx-mono" style={{ fontFamily: "var(--font-mono)" }}>
+          <div className="approval-card__diff-pane approval-card__diff-pane--before">
+            <span className="approval-card__diff-label">Before</span>
+            <pre className="approval-card__code approval-card__code--scroll">
               <code>{diff.before}</code>
             </pre>
           </div>
-          <div className="approval-card__diff-pane approval-card__diff-pane--after" style={{ borderRadius: 14 }}>
-            <span className="approval-card__diff-label jx-mono">After</span>
-            <pre className="approval-card__code approval-card__code--scroll jx-mono" style={{ fontFamily: "var(--font-mono)" }}>
+          <div className="approval-card__diff-pane approval-card__diff-pane--after">
+            <span className="approval-card__diff-label">After</span>
+            <pre className="approval-card__code approval-card__code--scroll">
               <code>{diff.after}</code>
             </pre>
           </div>
@@ -572,17 +528,13 @@ export function ApprovalCard({
       ) : (
         body &&
         effectiveContentKind !== "prose" && (
-          <div
-            className="approval-card__code-wrap"
-            style={{ borderRadius: 14, background: "var(--faint)", boxShadow: "var(--hairline-inset)" }}
-          >
+          <div className="approval-card__code-wrap">
             <pre
-              className={`approval-card__code jx-mono${effectiveContentKind === "code" ? " approval-card__code--scroll" : ""}`}
-              style={{ fontFamily: "var(--font-mono)" }}
+              className={`approval-card__code${effectiveContentKind === "code" ? " approval-card__code--scroll" : ""}`}
             >
               <code>
                 {effectiveContentKind === "command" && (
-                  <span className="approval-card__prompt" style={{ color: "var(--action)" }}>$ </span>
+                  <span className="approval-card__prompt">$ </span>
                 )}
                 {body}
               </code>
@@ -592,7 +544,7 @@ export function ApprovalCard({
       )}
 
       {truncationNote && (
-        <p className="approval-card__truncation-note jx-mono">{truncationNote}</p>
+        <p className="approval-card__truncation-note">{truncationNote}</p>
       )}
 
       <footer className="approval-card__footer">
@@ -602,7 +554,6 @@ export function ApprovalCard({
               type="button"
               size="sm"
               variant="ghost"
-              className="jelly-pressable"
               disabled={submitting}
               onClick={() =>
                 void onDecide(request.request_id, request.bot_id, "allow_session")
@@ -615,7 +566,6 @@ export function ApprovalCard({
               type="button"
               size="sm"
               variant="ghost"
-              className="jelly-pressable"
               disabled={submitting}
               title="Auto-allows non-sensitive code edits in this folder for the current turn only. Shell commands always ask."
               onClick={() =>
@@ -625,9 +575,7 @@ export function ApprovalCard({
               Allow edits (this task)
             </Button>
           ) : (
-            <span className="approval-card__scope-note jx-mono" style={{ fontFamily: "var(--font-mono)" }}>
-              {meta.scopeNote}
-            </span>
+            <span className="approval-card__scope-note">{meta.scopeNote}</span>
           )}
         </div>
 
@@ -636,24 +584,12 @@ export function ApprovalCard({
             type="button"
             size="md"
             variant="secondary"
-            className="jelly-pressable"
             disabled={submitting}
             aria-keyshortcuts="Escape"
-            style={{
-              borderRadius: 999,
-              background: "var(--control-gray)",
-              color: "var(--ink)",
-              fontWeight: 600,
-              boxShadow: "var(--hairline-inset)",
-            }}
             onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
           >
             <span>Reject</span>
-            <kbd
-              className="approval-card__kbd jx-mono jx-tabular"
-              style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}
-              aria-hidden="true"
-            >
+            <kbd className="approval-card__kbd" aria-hidden="true">
               Esc
             </kbd>
           </Button>
@@ -662,15 +598,8 @@ export function ApprovalCard({
             type="button"
             size="md"
             variant="primary"
-            className="jelly-pressable"
             loading={submitting}
             aria-keyshortcuts="Control+Enter Meta+Enter"
-            style={{
-              borderRadius: 999,
-              background: "var(--action)",
-              color: "var(--action-ink, #ffffff)",
-              fontWeight: 600,
-            }}
             onClick={() =>
               void onDecide(request.request_id, request.bot_id, "approve_once")
             }
@@ -678,8 +607,7 @@ export function ApprovalCard({
             <span>{submitting ? meta.submittingLabel : meta.approveLabel}</span>
             {!submitting && (
               <kbd
-                className="approval-card__kbd jx-mono jx-tabular"
-                style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}
+                className="approval-card__kbd"
                 aria-hidden="true"
               >
                 {modKey}&thinsp;↵
@@ -688,6 +616,6 @@ export function ApprovalCard({
           </Button>
         </div>
       </footer>
-    </motion.section>
+    </section>
   );
 }

@@ -136,19 +136,9 @@ export function DesktopTask({ bot, available, initialGoal = "" }: { bot: string;
       : "";
 
   return (
-    <div
-      className="inspector-block jx-face"
-      style={{
-        borderRadius: 20,
-        background: "var(--faint)",
-        boxShadow: "var(--hairline-inset)",
-        padding: 14,
-      }}
-    >
+    <div className="inspector-block">
       <div className="inspector-block__heading flex items-center justify-between gap-2">
-        <span style={{ fontWeight: 600, letterSpacing: "-0.02em", color: "var(--ink)" }}>
-          Windows Computer Use
-        </span>
+        <span>Windows Computer Use</span>
         <Switch
           aria-label="Windows Computer Use"
           checked={view?.enabled ?? false}
@@ -164,16 +154,10 @@ export function DesktopTask({ bot, available, initialGoal = "" }: { bot: string;
           <p className="bot-computer__notes">
             Select a window on this PC. Review each input before it runs.
           </p>
-          <label className="grid gap-1.5 text-[12.5px] font-medium" style={{ color: "var(--sub)" }}>
-            <span>Local Ollama vision model</span>
+          <label className="grid gap-1">
+            Local Ollama vision model
             <input
-              className="rounded-full border-0 px-3.5 py-2 text-[13px] font-medium jx-mono outline-none focus-visible:ring-2 focus-visible:ring-[var(--action)]"
-              style={{
-                background: "var(--paper)",
-                color: "var(--ink)",
-                boxShadow: "var(--hairline-inset)",
-                fontFamily: "var(--font-mono)",
-              }}
+              className="rounded-lg border border-current/15 bg-transparent p-2"
               value={visionModel}
               disabled={busy || (!!pending && !!view.screenshot)}
               onChange={(event) => setVisionModel(event.target.value)}
@@ -184,12 +168,7 @@ export function DesktopTask({ bot, available, initialGoal = "" }: { bot: string;
             <>
               <div className="flex flex-wrap gap-2">
                 <select
-                  className="min-w-0 flex-1 rounded-full border-0 px-3.5 py-2 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--action)]"
-                  style={{
-                    background: "var(--paper)",
-                    color: "var(--ink)",
-                    boxShadow: "var(--hairline-inset)",
-                  }}
+                  className="min-w-0 flex-1 rounded-lg border border-current/15 bg-transparent px-2"
                   aria-label="Target window"
                   value={selected}
                   onChange={(event) => setSelected(event.target.value)}
@@ -199,52 +178,33 @@ export function DesktopTask({ bot, available, initialGoal = "" }: { bot: string;
                     <option key={window.handle} value={String(window.handle)}>{window.title}</option>
                   ))}
                 </select>
-                <Button variant="secondary" className="jelly-pressable rounded-full" onClick={() => void listWindows()}>
-                  Find windows
-                </Button>
+                <Button variant="secondary" onClick={() => void listWindows()}>Find windows</Button>
               </div>
               <textarea
-                className="rounded-[16px] border-0 p-3 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--action)]"
-                style={{
-                  background: "var(--paper)",
-                  color: "var(--ink)",
-                  boxShadow: "var(--hairline-inset)",
-                }}
+                className="rounded-lg border border-current/15 bg-transparent p-2"
                 aria-label="Computer task goal"
                 placeholder="What should the bot do in this window?"
                 value={goal}
                 onChange={(event) => setGoal(event.target.value)}
                 maxLength={4000}
               />
-              <Button
-                className="jelly-pressable rounded-full"
-                style={{ background: "var(--action)", color: "var(--action-ink, #ffffff)", fontWeight: 600 }}
-                disabled={busy || !goal.trim() || !selected || !available}
-                onClick={() => {
-                  const window = windows.find((item) => String(item.handle) === selected);
-                  if (window) void perform(() => control(bot, { control: "start", goal, window }), true);
-                }}
-              >
-                Start task
-              </Button>
+              <Button disabled={busy || !goal.trim() || !selected || !available} onClick={() => {
+                const window = windows.find((item) => String(item.handle) === selected);
+                if (window) void perform(() => control(bot, { control: "start", goal, window }), true);
+              }}>Start task</Button>
             </>
           )}
           {run && (
             <>
-              <p className="break-words font-medium" style={{ color: "var(--ink)" }}>{run.goal}</p>
+              <p className="break-words">{run.goal}</p>
               <p role="status" className="bot-computer__notes">
                 {run.status === "completed" && "Vision model observation · "}
                 {busy && run.status === "running" ? "Inspecting the window…" : run.message}
               </p>
               {run.steps.length > 0 && (
-                <details
-                  className="rounded-[14px] px-3 py-2"
-                  style={{ background: "var(--paper)", boxShadow: "var(--hairline-inset)" }}
-                >
-                  <summary className="cursor-pointer font-semibold text-[12.5px] jx-tabular">
-                    {run.steps.length} approved actions
-                  </summary>
-                  <ol className="list-decimal pl-5 mt-1.5 space-y-1 text-[12px] jx-mono" style={{ fontFamily: "var(--font-mono)" }}>
+                <details>
+                  <summary>{run.steps.length} approved actions</summary>
+                  <ol className="list-decimal pl-5">
                     {run.steps.map((step, index) => <li className="break-words" key={index}>{step}</li>)}
                   </ol>
                 </details>
@@ -252,31 +212,27 @@ export function DesktopTask({ bot, available, initialGoal = "" }: { bot: string;
               {active && (
                 <div className="flex flex-wrap gap-2">
                   {(run.status === "paused" || (run.status === "waiting_approval" && !view.screenshot)) && (
-                    <Button variant="secondary" className="jelly-pressable rounded-full" disabled={busy || !available} onClick={() =>
+                    <Button variant="secondary" disabled={busy || !available} onClick={() =>
                       void perform(() => control(bot, { control: "resume", window: run.target[0] }), true)
                     }>Review and resume</Button>
                   )}
                   {run.status === "running" && !busy && (
-                    <Button variant="secondary" className="jelly-pressable rounded-full" disabled={!available} onClick={() => void perform(() => Promise.resolve(view), true)}>Continue</Button>
+                    <Button variant="secondary" disabled={!available} onClick={() => void perform(() => Promise.resolve(view), true)}>Continue</Button>
                   )}
                   {(run.status === "running" || run.status === "waiting_approval") && (
-                    <Button variant="secondary" className="jelly-pressable rounded-full" onClick={() => void perform(() => control(bot, { control: "pause" }))}>Pause</Button>
+                    <Button variant="secondary" onClick={() => void perform(() => control(bot, { control: "pause" }))}>Pause</Button>
                   )}
-                  <Button variant="secondary" className="jelly-pressable rounded-full" onClick={() => void perform(() => control(bot, { control: "cancel" }))}>Cancel</Button>
+                  <Button variant="secondary" onClick={() => void perform(() => control(bot, { control: "cancel" }))}>Cancel</Button>
                 </div>
               )}
               {view.screenshot && (
-                <div
-                  className="relative overflow-hidden rounded-[16px]"
-                  style={{ boxShadow: "var(--hairline-inset)" }}
-                >
-                  <img className="block w-full" src={view.screenshot} alt={`Window preview: ${run.target[0].title}`} />
+                <div className="relative">
+                  <img className="block w-full rounded-lg" src={view.screenshot} alt={`Window preview: ${run.target[0].title}`} />
                   {pending && action && action.kind !== "type" && (
                     <span
-                      className="pointer-events-none absolute size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow"
+                      className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#063d00] shadow"
                       aria-hidden="true"
                       style={{
-                        background: "var(--action)",
                         left: `${action.x / pending.width * 100}%`,
                         top: `${action.y / pending.height * 100}%`,
                       }}
@@ -285,21 +241,21 @@ export function DesktopTask({ bot, available, initialGoal = "" }: { bot: string;
                 </div>
               )}
               {pending && view.screenshot && (
-                <ApprovalCard
-                  request={{
-                    request_id: `${run.id}:${run.revision}`,
-                    stream_id: run.id,
-                    bot_id: bot,
-                    tool: "Windows input",
-                    arguments_preview: preview,
-                    risk_level: "high",
-                    allow_session_option: false,
-                  }}
-                  submitting={busy}
-                  sourceLabel={pending.window.title}
-                  enableShortcuts={false}
-                  onDecide={decide}
-                />
+                  <ApprovalCard
+                    request={{
+                      request_id: `${run.id}:${run.revision}`,
+                      stream_id: run.id,
+                      bot_id: bot,
+                      tool: "Windows input",
+                      arguments_preview: preview,
+                      risk_level: "high",
+                      allow_session_option: false,
+                    }}
+                    submitting={busy}
+                    sourceLabel={pending.window.title}
+                    enableShortcuts={false}
+                    onDecide={decide}
+                  />
               )}
             </>
           )}

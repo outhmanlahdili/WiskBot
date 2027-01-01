@@ -61,7 +61,6 @@ export function CommandPalette({
           {bots.map((bot) => (
             <CommandItem
               key={bot.id}
-              className="jelly-snap jelly-pressable"
               value={`bot ${bot.name} ${bot.id} ${bot.role}`}
               onSelect={() => run(() => onSelectBot(bot.id))}
             >
@@ -75,7 +74,7 @@ export function CommandPalette({
               <span>{bot.name}</span>
               <span className="text-muted-foreground truncate text-xs">{bot.role}</span>
               {bot.id === selectedBotId && (
-                <CommandShortcut className="jx-mono jx-tabular">Current</CommandShortcut>
+                <CommandShortcut>Current</CommandShortcut>
               )}
             </CommandItem>
           ))}
@@ -85,29 +84,20 @@ export function CommandPalette({
         {bots.length > 0 && <CommandSeparator />}
 
         <CommandGroup heading="Actions">
-          <CommandItem
-            className="jelly-snap jelly-pressable"
-            value="action new bot create"
-            onSelect={() => run(onNewBot)}
-          >
+          <CommandItem value="action new bot create" onSelect={() => run(onNewBot)}>
             <Plus />
             <span>New bot</span>
-            <CommandShortcut className="jx-mono jx-tabular">Ctrl N</CommandShortcut>
+            <CommandShortcut>Ctrl N</CommandShortcut>
           </CommandItem>
           <CommandItem
-            className="jelly-snap jelly-pressable"
             value="action toggle inspector details files routines"
             onSelect={() => run(onToggleInspector)}
           >
             <PanelRight />
             <span>Toggle inspector</span>
-            <CommandShortcut className="jx-mono jx-tabular">Ctrl \</CommandShortcut>
+            <CommandShortcut>Ctrl \</CommandShortcut>
           </CommandItem>
-          <CommandItem
-            className="jelly-snap jelly-pressable"
-            value="action toggle theme dark light"
-            onSelect={() => run(onToggleTheme)}
-          >
+          <CommandItem value="action toggle theme dark light" onSelect={() => run(onToggleTheme)}>
             {theme === "dark" ? <Sun /> : <Moon />}
             <span>Switch to {theme === "dark" ? "light" : "dark"} theme</span>
           </CommandItem>
@@ -121,7 +111,6 @@ export function CommandPalette({
             return (
               <CommandItem
                 key={item.id}
-                className="jelly-snap jelly-pressable"
                 value={`settings ${item.label} ${item.keywords}`}
                 onSelect={() => run(() => onOpenSettings(item.id))}
               >

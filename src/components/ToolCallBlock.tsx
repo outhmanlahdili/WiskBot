@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   Brain,
@@ -795,12 +794,9 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
   }
 }
 
-const FOLD_SPRING = { type: "spring", stiffness: 420, damping: 32, mass: 0.72 } as const;
-const CHEVRON_SPRING = { type: "spring", stiffness: 460, damping: 28, mass: 0.65 } as const;
-
 /**
- * Native WiskBot collapsible Tool Call card (Made of Jelly jxFace/jxFold anatomy).
- * Keeps errors unified in a single actionable card with a pill copy button.
+ * Native WiskBot inline disclosure row inspired by Apple HIG, Linear, and DuskBot/AppuBot.
+ * Keeps errors unified in a single actionable card with a quiet icon-only copy button.
  */
 export function ToolCallBlock({
   record,
@@ -814,6 +810,7 @@ export function ToolCallBlock({
   const meta = describeTool(record);
   const startOpen = record.decision === "queued" || meta.tone === "error" || meta.tone === "warn";
   const [open, setOpen] = useState(startOpen);
+  const [drawn, setDrawn] = useState(startOpen);
   const [copied, setCopied] = useState(false);
   const [openErr, setOpenErr] = useState("");
   const copyTimerRef = useRef<number | null>(null);
@@ -834,6 +831,7 @@ export function ToolCallBlock({
 
   function toggleOpen() {
     if (!hasBody) return;
+    setDrawn(true);
     setOpen((prev) => !prev);
   }
 
@@ -868,355 +866,170 @@ export function ToolCallBlock({
           ? FolderOpen
           : Brain;
 
-  const badgeBg =
-    meta.tone === "error"
-      ? "var(--action-soft, rgba(255, 70, 106, 0.14))"
-      : meta.tone === "warn"
-        ? "var(--warning-bg)"
-        : "var(--paper)";
-  const badgeColor =
-    meta.tone === "error"
-      ? "var(--action)"
-      : meta.tone === "warn"
-        ? "var(--warning-text)"
-        : "var(--ink)";
-  const statusBg =
-    meta.tone === "error"
-      ? "var(--action-soft, rgba(255, 70, 106, 0.14))"
-      : meta.tone === "warn"
-        ? "var(--warning-bg)"
-        : "var(--control-gray)";
-  const statusColor =
-    meta.tone === "error"
-      ? "var(--action)"
-      : meta.tone === "warn"
-        ? "var(--warning-text)"
-        : "var(--sub)";
-
   return (
     <div
-      className="tool-event jx-face"
+      className="tool-event"
       data-open={open ? "true" : "false"}
       data-tone={meta.tone}
-      style={{
-        borderRadius: 18,
-        background: "var(--faint)",
-        boxShadow: open
-          ? "var(--shadow-stage-item), var(--hairline-inset)"
-          : "var(--hairline-inset)",
-        overflow: "hidden",
-      }}
     >
       <button
         type="button"
-        className="tool-event__trigger jx-row jelly-pressable"
+        className="tool-event__trigger"
         aria-expanded={hasBody ? open : undefined}
         disabled={!hasBody}
         onClick={toggleOpen}
-        style={{
-          width: "100%",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          padding: "7px 12px 7px 7px",
-          minHeight: 42,
-        }}
       >
-        <span
-          className="jx-icon shrink-0"
-          style={{
-            width: 28,
-            height: 28,
-            borderRadius: 10,
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            background: badgeBg,
-            color: badgeColor,
-            boxShadow: "var(--hairline-inset)",
-          }}
-          aria-hidden="true"
-        >
-          <Icon size={14} strokeWidth={1.6} className="tool-event__icon" />
-        </span>
-        <span
-          className="tool-event__verb shrink-0"
-          style={{ fontWeight: 560, letterSpacing: "-0.02em", color: "var(--ink)" }}
-        >
-          {meta.verb}
-        </span>
-        <span
-          className="jx-end jx-num"
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            marginLeft: "auto",
-            minWidth: 0,
-            maxWidth: "62%",
-          }}
-        >
-          {meta.target && (
-            <span
-              className="tool-event__target jx-mono jx-tabular truncate"
-              title={meta.target}
-              style={{
-                fontFamily: "var(--font-mono)",
-                fontVariantNumeric: "tabular-nums",
-                fontSize: 11.5,
-                padding: "2px 8px",
-                borderRadius: 999,
-                background: "var(--paper)",
-                color: "var(--sub)",
-                boxShadow: "var(--hairline-inset)",
-              }}
-            >
-              {meta.target}
-            </span>
-          )}
-          {meta.statusTail && (
-            <span
-              className={`tool-event__status tool-event__status--${meta.tone} jx-mono jx-tabular shrink-0`}
-              style={{
-                fontFamily: "var(--font-mono)",
-                fontVariantNumeric: "tabular-nums",
-                fontSize: 11,
-                fontWeight: 600,
-                padding: "2px 8px",
-                borderRadius: 999,
-                background: statusBg,
-                color: statusColor,
-              }}
-            >
-              {meta.statusTail}
-            </span>
-          )}
-          {hasBody && (
-            <motion.span
-              animate={{ rotate: open ? 90 : 0 }}
-              transition={CHEVRON_SPRING}
-              className="shrink-0"
-              style={{ display: "inline-flex", alignItems: "center", color: "var(--sub)" }}
-              aria-hidden="true"
-            >
-              <ChevronRight size={13} strokeWidth={1.6} className="tool-event__chevron" />
-            </motion.span>
-          )}
-        </span>
+        <Icon size={14} strokeWidth={1.5} className="tool-event__icon" aria-hidden="true" />
+        <span className="tool-event__verb">{meta.verb}</span>
+        {meta.target && (
+          <span className="tool-event__target" title={meta.target}>
+            {meta.target}
+          </span>
+        )}
+        {meta.statusTail && (
+          <span className={`tool-event__status tool-event__status--${meta.tone}`}>
+            · {meta.statusTail}
+          </span>
+        )}
+        {hasBody && (
+          <ChevronRight
+            size={13}
+            strokeWidth={1.5}
+            className="tool-event__chevron"
+            aria-hidden="true"
+          />
+        )}
       </button>
 
-      <AnimatePresence initial={false}>
-        {open && hasBody && (
-          <motion.div
-            key="tool-fold"
-            className="tool-event__body"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={FOLD_SPRING}
-            style={{ overflow: "hidden" }}
-          >
-            <div style={{ padding: "0 8px 8px" }}>
-              {meta.notice ? (
-                <div
-                  className="tool-event__notice"
-                  data-tone={meta.notice.tone}
-                  style={{
-                    borderRadius: 14,
-                    background: "var(--paper)",
-                    boxShadow: "var(--hairline-inset)",
-                    padding: "10px 12px",
-                  }}
-                >
-                  <div className="tool-event__notice-row" style={{ gap: 8, alignItems: "flex-start" }}>
-                    {meta.notice.isPre ? (
-                      <pre
-                        className="tool-event__notice-pre jx-mono"
-                        style={{ fontFamily: "var(--font-mono)", margin: 0 }}
-                      >
-                        <code>{meta.notice.message}</code>
-                      </pre>
+      {drawn && open && hasBody && (
+        <div className="tool-event__body">
+          {meta.notice ? (
+            <div className="tool-event__notice" data-tone={meta.notice.tone}>
+              <div className="tool-event__notice-row">
+                {meta.notice.isPre ? (
+                  <pre className="tool-event__notice-pre">
+                    <code>{meta.notice.message}</code>
+                  </pre>
+                ) : (
+                  <p className="tool-event__notice-text">{meta.notice.message}</p>
+                )}
+                {copyValue && (
+                  <button
+                    type="button"
+                    className="tool-event__icon-btn"
+                    onClick={handleCopy}
+                    aria-label={copied ? "Copied" : "Copy error details"}
+                    title={copied ? "Copied" : "Copy"}
+                  >
+                    {copied ? (
+                      <Check size={13} strokeWidth={1.5} aria-hidden="true" />
                     ) : (
-                      <p className="tool-event__notice-text">{meta.notice.message}</p>
+                      <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
                     )}
+                  </button>
+                )}
+              </div>
+              {meta.notice.action && actionHandler && (
+                <div className="tool-event__notice-actions">
+                  <button
+                    type="button"
+                    className="tool-event__inline-btn"
+                    onClick={actionHandler}
+                  >
+                    <ActionIcon size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{meta.notice.action.label}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : record.tool === "update_memory" ? (
+            <div className="tool-event__memory-card">
+              {meta.body && <p className="tool-event__memory-text">{meta.body}</p>}
+              {onOpenMemory && (
+                <div className="tool-event__notice-actions">
+                  <button
+                    type="button"
+                    className="tool-event__inline-btn"
+                    onClick={onOpenMemory}
+                  >
+                    <Brain size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <span>Open MEMORY.md</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            meta.body && (
+              <div className="tool-event__output-card">
+                <div className="tool-event__output-head">
+                  <span className="tool-event__body-target">{meta.target || meta.verb}</span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    {botId &&
+                      !sandbox &&
+                      isTauriRuntime() &&
+                      meta.tone === "ok" &&
+                      meta.target &&
+                      (record.tool === "write_file" || record.tool === "edit_file") && (
+                        <>
+                          <button
+                            type="button"
+                            className="tool-event__inline-btn"
+                            onClick={() => {
+                              setOpenErr("");
+                              void openWorkspacePath(botId, meta.target!, false).catch((err) =>
+                                setOpenErr(formatBackendError(err)),
+                              );
+                            }}
+                            title="Open file with default app"
+                          >
+                            <span>Open</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="tool-event__inline-btn"
+                            onClick={() => {
+                              setOpenErr("");
+                              void openWorkspacePath(botId, meta.target!, true).catch((err) =>
+                                setOpenErr(formatBackendError(err)),
+                              );
+                            }}
+                            title="Show in folder"
+                          >
+                            <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
+                            <span>Folder</span>
+                          </button>
+                        </>
+                      )}
                     {copyValue && (
                       <button
                         type="button"
-                        className="tool-event__icon-btn jelly-pressable shrink-0"
+                        className="tool-event__icon-btn"
                         onClick={handleCopy}
-                        aria-label={copied ? "Copied" : "Copy error details"}
+                        aria-label={copied ? "Copied" : "Copy output"}
                         title={copied ? "Copied" : "Copy"}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                          padding: "4px 10px",
-                          borderRadius: 999,
-                          background: "var(--control-gray)",
-                          fontSize: 11.5,
-                          fontWeight: 560,
-                        }}
                       >
                         {copied ? (
-                          <Check size={12} strokeWidth={1.8} aria-hidden="true" />
+                          <Check size={13} strokeWidth={1.5} aria-hidden="true" />
                         ) : (
-                          <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
+                          <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
                         )}
-                        <span>{copied ? "Copied" : "Copy"}</span>
                       </button>
                     )}
                   </div>
-                  {meta.notice.action && actionHandler && (
-                    <div className="tool-event__notice-actions">
-                      <button
-                        type="button"
-                        className="tool-event__inline-btn jelly-pressable"
-                        onClick={actionHandler}
-                        style={{ borderRadius: 999, fontWeight: 560 }}
-                      >
-                        <ActionIcon size={13} strokeWidth={1.5} aria-hidden="true" />
-                        <span>{meta.notice.action.label}</span>
-                      </button>
-                    </div>
-                  )}
                 </div>
-              ) : record.tool === "update_memory" ? (
-                <div
-                  className="tool-event__memory-card"
-                  style={{
-                    borderRadius: 14,
-                    background: "var(--paper)",
-                    boxShadow: "var(--hairline-inset)",
-                    padding: "10px 12px",
-                  }}
-                >
-                  {meta.body && <p className="tool-event__memory-text">{meta.body}</p>}
-                  {onOpenMemory && (
-                    <div className="tool-event__notice-actions">
-                      <button
-                        type="button"
-                        className="tool-event__inline-btn jelly-pressable"
-                        onClick={onOpenMemory}
-                        style={{ borderRadius: 999, fontWeight: 560 }}
-                      >
-                        <Brain size={13} strokeWidth={1.5} aria-hidden="true" />
-                        <span>Open MEMORY.md</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                meta.body && (
-                  <div
-                    className="tool-event__output-card"
-                    style={{
-                      borderRadius: 14,
-                      background: "var(--paper)",
-                      boxShadow: "var(--hairline-inset)",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <div
-                      className="tool-event__output-head"
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        padding: "7px 8px 7px 12px",
-                      }}
-                    >
-                      <span
-                        className="tool-event__body-target jx-mono truncate"
-                        style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}
-                      >
-                        {meta.target || meta.verb}
-                      </span>
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        {botId &&
-                          !sandbox &&
-                          isTauriRuntime() &&
-                          meta.tone === "ok" &&
-                          meta.target &&
-                          (record.tool === "write_file" || record.tool === "edit_file") && (
-                            <>
-                              <button
-                                type="button"
-                                className="tool-event__inline-btn jelly-pressable"
-                                onClick={() => {
-                                  setOpenErr("");
-                                  void openWorkspacePath(botId, meta.target!, false).catch((err) =>
-                                    setOpenErr(formatBackendError(err)),
-                                  );
-                                }}
-                                title="Open file with default app"
-                                style={{ borderRadius: 999, fontWeight: 560 }}
-                              >
-                                <span>Open</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="tool-event__inline-btn jelly-pressable"
-                                onClick={() => {
-                                  setOpenErr("");
-                                  void openWorkspacePath(botId, meta.target!, true).catch((err) =>
-                                    setOpenErr(formatBackendError(err)),
-                                  );
-                                }}
-                                title="Show in folder"
-                                style={{ borderRadius: 999, fontWeight: 560 }}
-                              >
-                                <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
-                                <span>Folder</span>
-                              </button>
-                            </>
-                          )}
-                        {copyValue && (
-                          <button
-                            type="button"
-                            className="tool-event__icon-btn jelly-pressable"
-                            onClick={handleCopy}
-                            aria-label={copied ? "Copied" : "Copy output"}
-                            title={copied ? "Copied" : "Copy"}
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 4,
-                              padding: "4px 10px",
-                              borderRadius: 999,
-                              background: "var(--control-gray)",
-                              fontSize: 11.5,
-                              fontWeight: 560,
-                            }}
-                          >
-                            {copied ? (
-                              <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                            ) : (
-                              <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
-                            )}
-                            <span>{copied ? "Copied" : "Copy"}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <pre
-                      className="tool-event__pre jx-mono"
-                      style={{ fontFamily: "var(--font-mono)" }}
-                    >
-                      <code>{meta.body}</code>
-                    </pre>
-                    {openErr && (
-                      <p role="alert" style={{ margin: "4px 12px 8px", fontSize: 12, color: "var(--danger-text)" }}>
-                        {openErr}
-                      </p>
-                    )}
-                  </div>
-                )
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+                <pre className="tool-event__pre">
+                  <code>{meta.body}</code>
+                </pre>
+                {openErr && (
+                  <p role="alert" style={{ margin: "4px 12px 8px", fontSize: 12, color: "var(--danger-text)" }}>
+                    {openErr}
+                  </p>
+                )}
+              </div>
+            )
+          )}
+        </div>
+      )}
     </div>
   );
 }

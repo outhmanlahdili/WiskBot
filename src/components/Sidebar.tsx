@@ -1,5 +1,4 @@
 import { useEffect, useState, type KeyboardEvent, type RefObject } from "react";
-import { motion } from "motion/react";
 import {
   AlertTriangle,
   Command as CommandIcon,
@@ -45,13 +44,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type SidebarFilter = "all" | "remote";
-
-const JELLY_SPRING = {
-  type: "spring" as const,
-  stiffness: 420,
-  damping: 26,
-  mass: 0.75,
-};
 
 function formatHost(url?: string | null): string {
   const trimmed = (url ?? "").trim();
@@ -259,7 +251,7 @@ export function Sidebar({
           {searchQuery ? (
             <button
               type="button"
-              className="sidebar__search-clear jelly-pressable"
+              className="sidebar__search-clear"
               onClick={() => {
                 onSearchChange("");
                 searchInputRef.current?.focus();
@@ -269,9 +261,7 @@ export function Sidebar({
               <X size={13} strokeWidth={1.5} aria-hidden="true" />
             </button>
           ) : (
-            <span className="jx-mono jx-tabular shrink-0">
-              <Kbd keys={["mod", "K"]} size="sm" />
-            </span>
+            <Kbd keys={["mod", "K"]} size="sm" />
           )}
         </div>
 
@@ -309,92 +299,26 @@ export function Sidebar({
       </div>
 
       {(remoteCount > 0 || filter === "remote") && (
-        <div
-          className="sidebar__filter-pills"
-          role="tablist"
-          aria-label="Filter bots"
-          style={{
-            borderRadius: "999px",
-            padding: 3,
-            gap: 2,
-            background: "var(--control-gray, var(--faint))",
-            boxShadow: "var(--hairline-inset, none)",
-            border: "none",
-          }}
-        >
+        <div className="sidebar__filter-pills" role="tablist" aria-label="Filter bots">
           <button
             type="button"
             role="tab"
             aria-selected={filter === "all"}
-            className={`filter-pill jelly-pressable ${filter === "all" ? "filter-pill--active" : ""}`}
-            style={{
-              position: "relative",
-              borderRadius: "999px",
-              border: "none",
-              ...(filter === "all" ? { background: "transparent", boxShadow: "none" } : null),
-            }}
+            className={`filter-pill ${filter === "all" ? "filter-pill--active" : ""}`}
             onClick={() => setFilter("all")}
           >
-            {filter === "all" && (
-              <motion.span
-                layoutId="sidebar-filter-active"
-                transition={JELLY_SPRING}
-                aria-hidden="true"
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  borderRadius: "999px",
-                  background: "var(--paper, var(--bg-surface))",
-                  boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
-                  pointerEvents: "none",
-                  zIndex: 0,
-                }}
-              />
-            )}
-            <span style={{ position: "relative", zIndex: 1 }}>All</span>
-            <span
-              className="filter-pill__count jx-mono jx-tabular"
-              style={{ position: "relative", zIndex: 1 }}
-            >
-              {bots.length}
-            </span>
+            <span>All</span>
+            <span className="filter-pill__count">{bots.length}</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={filter === "remote"}
-            className={`filter-pill jelly-pressable ${filter === "remote" ? "filter-pill--active" : ""}`}
-            style={{
-              position: "relative",
-              borderRadius: "999px",
-              border: "none",
-              ...(filter === "remote" ? { background: "transparent", boxShadow: "none" } : null),
-            }}
+            className={`filter-pill ${filter === "remote" ? "filter-pill--active" : ""}`}
             onClick={() => setFilter("remote")}
           >
-            {filter === "remote" && (
-              <motion.span
-                layoutId="sidebar-filter-active"
-                transition={JELLY_SPRING}
-                aria-hidden="true"
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  borderRadius: "999px",
-                  background: "var(--paper, var(--bg-surface))",
-                  boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
-                  pointerEvents: "none",
-                  zIndex: 0,
-                }}
-              />
-            )}
-            <span style={{ position: "relative", zIndex: 1 }}>24/7</span>
-            <span
-              className="filter-pill__count jx-mono jx-tabular"
-              style={{ position: "relative", zIndex: 1 }}
-            >
-              {remoteCount}
-            </span>
+            <span>24/7</span>
+            <span className="filter-pill__count">{remoteCount}</span>
           </button>
         </div>
       )}
@@ -404,7 +328,7 @@ export function Sidebar({
           <nav aria-label="Rooms" className="room-nav">
             <div className="room-nav__title">
               Rooms
-              <button type="button" className="jelly-pressable" onClick={onNewRoom}><Plus size={14} /> New room</button>
+              <button type="button" onClick={onNewRoom}><Plus size={14} /> New room</button>
             </div>
             {rooms.filter((room) => room.name.toLowerCase().includes(query)).map((room) => {
               const key = "room:" + room.id;
@@ -418,7 +342,7 @@ export function Sidebar({
                 <div key={room.id} className="group flex items-center gap-0.5">
                   <button
                     type="button"
-                    className="room-nav__row jelly-pressable min-w-0 flex-1"
+                    className="room-nav__row min-w-0 flex-1"
                     title={roomTitle}
                     aria-current={room.id === roomId ? "page" : undefined}
                     onClick={() => onRoom(room)}
@@ -433,7 +357,7 @@ export function Sidebar({
                         ) : <span key={id} className="room-avatars__badge" title={`Deleted bot (@${id})`}>?</span>;
                       })}
                       {room.members.length > 4 && (
-                        <span className="room-avatars__badge jx-mono jx-tabular">+{room.members.length - 4}</span>
+                        <span className="room-avatars__badge">+{room.members.length - 4}</span>
                       )}
                     </span>
                     <span className="truncate">{room.name}</span>
@@ -513,12 +437,12 @@ export function Sidebar({
                   <button
                     key={bot.id}
                     type="button"
-                    className={`bot-row jelly-pressable ${isSelected ? "bot-row--active" : ""}`}
+                    className={`bot-row ${isSelected ? "bot-row--active" : ""}`}
                     onClick={() => onSelectBot(bot.id)}
                     onKeyDown={(e) => handleListKeyDown(e, bot.id)}
                     aria-current={isSelected ? "page" : undefined}
                   >
-                    <span className="bot-row__avatar-wrap jelly-mascot">
+                    <span className="bot-row__avatar-wrap">
                       <BotAvatar
                         avatarId={bot.avatar_id}
                         name={bot.name}
@@ -575,7 +499,7 @@ export function Sidebar({
       </ScrollArea>
 
       <div className="sidebar__daemon-wrap">
-        <div className={`daemon-pill jx-face ${daemonOnline ? "daemon-pill--online" : ""}`}>
+        <div className={`daemon-pill ${daemonOnline ? "daemon-pill--online" : ""}`}>
           <div className="daemon-pill__info" title={daemonTooltip}>
             <span
               className={`daemon-pill__dot ${daemonOnline ? "daemon-pill__dot--online" : ""}`}
@@ -592,7 +516,7 @@ export function Sidebar({
             </span>
             {(daemonStatus?.total_pending_approvals ?? 0) > 0 && (
               <span
-                className="daemon-pill__pending jx-badge-action jx-mono jx-tabular"
+                className="daemon-pill__pending"
                 aria-label={`${daemonStatus?.total_pending_approvals} queued 24/7 approvals`}
                 title={`${daemonStatus?.total_pending_approvals} queued 24/7 approval(s)`}
               >
@@ -604,7 +528,7 @@ export function Sidebar({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                className={`daemon-pill__btn jelly-pressable ${!isRemoteMode && daemonOnline ? "daemon-pill__btn--stop" : ""}`}
+                className={`daemon-pill__btn ${!isRemoteMode && daemonOnline ? "daemon-pill__btn--stop" : ""}`}
                 disabled={daemonBusy}
                 aria-busy={daemonBusy}
                 onClick={onToggleDaemon}
@@ -706,7 +630,7 @@ export function Sidebar({
                     {missingEditMembers.map((missingId) => (
                       <span
                         key={missingId}
-                        className="jx-mono inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
                         style={{ background: "var(--bg-surface)", color: "var(--text-secondary)" }}
                       >
                         @{missingId}
@@ -735,7 +659,7 @@ export function Sidebar({
                       <label key={bot.id}>
                         <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="sm" decorative />
                         <span className="truncate">
-                          {bot.name} <small className="jx-mono">@{bot.id}</small>
+                          {bot.name} <small>@{bot.id}</small>
                         </span>
                         {bot.status.kind !== "ok" && <small>Repair config</small>}
                         <input

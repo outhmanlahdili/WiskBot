@@ -416,43 +416,15 @@ export function BotComputer({
   return (
     <section
       id="bot-computer-card"
-      className="bot-computer jx-face"
+      className="bot-computer"
       aria-label="Linux computer"
-      style={{
-        borderRadius: 20,
-        background: "var(--faint)",
-        boxShadow: "var(--hairline-inset)",
-      }}
     >
       <div className="bot-computer__head">
         <div className="bot-computer__title-group">
-          <span
-            className="jx-icon shrink-0"
-            style={{
-              width: 30,
-              height: 30,
-              borderRadius: 10,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              background: statusTone === "running" ? "var(--action-soft, rgba(255, 70, 106, 0.14))" : "var(--paper)",
-              color: statusTone === "running" ? "var(--action)" : "var(--ink)",
-              boxShadow: "var(--hairline-inset)",
-            }}
-            aria-hidden="true"
-          >
-            <Terminal size={15} strokeWidth={1.6} className="bot-computer__icon" />
-          </span>
+          <Terminal size={15} strokeWidth={1.5} className="bot-computer__icon" aria-hidden="true" />
           <div className="bot-computer__title-text">
-            <span className="bot-computer__title" style={{ fontWeight: 600, letterSpacing: "-0.02em" }}>
-              Linux computer
-            </span>
-            <span
-              className="bot-computer__status jx-mono jx-tabular"
-              data-tone={statusTone}
-              role="status"
-              style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}
-            >
+            <span className="bot-computer__title">Linux computer</span>
+            <span className="bot-computer__status" data-tone={statusTone} role="status">
               <span className="bot-computer__dot" aria-hidden="true" />
               <span>{statusTone === "off" ? "Off · Private Docker workspace" : statusText}</span>
             </span>
@@ -588,14 +560,13 @@ export function BotComputer({
 
               <button
                 type="button"
-                className="bot-computer__icon-btn jelly-pressable"
+                className="bot-computer__icon-btn"
                 disabled={controlsDisabled}
                 onClick={() => void refreshStatus()}
                 aria-label="Refresh computer status"
                 title="Refresh status"
-                style={{ borderRadius: "50%", background: "var(--paper)", boxShadow: "var(--hairline-inset)" }}
               >
-                <RefreshCw size={13} strokeWidth={1.6} aria-hidden="true" />
+                <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
           )}
@@ -607,25 +578,15 @@ export function BotComputer({
           )}
 
           {activeSaved && filesOpen && (
-            <div
-              className="bot-computer__files"
-              role="region"
-              aria-label="Container /work files"
-              style={{
-                borderRadius: 16,
-                background: "var(--paper)",
-                boxShadow: "var(--hairline-inset)",
-              }}
-            >
+            <div className="bot-computer__files" role="region" aria-label="Container /work files">
               <div className="bot-computer__files-head">
                 <nav
                   aria-label="/work breadcrumbs"
-                  className="flex items-center gap-0.5 flex-wrap min-w-0 text-[12px] jx-mono"
-                  style={{ fontFamily: "var(--font-mono)" }}
+                  className="flex items-center gap-0.5 flex-wrap min-w-0 text-[12px]"
                 >
                   <button
                     type="button"
-                    className="bot-computer__files-path hover:underline jelly-pressable"
+                    className="bot-computer__files-path hover:underline"
                     disabled={filesLoading}
                     onClick={() => void loadDirectory("")}
                   >
@@ -638,7 +599,7 @@ export function BotComputer({
                         <ChevronRight size={11} strokeWidth={1.5} aria-hidden="true" />
                         <button
                           type="button"
-                          className="bot-computer__files-path truncate hover:underline jelly-pressable"
+                          className="bot-computer__files-path truncate hover:underline"
                           disabled={filesLoading}
                           onClick={() => void loadDirectory(targetPath)}
                         >
@@ -650,12 +611,11 @@ export function BotComputer({
                 </nav>
                 <button
                   type="button"
-                  className="bot-computer__icon-btn jelly-pressable shrink-0"
+                  className="bot-computer__icon-btn shrink-0"
                   disabled={controlsDisabled || filesLoading}
                   onClick={() => void loadDirectory(currentDir)}
                   aria-label="Refresh /work files"
                   title="Refresh /work files"
-                  style={{ borderRadius: "50%", background: "var(--control-gray)" }}
                 >
                   <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
                 </button>
@@ -664,11 +624,11 @@ export function BotComputer({
               {fileFeedback && (
                 <p
                   role={fileFeedback.tone === "error" ? "alert" : "status"}
-                  className="px-2.5 py-1.5 text-[11.5px] rounded-[12px] break-words font-medium"
+                  className="px-2 py-1 text-[11.5px] rounded-md break-words"
                   style={
                     fileFeedback.tone === "error"
                       ? { background: "var(--danger-bg)", color: "var(--danger-text)" }
-                      : { background: "var(--success-bg)", color: "var(--success-text)" }
+                      : { background: "var(--brand-emerald-soft)", color: "var(--brand-emerald-ink)" }
                   }
                 >
                   {fileFeedback.text}
@@ -710,10 +670,7 @@ export function BotComputer({
                             {entry.name}
                           </span>
                           {!entry.is_dir && (
-                            <span
-                              className="shrink-0 text-[11px] jx-mono jx-tabular"
-                              style={{ color: "var(--sub)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}
-                            >
+                            <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
                               {isLoadingThis ? "Loading…" : formatBytes(entry.size)}
                             </span>
                           )}
@@ -721,12 +678,11 @@ export function BotComputer({
                         {!entry.is_dir && (
                           <button
                             type="button"
-                            className="bot-computer__icon-btn jelly-pressable shrink-0"
+                            className="bot-computer__icon-btn shrink-0"
                             disabled={Boolean(exportingPath)}
                             aria-label={`Export ${entry.name} to PC`}
                             title="Export to PC"
                             onClick={() => void handleExport(entry.path)}
-                            style={{ borderRadius: "50%", background: "var(--control-gray)" }}
                           >
                             <Save size={12} strokeWidth={1.5} aria-hidden="true" />
                             {isExportingThis && <span className="sr-only">Exporting…</span>}
@@ -769,11 +725,7 @@ export function BotComputer({
 
       {previewFile && (
         <Dialog open onOpenChange={(open) => { if (!open) setPreviewFile(null); }}>
-          <DialogContent
-            showCloseButton={false}
-            className="output-dialog"
-            aria-describedby={undefined}
-          >
+          <DialogContent showCloseButton={false} className="output-dialog" aria-describedby={undefined}>
             <header className="output-toolbar">
               <DialogTitle className="output-title" title={`/work/${previewFile.path}`}>
                 {previewFile.path.toLowerCase().endsWith(".csv") ? (
@@ -781,30 +733,24 @@ export function BotComputer({
                 ) : (
                   <FileText size={18} aria-hidden="true" />
                 )}
-                <span className="truncate jx-mono" style={{ fontFamily: "var(--font-mono)" }}>
-                  /work/{previewFile.path}
-                </span>
+                <span className="truncate">/work/{previewFile.path}</span>
               </DialogTitle>
               <div className="output-actions">
-                <span
-                  className="text-[11.5px] px-2 jx-mono jx-tabular"
-                  style={{ color: "var(--sub)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}
-                >
+                <span className="text-[11.5px] px-2" style={{ color: "var(--text-muted)" }}>
                   {formatBytes(previewFile.size)}
                   {previewFile.truncated ? " · truncated preview" : ""}
                 </span>
                 <button
                   type="button"
-                  className="output-save jelly-pressable"
+                  className="output-save"
                   disabled={Boolean(exportingPath)}
                   onClick={() => void handleExport(previewFile.path)}
-                  style={{ borderRadius: 999, background: "var(--action)", color: "var(--action-ink, #ffffff)", fontWeight: 600 }}
                 >
                   <Save size={15} aria-hidden="true" />
                   <span>{exportingPath === previewFile.path ? "Exporting…" : "Export to PC"}</span>
                 </button>
               </div>
-              <DialogClose title="Close preview" aria-label="Close preview" className="jelly-pressable">
+              <DialogClose title="Close preview" aria-label="Close preview">
                 <X size={16} aria-hidden="true" />
               </DialogClose>
             </header>
@@ -813,7 +759,7 @@ export function BotComputer({
                 <span
                   role={fileFeedback.tone === "error" ? "alert" : "status"}
                   style={{
-                    color: fileFeedback.tone === "error" ? "var(--danger-text)" : "var(--success-text)",
+                    color: fileFeedback.tone === "error" ? "var(--danger-text)" : "var(--brand-emerald-ink)",
                   }}
                 >
                   {fileFeedback.text}

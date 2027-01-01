@@ -15,59 +15,59 @@
 @custom-variant dark (&:is([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
-  --radius: var(--radius-md);
+  --radius: 8px;
 
-  --background: var(--paper);
-  --foreground: var(--ink);
-  --card: var(--paper);
-  --card-foreground: var(--ink);
-  --popover: var(--paper);
-  --popover-foreground: var(--ink);
-  --primary: var(--action);
-  --primary-foreground: var(--action-ink);
-  --secondary: var(--control-gray);
-  --secondary-foreground: var(--ink);
-  --muted: var(--faint);
-  --muted-foreground: var(--sub);
-  --accent: var(--hover);
-  --accent-foreground: var(--ink);
+  --background: var(--bg-canvas);
+  --foreground: var(--text-primary);
+  --card: var(--bg-surface);
+  --card-foreground: var(--text-primary);
+  --popover: var(--bg-surface);
+  --popover-foreground: var(--text-primary);
+  --primary: var(--brand-forest);
+  --primary-foreground: var(--text-on-brand);
+  --secondary: var(--bg-surface-hover);
+  --secondary-foreground: var(--text-primary);
+  --muted: var(--bg-bubble);
+  --muted-foreground: var(--text-muted);
+  --accent: var(--bg-surface-hover);
+  --accent-foreground: var(--text-primary);
   --destructive: var(--danger-solid);
   --destructive-foreground: #ffffff;
-  --border: var(--line);
+  --border: var(--border-subtle);
   --input: var(--border-strong);
-  --ring: var(--action);
+  --ring: var(--border-focus);
   --chatcn-duration-instant: 0ms;
-  --chatcn-duration-press: 75ms;
+  --chatcn-duration-press: 100ms;
   --chatcn-duration-tooltip: 125ms;
   --chatcn-duration-fast: 150ms;
-  --chatcn-duration-popover: 200ms;
-  --chatcn-duration-dialog: 260ms;
-  --chatcn-duration-panel: 320ms;
+  --chatcn-duration-popover: 180ms;
+  --chatcn-duration-dialog: 220ms;
+  --chatcn-duration-panel: 280ms;
   --chatcn-duration-toast: 400ms;
   --chatcn-duration-sheet: 500ms;
-  --chatcn-ease-out: var(--soft);
-  --chatcn-ease-out-soft: var(--soft);
+  --chatcn-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --chatcn-ease-out-soft: cubic-bezier(0.25, 0.46, 0.45, 0.94);
   --chatcn-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --chatcn-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --chatcn-ease-standard: var(--soft);
-  --chatcn-press-scale: 0.95;
-  --chatcn-press-scale-icon: 0.92;
-  --chatcn-enter-scale: 0.92;
-  --chatcn-exit-scale: 0.96;
-  --chatcn-radius-xs: 6px;
-  --chatcn-radius-sm: var(--radius-sm);
-  --chatcn-radius-md: var(--radius-md);
-  --chatcn-radius-lg: var(--radius-lg);
-  --chatcn-radius-xl: var(--radius-stage);
-  --chatcn-radius-2xl: var(--radius-stage);
-  --chatcn-bg: var(--paper);
-  --chatcn-bg-subtle: var(--faint);
-  --chatcn-surface: var(--paper);
-  --chatcn-card: var(--paper);
+  --chatcn-ease-standard: ease;
+  --chatcn-press-scale: 0.97;
+  --chatcn-press-scale-icon: 0.94;
+  --chatcn-enter-scale: 0.96;
+  --chatcn-exit-scale: 0.98;
+  --chatcn-radius-xs: 4px;
+  --chatcn-radius-sm: 6px;
+  --chatcn-radius-md: 8px;
+  --chatcn-radius-lg: 12px;
+  --chatcn-radius-xl: 16px;
+  --chatcn-radius-2xl: 24px;
+  --chatcn-bg: var(--bg-canvas);
+  --chatcn-bg-subtle: var(--bg-sidebar);
+  --chatcn-surface: var(--bg-surface);
+  --chatcn-card: var(--bg-surface);
   --chatcn-inset: var(--bg-code);
   --chatcn-on-media: oklch(1 0 0);
   --chatcn-on-media-shadow: oklch(0 0 0 / 0.55);
-  --chatcn-scrim: var(--overlay-backdrop);
+  --chatcn-scrim: oklch(0 0 0 / 0.32);
   --chatcn-red: oklch(0.560 0.200 27);
   --chatcn-amber: oklch(0.555 0.125 60);
   --chatcn-green: oklch(0.530 0.130 150);
@@ -127,58 +127,58 @@
   --chatcn-alpha-400: oklch(0 0 0 / 0.1);
   --chatcn-alpha-500: oklch(0 0 0 / 0.14);
   --chatcn-alpha-600: oklch(0 0 0 / 0.2);
-  --chatcn-fg: var(--ink);
-  --chatcn-fg-muted: var(--sub);
+  --chatcn-fg: var(--text-primary);
+  --chatcn-fg-muted: var(--text-secondary);
   --chatcn-fg-subtle: var(--text-muted);
   --chatcn-fg-faint: var(--chatcn-gray-700);
-  --chatcn-border: var(--line);
+  --chatcn-border: var(--border-subtle);
   --chatcn-border-hover: var(--border-strong);
   --chatcn-border-strong: var(--border-strong);
-  --chatcn-fill: var(--faint);
-  --chatcn-fill-hover: var(--hover);
+  --chatcn-fill: var(--bg-bubble);
+  --chatcn-fill-hover: var(--bg-surface-hover);
   --chatcn-fill-active: var(--bg-surface-active);
   --chatcn-scrollbar: var(--chatcn-alpha-500);
   --chatcn-scrollbar-hover: var(--chatcn-alpha-600);
-  --chatcn-accent: var(--action);
-  --chatcn-accent-fg: var(--action-ink);
-  --chatcn-primary: var(--action);
-  --chatcn-primary-fg: var(--action-ink);
-  --chatcn-primary-hover: var(--action-hover);
-  --chatcn-shadow-border: var(--hairline-inset);
-  --chatcn-shadow-xs: var(--shadow-stage-item);
-  --chatcn-shadow-sm: var(--shadow-card);
-  --chatcn-shadow-sm-hover: var(--shadow-stage-item);
-  --chatcn-shadow-md: var(--shadow-card);
-  --chatcn-shadow-lg: var(--shadow-popover);
-  --chatcn-shadow-xl: var(--shadow-modal);
-  --chatcn-shadow-input-focus: 0 0 0 1.5px var(--action);
+  --chatcn-accent: var(--brand-forest);
+  --chatcn-accent-fg: var(--text-on-brand);
+  --chatcn-primary: var(--brand-forest);
+  --chatcn-primary-fg: var(--text-on-brand);
+  --chatcn-primary-hover: var(--brand-forest-hover);
+  --chatcn-shadow-border: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-xs: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-sm: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-sm-hover: 0 0 0 1px var(--border-strong);
+  --chatcn-shadow-md: 0 0 0 1px oklch(0 0 0 / 0.06), 0 2px 4px -1px oklch(0 0 0 / 0.06), 0 8px 16px -4px oklch(0 0 0 / 0.08);
+  --chatcn-shadow-lg: 0 0 0 1px oklch(0 0 0 / 0.06), 0 4px 8px -2px oklch(0 0 0 / 0.06), 0 16px 32px -8px oklch(0 0 0 / 0.12);
+  --chatcn-shadow-xl: 0 0 0 1px oklch(0 0 0 / 0.06), 0 8px 16px -4px oklch(0 0 0 / 0.08), 0 32px 64px -12px oklch(0 0 0 / 0.18);
+  --chatcn-shadow-input-focus: 0 0 0 1px var(--chatcn-gray-900), 0 0 0 4px var(--chatcn-alpha-300);
 }
 
 :root[data-theme="dark"] {
-  --primary: var(--action);
-  --primary-foreground: var(--action-ink);
+  --primary: var(--text-primary);
+  --primary-foreground: var(--bg-rail);
   --destructive: var(--danger-solid);
   --destructive-foreground: #ffffff;
 }
 
-/* affectUI design tokens — follow WiskBot Made of Jelly light/dark ramp automatically */
+/* affectUI design tokens — follow WiskBot light/dark ramp automatically */
 :root {
   --aui-font: var(--font-sans);
-  --aui-font-mono: var(--font-mono);
+  --aui-font-mono: var(--font-sans);
   --aui-radius: var(--radius-md);
   --aui-radius-sm: var(--radius-sm);
   --aui-radius-lg: var(--radius-lg);
-  --aui-ink: var(--ink);
-  --aui-muted: var(--sub);
+  --aui-ink: var(--text-primary);
+  --aui-muted: var(--text-secondary);
   --aui-placeholder: var(--text-muted);
-  --aui-surface: var(--paper);
-  --aui-subtle: var(--hover);
-  --aui-overlay: var(--paper);
-  --aui-border: var(--line);
+  --aui-surface: var(--bg-surface);
+  --aui-subtle: var(--bg-surface-hover);
+  --aui-overlay: var(--bg-surface);
+  --aui-border: var(--border-subtle);
   --aui-border-strong: var(--border-strong);
-  --aui-primary: var(--action);
-  --aui-on-primary: var(--action-ink);
-  --aui-focus: var(--action);
+  --aui-primary: var(--primary);
+  --aui-on-primary: var(--primary-foreground);
+  --aui-focus: var(--border-focus);
   --aui-danger: var(--danger-text);
   --aui-red: var(--danger-text);
   --aui-warning: var(--warning-text);
@@ -186,28 +186,31 @@
   --aui-success-soft: var(--success-bg);
   --aui-warning-soft: var(--warning-bg);
   --aui-danger-soft: var(--danger-bg);
-  --aui-info-soft: var(--action-soft);
-  --aui-shadow-card: var(--shadow-card), var(--hairline-inset);
-  --aui-shadow-popover: var(--shadow-popover), var(--hairline-inset);
-  --aui-green: var(--success-text);
-  --aui-blue: var(--action);
-  --aui-info: var(--action);
-  --aui-ease: var(--spring);
+  --aui-info-soft: var(--brand-emerald-soft);
+  --aui-shadow-card: 0 0 0 1px var(--border-subtle);
+  --aui-shadow-popover: var(--shadow-modal);
+  --aui-green: var(--brand-emerald);
+  --aui-blue: var(--brand-forest);
+  --aui-info: var(--brand-forest);
+  --aui-ease: var(--ease-out);
 }
 
 :root[data-theme="dark"] {
-  --aui-primary: var(--action);
-  --aui-on-primary: var(--action-ink);
-  --aui-blue: var(--action);
-  --aui-info: var(--action);
+  --aui-primary: var(--text-primary);
+  --aui-on-primary: var(--bg-rail);
+  --aui-blue: var(--brand-emerald);
+  --aui-info: var(--brand-emerald);
 }
 
-/* Beautiful UI semantic tokens — inherit --hover, --ink, --line, --shadow-card directly from tokens.css */
+/* Beautiful UI semantic tokens — mapped to WiskBot graphite + forest ramp */
 :root {
-  --surface: var(--paper);
-  --field: var(--faint);
-  --ink-2: var(--sub);
+  --surface: var(--bg-surface);
+  --field: var(--bg-bubble);
+  --hover: var(--bg-surface-hover);
+  --ink: var(--text-primary);
+  --ink-2: var(--text-secondary);
   --ink-3: var(--text-muted);
+  --line: var(--border-subtle);
   --line-strong: var(--border-strong);
   --green: var(--success-text);
   --green-tint: var(--success-bg);
@@ -215,15 +218,20 @@
   --orange-tint: var(--warning-bg);
   --red: var(--danger-text);
   --red-tint: var(--danger-bg);
-  --accent-ink: var(--action);
-  --accent-tint: var(--action-soft);
-  --shadow-hairline: var(--hairline-inset);
+  --accent-ink: var(--brand-forest);
+  --accent-tint: var(--brand-emerald-soft);
+  --shadow-hairline: 0 0 0 1px var(--border-subtle);
+  --shadow-card: 0 0 0 1px var(--border-subtle);
+}
+
+:root[data-theme="dark"] {
+  --accent-ink: var(--brand-emerald);
 }
 
 @theme inline {
-  --font-sans: "DM Sans Variable", "DM Sans", system-ui, sans-serif;
-  --font-display: "DM Sans Variable", "DM Sans", system-ui, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Inter Variable", "Inter", sans-serif;
+  --font-display: "Figtree Variable", "Figtree", sans-serif;
+  --font-mono: "Inter Variable", "Inter", sans-serif;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -262,10 +270,10 @@
   --color-accent-ink: var(--accent-ink);
   --color-accent-tint: var(--accent-tint);
 
-  --radius-sm: var(--radius-sm);
-  --radius-md: var(--radius-md);
-  --radius-lg: var(--radius-lg);
-  --radius-xl: var(--radius-stage);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
   --radius-card: var(--radius-lg);
 
   --shadow-hairline: var(--shadow-hairline);
@@ -563,14 +571,14 @@
  */
 .dark,
 :root[data-theme="dark"] {
-  --chatcn-bg: var(--paper);
-  --chatcn-bg-subtle: var(--faint);
-  --chatcn-surface: var(--paper);
-  --chatcn-card: var(--paper);
+  --chatcn-bg: var(--bg-canvas);
+  --chatcn-bg-subtle: var(--bg-sidebar);
+  --chatcn-surface: var(--bg-surface);
+  --chatcn-card: var(--bg-surface);
   --chatcn-inset: var(--bg-code);
   --chatcn-on-media: oklch(1 0 0);
   --chatcn-on-media-shadow: oklch(0 0 0 / 0.55);
-  --chatcn-scrim: var(--overlay-backdrop);
+  --chatcn-scrim: oklch(0 0 0 / 0.6);
   --chatcn-red: oklch(0.700 0.175 22);
   --chatcn-amber: oklch(0.800 0.140 74);
   --chatcn-green: oklch(0.760 0.150 152);
@@ -630,31 +638,31 @@
   --chatcn-alpha-400: oklch(1 0 0 / 0.11);
   --chatcn-alpha-500: oklch(1 0 0 / 0.16);
   --chatcn-alpha-600: oklch(1 0 0 / 0.24);
-  --chatcn-fg: var(--ink);
-  --chatcn-fg-muted: var(--sub);
+  --chatcn-fg: var(--text-primary);
+  --chatcn-fg-muted: var(--text-secondary);
   --chatcn-fg-subtle: var(--text-muted);
   --chatcn-fg-faint: var(--chatcn-gray-700);
-  --chatcn-border: var(--line);
+  --chatcn-border: var(--border-subtle);
   --chatcn-border-hover: var(--border-strong);
   --chatcn-border-strong: var(--border-strong);
-  --chatcn-fill: var(--faint);
-  --chatcn-fill-hover: var(--hover);
+  --chatcn-fill: var(--bg-bubble);
+  --chatcn-fill-hover: var(--bg-surface-hover);
   --chatcn-fill-active: var(--bg-surface-active);
   --chatcn-scrollbar: var(--chatcn-alpha-500);
   --chatcn-scrollbar-hover: var(--chatcn-alpha-600);
-  --chatcn-accent: var(--action);
-  --chatcn-accent-fg: var(--action-ink);
-  --chatcn-primary: var(--action);
-  --chatcn-primary-fg: var(--action-ink);
-  --chatcn-primary-hover: var(--action-hover);
-  --chatcn-shadow-border: var(--hairline-inset);
-  --chatcn-shadow-xs: var(--shadow-stage-item);
-  --chatcn-shadow-sm: var(--shadow-card);
-  --chatcn-shadow-sm-hover: var(--shadow-stage-item);
-  --chatcn-shadow-md: var(--shadow-card);
-  --chatcn-shadow-lg: var(--shadow-popover);
-  --chatcn-shadow-xl: var(--shadow-modal);
-  --chatcn-shadow-input-focus: 0 0 0 1.5px var(--action);
+  --chatcn-accent: var(--brand-emerald);
+  --chatcn-accent-fg: var(--bg-rail);
+  --chatcn-primary: var(--text-primary);
+  --chatcn-primary-fg: var(--bg-rail);
+  --chatcn-primary-hover: color-mix(in srgb, var(--text-primary) 90%, var(--bg-rail));
+  --chatcn-shadow-border: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-xs: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-sm: 0 0 0 1px var(--border-subtle);
+  --chatcn-shadow-sm-hover: 0 0 0 1px var(--border-strong);
+  --chatcn-shadow-md: 0 0 0 1px oklch(1 0 0 / 0.09), inset 0 1px 0 oklch(1 0 0 / 0.04), 0 8px 16px -4px oklch(0 0 0 / 0.5);
+  --chatcn-shadow-lg: 0 0 0 1px oklch(1 0 0 / 0.1), inset 0 1px 0 oklch(1 0 0 / 0.05), 0 16px 32px -8px oklch(0 0 0 / 0.6);
+  --chatcn-shadow-xl: 0 0 0 1px oklch(1 0 0 / 0.1), inset 0 1px 0 oklch(1 0 0 / 0.05), 0 32px 64px -12px oklch(0 0 0 / 0.7);
+  --chatcn-shadow-input-focus: 0 0 0 1px var(--chatcn-gray-800), 0 0 0 4px var(--chatcn-alpha-300);
 }
 /*
  ---break---
@@ -781,7 +789,7 @@
  */
 @utility chatcn-focus {
   &:focus-visible {
-    outline: 1.5px solid var(--action);
+    outline: 2px solid var(--chatcn-accent);
     outline-offset: 2px;
   }
 }
@@ -789,11 +797,10 @@
  ---break---
  */
 @utility chatcn-press {
-    transition: transform 280ms var(--spring);
+    transition: transform 150ms var(--chatcn-ease-out);
   &:active {
     transform: scale(var(--chatcn-press-scale));
-    transition-duration: 75ms;
-    transition-timing-function: var(--soft);
+    transition-duration: 100ms;
   }
 }
 /*

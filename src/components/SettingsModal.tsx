@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
 import { DesktopSettingsGroup } from "./DesktopSettingsGroup";
 import {
   AlertTriangle,
@@ -84,13 +83,6 @@ const NAV_GROUP_LABELS: Record<SettingsNavGroup, string> = {
   workspace: "Workspace",
   bots: "Your bots",
   app: "This app",
-};
-
-const JELLY_SPRING = {
-  type: "spring" as const,
-  stiffness: 420,
-  damping: 26,
-  mass: 0.75,
 };
 
 interface SettingsModalProps {
@@ -681,7 +673,7 @@ export function SettingsModal({
       >
         <button
           type="button"
-          className="provider-acc-trigger jelly-pressable"
+          className="provider-acc-trigger"
           aria-expanded={isExpanded}
           onClick={() => setExpandedProvider(isExpanded ? null : item.provider)}
         >
@@ -694,7 +686,7 @@ export function SettingsModal({
           </span>
 
           <span className="provider-acc-trigger__right">
-            <span className={`provider-state provider-state--${statusKind} jx-mono jx-tabular`}>
+            <span className={`provider-state provider-state--${statusKind}`}>
               {showStatusDot && <span className="provider-state__dot" aria-hidden="true" />}
               <span>{statusText}</span>
             </span>
@@ -965,14 +957,14 @@ export function SettingsModal({
               {navSearch ? (
                 <button
                   type="button"
-                  className="settings-search-box__clear jelly-pressable"
+                  className="settings-search-box__clear"
                   onClick={() => setNavSearch("")}
                   aria-label="Clear search"
                 >
                   <X size={14} strokeWidth={1.5} aria-hidden="true" />
                 </button>
               ) : (
-                <span className="jx-mono jx-tabular pointer-events-none shrink-0">
+                <span className="pointer-events-none shrink-0">
                   <Kbd keys={["mod", "F"]} size="sm" />
                 </span>
               )}
@@ -1008,43 +1000,17 @@ export function SettingsModal({
                         aria-selected={active}
                         aria-controls={`settings-panel-${item.id}`}
                         tabIndex={active ? 0 : -1}
-                        className={`settings-nav-item jelly-pressable ${active ? "settings-nav-item--active" : ""}`}
-                        style={{
-                          position: "relative",
-                          ...(active ? { background: "transparent", boxShadow: "none" } : null),
-                        }}
+                        className={`settings-nav-item ${active ? "settings-nav-item--active" : ""}`}
                         onClick={() => setSection(item.id)}
                         onKeyDown={(e) => handleNavKeyDown(e, idx)}
                       >
-                        {active && (
-                          <motion.span
-                            layoutId="settings-nav-active"
-                            transition={JELLY_SPRING}
-                            aria-hidden="true"
-                            style={{
-                              position: "absolute",
-                              inset: 0,
-                              borderRadius: "inherit",
-                              background: "var(--hover, var(--bg-surface-active))",
-                              boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
-                              pointerEvents: "none",
-                              zIndex: 0,
-                            }}
-                          />
-                        )}
                         <Icon
                           size={16}
                           strokeWidth={1.5}
                           aria-hidden="true"
                           className="settings-nav-item__icon"
-                          style={{ position: "relative", zIndex: 1 }}
                         />
-                        <span
-                          className="settings-nav-item__label"
-                          style={{ position: "relative", zIndex: 1 }}
-                        >
-                          {item.label}
-                        </span>
+                        <span className="settings-nav-item__label">{item.label}</span>
                       </button>
                     </div>
                   );
@@ -1086,7 +1052,7 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Typing and sending</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
@@ -1145,7 +1111,7 @@ export function SettingsModal({
                     <DesktopSettingsGroup />
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Workspace</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
@@ -1153,7 +1119,7 @@ export function SettingsModal({
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Bots</span>
-                              <span className="settings-row__hint settings-tabular jx-mono jx-tabular">
+                              <span className="settings-row__hint settings-tabular">
                                 {bots.length} local {bots.length === 1 ? "bot" : "bots"} ·{" "}
                                 {remoteBotsCount} always-on
                               </span>
@@ -1181,7 +1147,7 @@ export function SettingsModal({
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Saved API keys</span>
-                              <span className="settings-row__hint settings-tabular jx-mono jx-tabular">
+                              <span className="settings-row__hint settings-tabular">
                                 {configuredKeysCount} saved in Windows Credential Manager
                               </span>
                             </div>
@@ -1203,7 +1169,7 @@ export function SettingsModal({
                             </span>
                             <div className="settings-row__info">
                               <span className="settings-row__label">Background daemon</span>
-                              <span className="settings-row__hint settings-tabular jx-mono jx-tabular">
+                              <span className="settings-row__hint settings-tabular">
                                 {isRemoteModeActive
                                   ? daemonOnline
                                     ? `Remote · ${formatHost(daemonConnection?.remote_url ?? "") || "connected"}`
@@ -1241,7 +1207,7 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">How it looks</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
@@ -1347,7 +1313,7 @@ export function SettingsModal({
                     </header>
 
                     {providers.length === 0 ? (
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row">
                           <p className="settings-notice__text">
                             Provider settings require the Tauri desktop app (npm run tauri dev)
@@ -1497,7 +1463,7 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Background worker</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__info">
                             <span className="settings-row__label" id="settings-daemon-host-label">
@@ -1540,7 +1506,7 @@ export function SettingsModal({
                                 />
                                 <span>{daemonOnline ? "Running" : "Stopped"}</span>
                               </span>
-                              <span className="settings-daemon-banner__meta jx-mono jx-tabular">
+                              <span className="settings-daemon-banner__meta">
                                 {daemonOnline && daemonStatus
                                   ? `127.0.0.1:${daemonStatus.port} · Up ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} ${daemonStatus.active_bots.length === 1 ? "bot" : "bots"} · ${daemonStatus.total_pending_approvals} queued`
                                   : "Start to run routines for bots set to 24/7 Daemon"}
@@ -1720,7 +1686,7 @@ export function SettingsModal({
                             {syncConflicts.length} {syncConflicts.length === 1 ? "file" : "files"} need resolution
                           </span>
                         </div>
-                        <div className="settings-card jx-face">
+                        <div className="settings-card">
                           {syncConflicts.map((conflict) => {
                             const key = `${conflict.bot_id}:${conflict.file}`;
                             const isResolving = resolvingConflictKey === key;
@@ -1771,7 +1737,7 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Active 24/7 bots</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         {daemonStatus && daemonStatus.active_bots.length > 0 ? (
                           daemonStatus.active_bots.map((bot) => {
                             const activeRoutines = bot.routines.filter((r) => r.enabled).length;
@@ -1814,10 +1780,10 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Run on another machine</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row settings-row--stack">
                           <div className="settings-copy-box">
-                            <code className="settings-copy-box__code jx-mono jx-tabular" title={daemonCliCommand}>
+                            <code className="settings-copy-box__code" title={daemonCliCommand}>
                               {daemonCliCommand}
                             </code>
                             <ActionButton
@@ -1862,7 +1828,7 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Protection</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row">
                           <div className="settings-row__main">
                             <span className="settings-row__leading" aria-hidden="true">
@@ -1925,7 +1891,7 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Storage</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row settings-row--stack">
                           <div className="settings-row__info">
                             <span className="settings-row__label">Bots folder</span>
@@ -1941,7 +1907,7 @@ export function SettingsModal({
                               className="settings-copy-box__icon"
                             />
                             <code
-                              className="settings-copy-box__code jx-mono jx-tabular"
+                              className="settings-copy-box__code"
                               title={workspaceInfo?.bots_dir ?? undefined}
                             >
                               {workspaceInfo?.bots_dir ?? "Not available in browser preview"}
@@ -1981,7 +1947,7 @@ export function SettingsModal({
                               className="settings-copy-box__icon"
                             />
                             <code
-                              className="settings-copy-box__code jx-mono jx-tabular"
+                              className="settings-copy-box__code"
                               title={workspaceInfo?.data_dir ?? undefined}
                             >
                               {workspaceInfo?.data_dir ?? "Not available in browser preview"}
@@ -2049,11 +2015,11 @@ export function SettingsModal({
                     {shortcutGroups.map((group) => (
                       <div key={group.heading} className="settings-group">
                         <h4 className="settings-group__heading">{group.heading}</h4>
-                        <div className="settings-card jx-face">
+                        <div className="settings-card">
                           {group.items.map((item) => (
                             <div key={item.action} className="shortcut-row">
                               <span className="shortcut-row__label">{item.action}</span>
-                              <span className="shortcut-row__keys jx-mono jx-tabular">
+                              <span className="shortcut-row__keys">
                                 <Kbd
                                   keys={item.keys.map((k) => (k === "Ctrl" ? "mod" : k))}
                                   size="md"
@@ -2083,10 +2049,10 @@ export function SettingsModal({
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">WiskBot</h4>
-                      <div className="settings-card jx-face">
+                      <div className="settings-card">
                         <div className="settings-row">
                           <span className="settings-row__label">Version</span>
-                          <span className="settings-row__value jx-mono jx-tabular">v0.1.0</span>
+                          <span className="settings-row__value">v0.1.0</span>
                         </div>
                         <div className="settings-row">
                           <span className="settings-row__label">Architecture</span>

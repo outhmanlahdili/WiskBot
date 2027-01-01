@@ -9,7 +9,6 @@ import {
   type ReactNode,
   type WheelEvent,
 } from "react";
-import { motion } from "motion/react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -94,13 +93,6 @@ import { deriveWorkingPhase, extractReasoning, ThinkingStatus } from "./Thinking
 import { ToolActivityTicker } from "./ToolActivityTicker";
 import { ToolCallBlock } from "./ToolCallBlock";
 import { useSmoothedStreamText } from "../hooks/useSmoothedStreamText";
-
-const JELLY_SPRING = {
-  type: "spring" as const,
-  stiffness: 420,
-  damping: 26,
-  mass: 0.75,
-};
 
 const COMPOSER_GLASS_OPTICS: GlassOptics = {
   rim: 1.05,
@@ -403,7 +395,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   return (
     <div className={`chat-turn${enterClass}`}>
       {showDivider && (
-        <div className="chat-divider jx-tabular">
+        <div className="chat-divider">
           <span>{formatThreadDivider(msg.created_at)}</span>
         </div>
       )}
@@ -502,7 +494,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
             </div>
           )}
           {msg.reaction && (msg.role === "assistant" ? (
-            <button type="button" className="reaction-pill jelly-pressable" aria-label={`Remove your ${msg.reaction} reaction`}
+            <button type="button" className="reaction-pill" aria-label={`Remove your ${msg.reaction} reaction`}
               onClick={() => void onReact(msg.id, null, msg.room_bot_id)}>
               {msg.reaction}
             </button>
@@ -1078,33 +1070,12 @@ export function CenterWorkspace({
               <div
                 key={tab.id}
                 className={`workspace-tab ${active ? "workspace-tab--active" : ""}`}
-                style={{
-                  position: "relative",
-                  ...(active ? { background: "transparent", boxShadow: "none" } : null),
-                }}
               >
-                {active && (
-                  <motion.span
-                    layoutId="workspace-tab-active"
-                    transition={JELLY_SPRING}
-                    aria-hidden="true"
-                    style={{
-                      position: "absolute",
-                      inset: 0,
-                      borderRadius: "999px",
-                      background: "var(--paper, var(--bg-surface))",
-                      boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
-                      pointerEvents: "none",
-                      zIndex: 0,
-                    }}
-                  />
-                )}
                 <button
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  className="workspace-tab__btn jelly-pressable"
-                  style={{ position: "relative", zIndex: 1 }}
+                  className="workspace-tab__btn"
                   onClick={() => (active ? onToggleInspector() : onSelectBot(tab.id))}
                   title={
                     active
@@ -1125,8 +1096,7 @@ export function CenterWorkspace({
                 {openTabs.length > 1 && (
                   <button
                     type="button"
-                    className="workspace-tab__close jelly-pressable"
-                    style={{ position: "relative", zIndex: 1 }}
+                    className="workspace-tab__close"
                     aria-label={`Close ${tab.name} tab`}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1142,7 +1112,7 @@ export function CenterWorkspace({
 
           <button
             type="button"
-            className="tab-strip__add jelly-pressable"
+            className="tab-strip__add"
             onClick={onOpenNewBot}
             aria-label="New bot"
             title="New bot (Ctrl+N)"
@@ -1162,12 +1132,12 @@ export function CenterWorkspace({
             >
               <Popover.Trigger
                 disabled={hasConfigError}
-                className="topbar-model-btn jelly-pressable"
+                className="topbar-model-btn"
                 title={`${activeProvider} · ${activeModel} (${healthLabel})`}
               >
                 <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
                 <ProviderLogo provider={activeProvider} size={13} />
-                <span className="composer-pill__model-name jx-mono jx-tabular">{compactModelLabel(activeModel)}</span>
+                <span className="composer-pill__model-name">{compactModelLabel(activeModel)}</span>
                 <span className="topbar-model-btn__provider">
                   {providerLabel(providers, activeProvider)}
                 </span>
@@ -1179,13 +1149,13 @@ export function CenterWorkspace({
                   side="bottom"
                   align="end"
                   sideOffset={10}
-                  className="model-popover jx-shell"
+                  className="model-popover"
                   aria-label="Model & provider selector"
                 >
                   <div className="model-popover__header">
                     <button
                       type="button"
-                      className="health-pill jelly-pressable"
+                      className="health-pill"
                       onClick={() => void onRefreshProviderHealth()}
                       title={providerHealth?.status_message || "Check provider status"}
                     >
@@ -1194,7 +1164,7 @@ export function CenterWorkspace({
                     </button>
                     <button
                       type="button"
-                      className="quiet-link jelly-pressable"
+                      className="quiet-link"
                       onClick={() => {
                         setModelPopoverOpen(false);
                         onOpenProviderSettings();
@@ -1290,49 +1260,37 @@ export function CenterWorkspace({
           </div>
 
           {contextBudget && (messages.length > 0 || budgetHigh) && (
-            <span
-              className="jx-mono jx-tabular"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                borderRadius: "999px",
-                background: "var(--control-gray, var(--faint))",
-                boxShadow: "var(--hairline-inset, none)",
-                padding: "1px 6px",
-              }}
-            >
-              <ContextMeter
-                limit={contextBudget.context_limit}
-                used={contextBudget.estimated_tokens}
-                model={
-                  contextBudget.capability_tier === "frontier"
-                    ? `${activeModel} · Frontier`
-                    : contextBudget.capability_tier === "local_compact"
-                      ? `${activeModel} · Compact`
-                      : activeModel
-                }
-                variant="ring"
-                breakdown={[
-                  {
-                    key: "system",
-                    label: "System, SKILL & MEMORY",
-                    tokens: contextBudget.system_tokens,
-                  },
-                  {
-                    key: "messages",
-                    label: `Messages (${contextBudget.message_count})`,
-                    tokens: contextBudget.history_tokens,
-                  },
-                ]}
-                compacted={
-                  contextBudget.compacted_count > 0
-                    ? {
-                        note: `${contextBudget.compacted_count} older message(s) were summarized to stay within the context window.`,
-                      }
-                    : false
-                }
-              />
-            </span>
+            <ContextMeter
+              limit={contextBudget.context_limit}
+              used={contextBudget.estimated_tokens}
+              model={
+                contextBudget.capability_tier === "frontier"
+                  ? `${activeModel} · Frontier`
+                  : contextBudget.capability_tier === "local_compact"
+                    ? `${activeModel} · Compact`
+                    : activeModel
+              }
+              variant="ring"
+              breakdown={[
+                {
+                  key: "system",
+                  label: "System, SKILL & MEMORY",
+                  tokens: contextBudget.system_tokens,
+                },
+                {
+                  key: "messages",
+                  label: `Messages (${contextBudget.message_count})`,
+                  tokens: contextBudget.history_tokens,
+                },
+              ]}
+              compacted={
+                contextBudget.compacted_count > 0
+                  ? {
+                      note: `${contextBudget.compacted_count} older message(s) were summarized to stay within the context window.`,
+                    }
+                  : false
+              }
+            />
           )}
 
           {!confirmClear && (
@@ -1461,7 +1419,7 @@ export function CenterWorkspace({
                 {members.length > 0 && (
                   <div className="room-welcome__avatars" aria-hidden="true">
                     {members.slice(0, 4).map((m) => (
-                      <span key={m.id} className="room-welcome__avatar-slot jelly-mascot">
+                      <span key={m.id} className="room-welcome__avatar-slot">
                         <BotAvatar
                           avatarId={m.avatar_id}
                           name={m.name}
@@ -1471,7 +1429,7 @@ export function CenterWorkspace({
                       </span>
                     ))}
                     {members.length > 4 && (
-                      <span className="room-welcome__overflow jx-mono jx-tabular">+{members.length - 4}</span>
+                      <span className="room-welcome__overflow">+{members.length - 4}</span>
                     )}
                   </div>
                 )}
@@ -1529,7 +1487,7 @@ export function CenterWorkspace({
               <div className="empty-stage__hero">
                 <button
                   type="button"
-                  className="empty-stage__avatar-btn jelly-pressable jelly-mascot"
+                  className="empty-stage__avatar-btn"
                   onClick={triggerAvatarGreet}
                   aria-label={`Say hello to ${displayName}`}
                   title={`Say hi to ${displayName}`}
@@ -1579,7 +1537,7 @@ export function CenterWorkspace({
                 <div className="empty-stage__brain-bar" aria-label="Local bot files">
                   <button
                     type="button"
-                    className="brain-chip jelly-pressable"
+                    className="brain-chip"
                     onClick={() => onOpenInspectorTab("skill")}
                   >
                     <FileText size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -1588,7 +1546,7 @@ export function CenterWorkspace({
                   </button>
                   <button
                     type="button"
-                    className="brain-chip jelly-pressable"
+                    className="brain-chip"
                     onClick={() => onOpenInspectorTab("memory")}
                   >
                     <Brain size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -1597,7 +1555,7 @@ export function CenterWorkspace({
                   </button>
                   <button
                     type="button"
-                    className="brain-chip jelly-pressable"
+                    className="brain-chip"
                     onClick={onOpenWorkspaceSettings}
                     title={
                       config?.permissions.sandbox
@@ -1630,7 +1588,7 @@ export function CenterWorkspace({
                       <button
                         key={card.prompt}
                         type="button"
-                        className="starter-card jelly-pressable"
+                        className="starter-card"
                         style={{ animationDelay: `${60 + index * 55}ms` }}
                         disabled={sending || isStreaming}
                         onClick={() => void submitMessage(card.prompt, false)}
@@ -1848,11 +1806,7 @@ export function CenterWorkspace({
             {room.members.map((id) => {
               const member = members.find((m) => m.id === id);
               return (
-                <button
-                  type="button"
-                  key={id}
-                  className="jelly-pressable jx-mono"
-                  disabled={!member || sending || isStreaming}
+                <button type="button" key={id} disabled={!member || sending || isStreaming}
                   aria-pressed={id === recipient?.id}
                   title={member ? member.name + " · " + member.role : "Member unavailable"}
                   onClick={() => {
@@ -1959,7 +1913,7 @@ export function CenterWorkspace({
                 <button
                   type="button"
                   data-glass-drop="beside"
-                  className={`composer-pill__action jelly-pressable ${
+                  className={`composer-pill__action ${
                     isStreaming
                       ? "composer-pill__action--stop"
                       : canSend

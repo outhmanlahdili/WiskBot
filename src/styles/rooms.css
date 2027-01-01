@@ -11,62 +11,37 @@
 
 .room-nav__title, .room-author, .room-picker small, .room-topbar > span,
 .room-nav__row small {
-  color: var(--sub);
+  color: var(--text-muted);
   font-size: 12px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
 }
 
 .room-nav__title {
   justify-content: space-between;
-  margin: 12px 8px 6px;
+  margin: 12px 8px 4px;
   font-weight: 600;
-  letter-spacing: -0.025em;
 }
 
 .room-nav__title button, .room-nav__row, .room-members button {
   border: 0;
   background: transparent;
-  color: var(--ink);
-  border-radius: var(--radius-pill);
+  color: var(--text-primary);
+  border-radius: 9px;
   cursor: pointer;
-  padding: 5px 10px;
-  gap: 6px;
-  font-weight: 550;
-  letter-spacing: -0.02em;
-  transition:
-    background-color 180ms var(--soft),
-    color 180ms var(--soft),
-    box-shadow 220ms var(--soft),
-    transform 280ms var(--spring);
+  padding: 5px 8px;
+  gap: 5px;
 }
 
 .room-nav__row {
   width: 100%;
   padding: 8px 12px;
   gap: 10px;
-  border-radius: 14px;
   font-size: 13px;
-  font-weight: 550;
-  letter-spacing: -0.02em;
+  font-weight: 500;
 }
 
 .room-nav__row small, .room-picker input {
   margin-left: auto;
   flex-shrink: 0;
-}
-
-.room-nav__row small,
-.room-topbar > span,
-.room-avatars__badge,
-.room-picker small,
-.room-workflow :is(small, code) {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.room-workflow {
-  font-variant-numeric: tabular-nums;
 }
 
 .room-avatars {
@@ -85,25 +60,24 @@
 .room-avatars > span + span {
   margin-left: -4px;
   filter:
-    drop-shadow(-1.5px 0 0 var(--paper))
-    drop-shadow(0 -1px 0 var(--paper))
-    drop-shadow(0 1px 0 var(--paper));
+    drop-shadow(-1.5px 0 0 var(--bg-sidebar))
+    drop-shadow(0 -1px 0 var(--bg-sidebar))
+    drop-shadow(0 1px 0 var(--bg-sidebar));
 }
 
 .room-avatars > .room-avatars__badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 19px;
-  height: 19px;
+  min-width: 18px;
+  height: 18px;
   padding: 0 5px;
-  border-radius: var(--radius-pill);
-  background: var(--action);
-  color: var(--action-ink);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
   font-size: 10px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  box-shadow: 0 0 0 1.5px var(--paper), var(--shadow-stage-item);
+  font-weight: 500;
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar), inset 0 0 0 1px var(--border-subtle);
   filter: none;
 }
 
@@ -122,46 +96,18 @@
   5% { transform: translateY(-3px); }
 }
 
-.room-nav button:hover,
-.room-members button:hover:not(:disabled),
-.room-picker label:hover {
-  background: var(--hover);
+.room-nav button:hover, .room-members button:hover, .room-picker label:hover {
+  background: var(--bg-surface-hover);
 }
 
-.room-nav__title button:active,
-.room-nav__row:active,
-.room-members button:active:not(:disabled),
-.room-picker label:active {
-  transform: scale(0.95, 0.9);
-  transition-duration: 75ms;
-}
-
-.room-nav__title button:focus-visible,
-.room-nav__row:focus-visible,
-.room-members button:focus-visible,
-.room-picker label:focus-within,
-.room-dialog select:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 1.5px var(--action);
-}
-
-.room-nav__row[aria-current] {
-  background: var(--faint);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: var(--shadow-stage-item), var(--hairline-inset);
-}
-
-.room-nav__row[aria-current]:focus-visible {
-  box-shadow: var(--shadow-stage-item), var(--hairline-inset), 0 0 0 1.5px var(--action);
+.room-nav__row[aria-current], .room-members button[aria-pressed="true"] {
+  background: var(--bg-surface-active);
 }
 
 .room-topbar h2, .room-welcome h2 {
   font-family: var(--font-display);
   font-size: 17px;
-  font-weight: 650;
-  letter-spacing: -0.03em;
-  color: var(--ink);
+  font-weight: 600;
 }
 
 .room-topbar > span {
@@ -175,7 +121,6 @@
 
 .room-welcome h2 {
   font-size: 24px;
-  letter-spacing: -0.03em;
   overflow-wrap: anywhere;
 }
 
@@ -190,32 +135,13 @@
 .room-members button {
   flex-shrink: 0;
   font-size: 12px;
-  font-weight: 550;
-  letter-spacing: -0.02em;
-  border-radius: var(--radius-pill);
-  padding: 4px 12px 4px 5px;
-  background: var(--faint);
-  box-shadow: var(--hairline-inset);
-}
-
-.room-members button[aria-pressed="true"] {
-  background: var(--action);
-  color: var(--action-ink);
-  font-weight: 600;
-  box-shadow: var(--shadow-stage-item);
-}
-
-.room-members button[aria-pressed="true"]:hover:not(:disabled) {
-  background: var(--action-hover);
-  color: var(--action-ink);
-}
-
-.room-members button[aria-pressed="true"]:focus-visible {
-  box-shadow: var(--shadow-stage-item), 0 0 0 1.5px var(--paper), 0 0 0 3px var(--action);
+  font-weight: 500;
+  border-radius: 24px;
+  padding: 3px 12px 3px 5px;
 }
 
 .room-members button:disabled {
-  opacity: 0.6;
+  opacity: .6;
   cursor: default;
 }
 
@@ -224,56 +150,26 @@
 }
 
 .room-author {
-  font-weight: 550;
+  font-weight: 500;
   margin: 0 6px;
 }
 
 .room-handoff {
   align-self: flex-start;
   margin: -14px 0 0 40px;
-  color: var(--sub);
-  font-weight: 500;
-  letter-spacing: -0.02em;
-}
-
-@keyframes room-dialog-pop {
-  from {
-    opacity: 0;
-    scale: 0.94;
-  }
-  to {
-    opacity: 1;
-    scale: 1;
-  }
+  color: var(--text-secondary);
 }
 
 .room-dialog {
-  background: var(--paper);
-  border: 0;
-  border-radius: var(--radius-stage);
+  background: var(--bg-canvas);
   max-height: 90vh;
   overflow-y: auto;
-  box-shadow: var(--shadow-modal), var(--hairline-inset);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .room-dialog[data-state="open"] {
-    animation: room-dialog-pop 280ms var(--spring);
-  }
-}
-
-@media (max-width: 560px) {
-  .room-dialog {
-    border-radius: var(--radius-lg);
-  }
 }
 
 .room-dialog form {
   display: grid;
   gap: 18px;
   font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
 }
 
 .room-dialog fieldset {
@@ -285,102 +181,68 @@
 
 .room-dialog legend {
   padding: 0;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--ink);
 }
 
 .room-picker {
   max-height: 32vh;
   overflow-y: auto;
   margin-top: 6px;
-  background: var(--faint);
-  padding: 6px;
-  border-radius: var(--radius-md);
-  box-shadow: var(--hairline-inset);
+  background: var(--bg-sidebar);
+  padding: 4px;
+  border-radius: 12px;
 }
 
 .room-picker label {
-  padding: 7px 10px;
+  padding: 6px 10px;
   cursor: pointer;
-  border-radius: 12px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-  transition:
-    background-color 180ms var(--soft),
-    box-shadow 220ms var(--soft),
-    transform 280ms var(--spring);
+  border-radius: 8px;
 }
 
 .room-picker input {
   width: 16px;
   height: 16px;
-  accent-color: var(--action);
+  accent-color: var(--border-focus);
 }
 
 .room-dialog select {
-  background: var(--control-gray);
-  color: var(--ink);
-  padding: 10px 12px;
-  border: 0;
-  border-radius: 12px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  box-shadow: var(--hairline-inset);
-  transition:
-    background-color 180ms var(--soft),
-    box-shadow 220ms var(--soft);
+  background: var(--bg-sidebar);
+  padding: 10px;
+  border-radius: 8px;
 }
 
 .room-dialog__actions {
   justify-content: flex-end;
-  gap: var(--gap);
 }
 
 .room-workflow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
   margin-left: auto;
   font-size: 12px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  color: var(--sub);
+  color: var(--text-muted);
   max-width: 100%;
 }
 
 .room-workflow__progress {
   overflow: auto;
   white-space: nowrap;
-  padding: 4px 6px;
+  padding: 4px;
   min-width: 0;
   flex: 1 1 auto;
   scrollbar-width: none;
-  border-radius: var(--radius-pill);
 }
 
-.room-workflow strong {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.room-workflow [aria-current] {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--action);
-  color: var(--action-ink);
+.room-workflow strong, .room-workflow [aria-current] {
+  color: var(--text-primary);
   font-weight: 600;
 }
 
 .room-workflow:has(.room-workflow__progress) {
-  padding: 4px 6px 4px 12px;
-  background: var(--faint);
-  border-radius: var(--radius-pill);
-  box-shadow: var(--hairline-inset);
+  padding: 4px 6px 4px 10px;
+  background: var(--bg-bubble);
+  border-radius: var(--radius-lg);
 }
 
 .room-workflow > :is(svg, button) {
@@ -388,31 +250,6 @@
 }
 
 .room-workflow__progress:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 1.5px var(--action);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .room-avatars .bot-avatar {
-    animation: none;
-  }
-
-  .room-dialog[data-state="open"] {
-    animation: none;
-  }
-
-  .room-nav__title button,
-  .room-nav__row,
-  .room-members button,
-  .room-picker label,
-  .room-dialog select {
-    transition: none;
-  }
-
-  .room-nav__title button:active,
-  .room-nav__row:active,
-  .room-members button:active,
-  .room-picker label:active {
-    transform: none;
-  }
+  outline: 2px solid var(--border-focus);
+  border-radius: var(--radius-sm);
 }

@@ -236,15 +236,7 @@ export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: Bo
   ];
 
   return (
-    <div
-      className="inspector-summary-group jx-face"
-      style={{
-        borderRadius: 20,
-        background: "var(--faint)",
-        boxShadow: "var(--hairline-inset)",
-        overflow: "hidden",
-      }}
-    >
+    <div className="inspector-summary-group">
       {rows.map((row) => {
         const isNotReady =
           (row.id === "github" && !assignedGh) ||
@@ -261,33 +253,16 @@ export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: Bo
             : "Set up";
 
         return (
-          <div key={row.id} className="inspector-connector-row jx-row">
+          <div key={row.id} className="inspector-connector-row">
             <div className="inspector-connector-row__lead">
-              <span
-                className="inspector-connector-row__logo jx-icon"
-                style={{
-                  borderRadius: 10,
-                  background: "var(--paper)",
-                  boxShadow: "var(--hairline-inset)",
-                }}
-                aria-hidden="true"
-              >
+              <span className="inspector-connector-row__logo" aria-hidden="true">
                 <ConnectorLogo service={row.id} size={17} />
               </span>
               <div className="inspector-connector-row__text">
+                <span className="inspector-connector-row__name">{row.name}</span>
                 <span
-                  className="inspector-connector-row__name"
-                  style={{ fontWeight: 600, letterSpacing: "-0.02em" }}
-                >
-                  {row.name}
-                </span>
-                <span
-                  className="inspector-connector-row__hint jx-mono jx-tabular"
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontVariantNumeric: "tabular-nums",
-                    ...(needsReconnect ? { color: "var(--warning-text)" } : undefined),
-                  }}
+                  className="inspector-connector-row__hint"
+                  style={needsReconnect ? { color: "var(--warning-text)" } : undefined}
                   title={row.hint}
                 >
                   {row.hint}
@@ -297,31 +272,23 @@ export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: Bo
             {isNotReady || needsReconnect ? (
               <button
                 type="button"
-                className="inspector-connector-action jelly-pressable jx-end"
+                className="inspector-connector-action"
                 aria-label={`${actionText} ${row.name}`}
-                style={{
-                  borderRadius: 999,
-                  padding: "4px 10px",
-                  background: "var(--paper)",
-                  boxShadow: "var(--hairline-inset)",
-                  fontWeight: 560,
-                  letterSpacing: "-0.02em",
-                  ...(needsReconnect ? { color: "var(--warning-text)" } : undefined),
-                }}
+                style={needsReconnect ? { color: "var(--warning-text)" } : undefined}
                 onClick={onOpenConnectors}
               >
                 <span>{actionText}</span>
-                <ChevronRight size={13} strokeWidth={1.6} aria-hidden="true" />
+                <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
               </button>
             ) : (
               <Select value={row.value} disabled={row.disabled} onValueChange={row.onChange}>
                 <SelectTrigger
                   aria-label={`${row.name} connector access`}
-                  className="inspector-connector-trigger rounded-full jelly-pressable"
+                  className="inspector-connector-trigger"
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end" className="rounded-[20px]">
+                <SelectContent align="end">
                   {row.options.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value}>
                       {opt.label}
@@ -335,9 +302,9 @@ export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: Bo
       })}
       {privatePausedByCloudPolicy && (
         <div
-          className="inspector-connector-row jx-row"
+          className="inspector-connector-row"
           role="status"
-          style={{ alignItems: "center", gap: 8 }}
+          style={{ alignItems: "flex-start", gap: 8 }}
         >
           <span
             className="inspector-connector-row__hint"
@@ -347,18 +314,11 @@ export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: Bo
           </span>
           <button
             type="button"
-            className="inspector-connector-action jelly-pressable"
-            style={{
-              borderRadius: 999,
-              padding: "4px 10px",
-              background: "var(--action)",
-              color: "var(--action-ink, #ffffff)",
-              fontWeight: 600,
-            }}
+            className="inspector-connector-action"
             onClick={onOpenConnectors}
           >
             <span>Allow</span>
-            <ChevronRight size={13} strokeWidth={1.6} aria-hidden="true" />
+            <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       )}

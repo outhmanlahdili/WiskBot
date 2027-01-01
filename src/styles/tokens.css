@@ -1,77 +1,53 @@
 :root {
   color-scheme: light;
 
-  /* Typography — Made of Jelly (bundled @fontsource-variable/dm-sans, CSP font-src 'self' data:) */
-  --font-display: "DM Sans Variable", "DM Sans", system-ui, sans-serif;
-  --font-sans: "DM Sans Variable", "DM Sans", system-ui, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-  --tracking-tight: -0.02em;
-  --tracking-heading: -0.03em;
-  --tracking-display: -0.043em;
+  --font-display: "Figtree Variable", "Figtree", sans-serif;
+  --font-sans: "Inter Variable", "Inter", sans-serif;
 
-  /* Made of Jelly Brand Action Accent */
-  --action: #ff466a;
-  --action-hover: #ff2e58;
-  --action-soft: rgba(255, 70, 106, 0.14);
-  --action-ink: #ffffff;
+  /* WiskBot Brand Accents */
+  --brand-forest: #063d00;
+  --brand-forest-hover: #0a5202;
+  --brand-forest-deep: #042900;
+  --brand-emerald: #4d9f46;
+  --brand-emerald-ink: #2a6925;
+  --brand-emerald-soft: rgba(77, 159, 70, 0.12);
 
-  /* Legacy brand aliases mapped to --action so no green competes on primary CTAs/focus */
-  --brand-forest: var(--action);
-  --brand-forest-hover: var(--action-hover);
-  --brand-forest-deep: #d6284d;
-  --brand-emerald: var(--action);
-  --brand-emerald-ink: #c92045;
-  --brand-emerald-soft: var(--action-soft);
+  /* Light Neutral Ramp — Crisp Neutral Paper */
+  --bg-rail: #ebebed;
+  --bg-sidebar: #f4f4f6;
+  --bg-canvas: #ffffff;
+  --bg-inspector: #f4f4f6;
+  --bg-surface: #ffffff;
+  --bg-bubble: #f2f2f4;
+  --bg-surface-hover: #e9e9ec;
+  --bg-surface-active: #e0e0e4;
+  --bg-input: #ffffff;
+  --bg-code: #f0f0f2;
+  --bg-code-inset: #e8e8eb;
+  --code-inset-border: rgba(24, 24, 27, 0.08);
 
-  /* Layered Recessed-to-Elevated Neutral Ramp — Light */
-  --paper: #ffffff;
-  --faint: #f2f2f5;
-  --hover: #ebebef;
-  --line: #e7e7ec;
-  --ink: #1c1c21;
-  --sub: #6c6c75;
-  --control-gray: color-mix(in srgb, var(--ink) 5%, var(--paper));
-  --jelly-fill: var(--paper);
-  --jelly-ink: var(--ink);
-  --jelly-hover: var(--paper);
+  --bg-card-subtle: rgba(24, 24, 27, 0.028);
+  --bg-card-hover: rgba(24, 24, 27, 0.05);
+  --bg-control-active: rgba(24, 24, 27, 0.075);
+  --bg-pill-subtle: rgba(24, 24, 27, 0.04);
+  --bg-pill-hover: rgba(24, 24, 27, 0.065);
+  --focus-ring-soft: rgba(57, 129, 51, 0.16);
 
-  /* Floating Shell & Semantic Surface Aliases — Light */
-  --bg-stage: var(--faint);
-  --bg-rail: var(--paper);
-  --bg-sidebar: var(--paper);
-  --bg-canvas: var(--paper);
-  --bg-inspector: var(--paper);
-  --bg-surface: var(--paper);
-  --bg-bubble: var(--faint);
-  --bg-surface-hover: var(--hover);
-  --bg-surface-active: var(--hover);
-  --bg-input: var(--paper);
-  --bg-code: var(--faint);
-  --bg-code-inset: var(--control-gray);
-  --code-inset-border: rgba(28, 28, 33, 0.07);
+  --text-primary: #141416;
+  --text-secondary: #48484e;
+  --text-muted: #5e5e66;
+  --text-on-brand: #ffffff;
 
-  --bg-card-subtle: rgba(28, 28, 33, 0.028);
-  --bg-card-hover: rgba(28, 28, 33, 0.05);
-  --bg-control-active: rgba(28, 28, 33, 0.075);
-  --bg-pill-subtle: rgba(28, 28, 33, 0.04);
-  --bg-pill-hover: rgba(28, 28, 33, 0.065);
-  --focus-ring-soft: rgba(255, 70, 106, 0.18);
-
-  --text-primary: var(--ink);
-  --text-secondary: var(--sub);
-  --text-muted: var(--sub);
-  --text-on-brand: var(--action-ink);
-
-  --border-subtle: var(--line);
-  --border-strong: rgba(28, 28, 33, 0.14);
-  --border-focus: var(--action);
+  --border-subtle: rgba(24, 24, 27, 0.08);
+  --border-strong: rgba(24, 24, 27, 0.15);
+  --border-focus: #398133;
 
   --thinking-base: var(--text-secondary);
-  --thinking-sheen: var(--ink);
+  --thinking-sheen: #141416;
 
   /* Syntax Highlighting — Light (on --bg-code / --bg-code-inset) */
-  --syntax-comment: #6c6c75;
-  --syntax-keyword: #c92045;
+  --syntax-comment: #5e5e66;
+  --syntax-keyword: #063d00;
   --syntax-string: #854d0e;
   --syntax-number: #1d4e89;
   --syntax-tag: #1f5f1a;
@@ -87,117 +63,82 @@
   --warning-border: rgba(133, 77, 14, 0.25);
   --status-warn-dot: #b45309;
   --status-danger-dot: #c82333;
-  --success-text: #166534;
-  --success-bg: #eef7f1;
-  --success-border: rgba(22, 101, 52, 0.22);
+  --success-text: #063d00;
+  --success-bg: #eef6ec;
+  --success-border: rgba(77, 159, 70, 0.28);
   --info-text: #1d4e89;
   --info-bg: #f1f6fc;
   --info-border: rgba(29, 78, 137, 0.20);
 
-  --toast-bg: linear-gradient(180deg, #ffffff 0%, #f7f7f9 100%);
+  --toast-bg: linear-gradient(180deg, #ffffff 0%, #f7f7f8 100%);
   --toast-success-bg: var(--toast-bg);
   --toast-error-bg: var(--toast-bg);
-  --toast-rim: rgba(28, 28, 33, 0.08);
-  --toast-shadow: var(--shadow-popover), var(--hairline-inset);
+  --toast-rim: rgba(24, 24, 27, 0.11);
+  --toast-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), inset 0 -1px 0 rgba(24, 24, 27, 0.05), 0 8px 24px rgba(14, 14, 16, 0.12), 0 2px 6px rgba(14, 14, 16, 0.06);
   --popup-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --overlay-backdrop: rgba(14, 16, 24, 0.52);
+  --overlay-backdrop: rgba(14, 14, 16, 0.42);
 
-  /* Spatial Rhythm & Concentric Radii */
-  --gap: 12px;
-  --edge: clamp(16px, 1.55vw, 34px);
-  --radius-sm: 10px;
-  --radius-md: 16px;
-  --radius-lg: 20px;
-  --radius-stage: 28px;
-  --radius-panel: 20px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-panel: 16px;
   --radius-pill: 999px;
 
-  /* Elevation & Hairline — Light */
-  --hairline-inset: inset 0 0 0 1px rgba(28, 28, 33, 0.06);
-  --shadow-shell: 0 1px 2px rgba(22, 22, 42, 0.03), 0 4px 14px rgba(22, 22, 42, 0.04), inset 0 0 0 1px rgba(22, 22, 42, 0.05);
-  --shadow-stage-item: 0 1px 2px rgba(20, 20, 24, 0.04), 0 4px 12px -4px rgba(20, 20, 24, 0.06);
-  --shadow-card: 0 1px 2px rgba(20, 20, 24, 0.04), 0 8px 20px -8px rgba(20, 20, 24, 0.08);
-  --shadow-popover: 0 4px 12px -2px rgba(20, 20, 24, 0.08), 0 16px 36px -8px rgba(20, 20, 24, 0.14);
-  --shadow-modal: 0 8px 24px -4px rgba(14, 16, 24, 0.10), 0 28px 64px -12px rgba(14, 16, 24, 0.18);
-  --shadow-toast: var(--shadow-popover);
+  --shadow-modal: 0 16px 40px rgba(14, 14, 16, 0.12), 0 2px 8px rgba(14, 14, 16, 0.04);
+  --shadow-toast: 0 8px 24px rgba(14, 14, 16, 0.10), 0 1px 3px rgba(14, 14, 16, 0.05);
 
-  /* Tactile Bevel & Emboss — Light */
-  --tactile-track-bg: var(--faint);
-  --tactile-track-border: rgba(28, 28, 33, 0.07);
-  --tactile-track-shadow: inset 0 1px 2px rgba(28, 28, 33, 0.06), 0 1px 0 rgba(255, 255, 255, 0.72);
+  /* Tactile Bevel & Emboss — Light (Matte-Satin Paper) */
+  --tactile-track-bg: #e8e8eb;
+  --tactile-track-border: rgba(24, 24, 27, 0.08);
+  --tactile-track-shadow: inset 0 1px 2px rgba(24, 24, 27, 0.07), 0 1px 0 rgba(255, 255, 255, 0.72);
 
-  --tactile-raised-bg: linear-gradient(180deg, #ffffff 0%, #f6f6f8 100%);
-  --tactile-raised-bg-hover: linear-gradient(180deg, #ffffff 0%, #efeff2 100%);
-  --tactile-raised-bg-pressed: linear-gradient(180deg, #ebebef 0%, #f4f4f6 100%);
-  --tactile-raised-border: rgba(28, 28, 33, 0.10);
-  --tactile-raised-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(28, 28, 33, 0.05), 0 1px 2px rgba(28, 28, 33, 0.07), 0 1px 4px rgba(28, 28, 33, 0.04);
-  --tactile-raised-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(28, 28, 33, 0.06), 0 2px 4px rgba(28, 28, 33, 0.09), 0 1px 2px rgba(28, 28, 33, 0.05);
-  --tactile-raised-shadow-pressed: inset 0 1px 2px rgba(28, 28, 33, 0.10), inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+  --tactile-raised-bg: linear-gradient(180deg, #ffffff 0%, #f6f6f7 100%);
+  --tactile-raised-bg-hover: linear-gradient(180deg, #ffffff 0%, #efeff1 100%);
+  --tactile-raised-bg-pressed: linear-gradient(180deg, #ededf0 0%, #f5f5f7 100%);
+  --tactile-raised-border: rgba(24, 24, 27, 0.11);
+  --tactile-raised-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(24, 24, 27, 0.05), 0 1px 2px rgba(24, 24, 27, 0.08), 0 1px 4px rgba(24, 24, 27, 0.04);
+  --tactile-raised-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(24, 24, 27, 0.06), 0 2px 4px rgba(24, 24, 27, 0.10), 0 1px 2px rgba(24, 24, 27, 0.05);
+  --tactile-raised-shadow-pressed: inset 0 1px 2px rgba(24, 24, 27, 0.10), inset 0 -1px 0 rgba(255, 255, 255, 0.55);
 
-  --tactile-primary-bg: var(--action);
-  --tactile-primary-bg-hover: var(--action-hover);
-  --tactile-primary-bg-pressed: #e62650;
-  --tactile-primary-fg: var(--action-ink);
-  --tactile-primary-border: transparent;
-  --tactile-primary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 6px rgba(255, 70, 106, 0.28);
-  --tactile-primary-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 10px rgba(255, 70, 106, 0.34);
-  --tactile-primary-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+  --tactile-primary-bg: linear-gradient(180deg, #0c5804 0%, #063d00 100%);
+  --tactile-primary-bg-hover: linear-gradient(180deg, #106707 0%, #094b02 100%);
+  --tactile-primary-bg-pressed: linear-gradient(180deg, #053200 0%, #084802 100%);
+  --tactile-primary-fg: #ffffff;
+  --tactile-primary-border: #053300;
+  --tactile-primary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.28), 0 1px 2px rgba(6, 61, 0, 0.24), 0 2px 4px rgba(6, 61, 0, 0.10);
+  --tactile-primary-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(0, 0, 0, 0.30), 0 2px 5px rgba(6, 61, 0, 0.28);
+  --tactile-primary-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 -1px 0 rgba(255, 255, 255, 0.08);
 
   --tactile-danger-bg: linear-gradient(180deg, #fff5f4 0%, #fce8e6 100%);
   --tactile-danger-bg-hover: linear-gradient(180deg, #ffecea 0%, #f9dcd9 100%);
   --tactile-danger-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 -1px 0 rgba(180, 35, 24, 0.08), 0 1px 2px rgba(180, 35, 24, 0.08);
   --tactile-danger-shadow-pressed: inset 0 1px 2px rgba(180, 35, 24, 0.14);
 
-  /* Made of Jelly Motion Curves */
-  --spring: cubic-bezier(0.2, 1.38, 0.35, 1);
-  --soft: cubic-bezier(0.22, 0.82, 0.26, 1);
-  --snap: cubic-bezier(0.25, 1.32, 0.35, 1);
-  --spring-linear: linear(0 0%, 0.25 7%, 0.72 16%, 1.03 26%, 1.145 35%, 1.09 45%, 0.984 61%, 0.975 69%, 1.005 87%, 1 100%);
-  --ease-out: var(--soft);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Made of Jelly Brand Action Accent — Dark */
-  --action: #ff466a;
-  --action-hover: #ff2e58;
-  --action-soft: rgba(255, 70, 106, 0.14);
-  --action-ink: #ffffff;
+  --brand-forest: #4d9f46;
+  --brand-forest-hover: #5eb156;
+  --brand-forest-deep: #063d00;
+  --brand-emerald: #5cc26c;
+  --brand-emerald-ink: #5cc26c;
+  --brand-emerald-soft: rgba(92, 194, 108, 0.14);
 
-  /* Legacy brand aliases mapped to --action */
-  --brand-forest: var(--action);
-  --brand-forest-hover: var(--action-hover);
-  --brand-forest-deep: #d6284d;
-  --brand-emerald: var(--action);
-  --brand-emerald-ink: #ff6b89;
-  --brand-emerald-soft: var(--action-soft);
-
-  /* Layered Recessed-to-Elevated Neutral Ramp — Dark */
-  --paper: #121214;
-  --faint: #1c1c20;
-  --hover: #252529;
-  --line: #2d2d32;
-  --ink: #fafafa;
-  --sub: #abaab2;
-  --control-gray: color-mix(in srgb, var(--ink) 6%, var(--paper));
-  --jelly-fill: var(--paper);
-  --jelly-ink: var(--ink);
-  --jelly-hover: var(--paper);
-
-  /* Floating Shell & Semantic Surface Aliases — Dark */
-  --bg-stage: var(--faint);
-  --bg-rail: var(--paper);
-  --bg-sidebar: var(--paper);
-  --bg-canvas: var(--paper);
-  --bg-inspector: var(--paper);
-  --bg-surface: var(--paper);
-  --bg-bubble: var(--faint);
-  --bg-surface-hover: var(--hover);
-  --bg-surface-active: var(--hover);
-  --bg-input: var(--paper);
-  --bg-code: var(--faint);
-  --bg-code-inset: var(--control-gray);
+  /* Dark Neutral Ramp — Pure Charcoal / Graphite */
+  --bg-rail: #09090a;
+  --bg-sidebar: #0e0e0f;
+  --bg-canvas: #111113;
+  --bg-inspector: #0e0e0f;
+  --bg-surface: #151517;
+  --bg-bubble: #1a1a1d;
+  --bg-surface-hover: #202024;
+  --bg-surface-active: #27272c;
+  --bg-input: #131315;
+  --bg-code: #0b0b0c;
+  --bg-code-inset: #111113;
   --code-inset-border: rgba(255, 255, 255, 0.07);
 
   --bg-card-subtle: rgba(255, 255, 255, 0.032);
@@ -205,24 +146,24 @@
   --bg-control-active: rgba(255, 255, 255, 0.085);
   --bg-pill-subtle: rgba(255, 255, 255, 0.045);
   --bg-pill-hover: rgba(255, 255, 255, 0.075);
-  --focus-ring-soft: rgba(255, 70, 106, 0.18);
-  --glass-composer-tint: var(--paper);
+  --focus-ring-soft: rgba(92, 194, 108, 0.18);
+  --glass-composer-tint: #151517;
 
-  --text-primary: var(--ink);
-  --text-secondary: var(--sub);
-  --text-muted: var(--sub);
-  --text-on-brand: var(--action-ink);
+  --text-primary: #f0f0f2;
+  --text-secondary: #a8a8b0;
+  --text-muted: #8f8f99;
+  --text-on-brand: #091408;
 
-  --border-subtle: var(--line);
+  --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.15);
-  --border-focus: var(--action);
+  --border-focus: #5cc26c;
 
   --thinking-base: var(--text-secondary);
-  --thinking-sheen: var(--ink);
+  --thinking-sheen: #f0f0f2;
 
   /* Syntax Highlighting — Dark (on --bg-code / --bg-code-inset) */
-  --syntax-comment: #85858f;
-  --syntax-keyword: #ff7b96;
+  --syntax-comment: #808088;
+  --syntax-keyword: #6ad079;
   --syntax-string: #e8b86d;
   --syntax-number: #7cc4fa;
   --syntax-tag: #74d482;
@@ -245,26 +186,21 @@
   --info-bg: rgba(56, 152, 236, 0.14);
   --info-border: rgba(124, 196, 250, 0.26);
 
-  --toast-bg: linear-gradient(180deg, #1d1d21 0%, #161619 100%);
+  --toast-bg: linear-gradient(180deg, #1d1d20 0%, #161618 100%);
   --toast-success-bg: var(--toast-bg);
   --toast-error-bg: var(--toast-bg);
-  --toast-rim: rgba(255, 255, 255, 0.12);
-  --toast-shadow: var(--shadow-popover), var(--hairline-inset);
+  --toast-rim: rgba(255, 255, 255, 0.13);
+  --toast-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.56), 0 2px 6px rgba(0, 0, 0, 0.36);
   --popup-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --overlay-backdrop: rgba(0, 0, 0, 0.64);
 
-  /* Elevation & Hairline — Dark */
-  --hairline-inset: inset 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --shadow-shell: 0 6px 24px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.065);
-  --shadow-stage-item: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 16px -4px rgba(0, 0, 0, 0.38);
-  --shadow-card: 0 2px 4px rgba(0, 0, 0, 0.36), 0 10px 24px -8px rgba(0, 0, 0, 0.48);
-  --shadow-popover: 0 6px 16px -2px rgba(0, 0, 0, 0.48), 0 20px 44px -8px rgba(0, 0, 0, 0.62);
-  --shadow-modal: 0 12px 28px -4px rgba(0, 0, 0, 0.56), 0 32px 72px -12px rgba(0, 0, 0, 0.72);
-  --shadow-toast: var(--shadow-popover);
+  --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-toast: 0 12px 28px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.06);
 
-  /* Tactile Bevel & Emboss — Dark */
-  --tactile-track-bg: var(--faint);
-  --tactile-track-border: rgba(255, 255, 255, 0.07);
-  --tactile-track-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.46), 0 1px 0 rgba(255, 255, 255, 0.035);
+  /* Tactile Bevel & Emboss — Dark (Matte-Satin Graphite) */
+  --tactile-track-bg: #0b0b0d;
+  --tactile-track-border: rgba(255, 255, 255, 0.08);
+  --tactile-track-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.52), 0 1px 0 rgba(255, 255, 255, 0.035);
 
   --tactile-raised-bg: linear-gradient(180deg, #222226 0%, #19191c 100%);
   --tactile-raised-bg-hover: linear-gradient(180deg, #28282d 0%, #1f1f23 100%);
@@ -274,158 +210,17 @@
   --tactile-raised-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(0, 0, 0, 0.45), 0 2px 5px rgba(0, 0, 0, 0.52);
   --tactile-raised-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.52), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
 
-  --tactile-primary-bg: var(--action);
-  --tactile-primary-bg-hover: var(--action-hover);
-  --tactile-primary-bg-pressed: #e62650;
-  --tactile-primary-fg: var(--action-ink);
-  --tactile-primary-border: transparent;
-  --tactile-primary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 8px rgba(255, 70, 106, 0.32);
-  --tactile-primary-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 12px rgba(255, 70, 106, 0.40);
-  --tactile-primary-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.36);
+  --tactile-primary-bg: linear-gradient(180deg, #1f591c 0%, #154213 100%);
+  --tactile-primary-bg-hover: linear-gradient(180deg, #266823 0%, #1b4f18 100%);
+  --tactile-primary-bg-pressed: linear-gradient(180deg, #123910 0%, #194b16 100%);
+  --tactile-primary-fg: #f2faf1;
+  --tactile-primary-border: rgba(106, 208, 121, 0.32);
+  --tactile-primary-shadow: inset 0 1px 0 rgba(190, 245, 194, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.50), 0 2px 6px rgba(6, 61, 0, 0.28);
+  --tactile-primary-shadow-hover: inset 0 1px 0 rgba(200, 248, 204, 0.28), inset 0 -1px 0 rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.54);
+  --tactile-primary-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.50), inset 0 -1px 0 rgba(190, 245, 194, 0.08);
 
   --tactile-danger-bg: linear-gradient(180deg, rgba(229, 72, 77, 0.22) 0%, rgba(229, 72, 77, 0.13) 100%);
   --tactile-danger-bg-hover: linear-gradient(180deg, rgba(229, 72, 77, 0.29) 0%, rgba(229, 72, 77, 0.18) 100%);
   --tactile-danger-shadow: inset 0 1px 0 rgba(255, 185, 185, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.35);
   --tactile-danger-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.42);
-}
-
-/* Made of Jelly Structural Helpers */
-.jx-shell {
-  background: var(--paper);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-shell);
-}
-
-.jx-face {
-  background: var(--faint);
-  border-radius: 18px;
-  box-shadow: var(--hairline-inset);
-}
-
-.jx-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border-radius: 14px;
-  transition: background-color 180ms var(--soft), transform 280ms var(--spring);
-}
-
-.jx-row:hover {
-  background: var(--hover);
-}
-
-.jx-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
-  background: var(--paper);
-  box-shadow: var(--hairline-inset);
-  color: var(--ink);
-  flex-shrink: 0;
-}
-
-.jx-end {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.jx-num {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--sub);
-}
-
-.jx-mono {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.jx-badge-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius-pill);
-  background: var(--action);
-  color: var(--action-ink);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Made of Jelly Motion & Typographic Utilities */
-.jelly-spring {
-  transition-timing-function: var(--spring);
-  transition-duration: 380ms;
-  transition-property: transform, opacity, background-color, box-shadow, color, border-color;
-}
-
-.jelly-snap {
-  transition-timing-function: var(--snap);
-  transition-duration: 240ms;
-  transition-property: transform, opacity, background-color, box-shadow, color, border-color;
-}
-
-.jelly-pressable {
-  transition:
-    transform 320ms var(--spring),
-    background-color 180ms var(--soft),
-    box-shadow 220ms var(--soft),
-    color 160ms var(--soft),
-    opacity 160ms var(--soft);
-  transform-origin: center center;
-}
-
-.jelly-pressable:active:not(:disabled) {
-  transform: scale(0.95, 0.9);
-  transition-duration: 75ms;
-  transition-timing-function: var(--soft);
-}
-
-.jelly-mascot {
-  transition: transform 420ms var(--spring);
-  transform-origin: center bottom;
-  will-change: transform;
-}
-
-.jelly-mascot:hover {
-  transform: translateY(-2px) scale(1.06, 0.96);
-}
-
-.jelly-mascot:active {
-  transform: scale(0.94, 0.88);
-  transition-duration: 75ms;
-  transition-timing-function: var(--soft);
-}
-
-.jx-tabular {
-  font-variant-numeric: tabular-nums;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-
-  .jelly-pressable:active:not(:disabled),
-  .jelly-mascot:hover,
-  .jelly-mascot:active {
-    transform: none !important;
-  }
 }
