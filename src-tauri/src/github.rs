@@ -1,13 +1,18 @@
 //! Desktop-only GitHub watcher. Review lives on disk, never in the model tool loop.
+use crate::local_inference::resolve_effective_model;
 use crate::AppState;
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wiskbot_core::{
     storage::{read_optional_string_bounded, with_file_lock, write_string_safely},
-    ApprovalOutcome, AuditEntry, BotConfig, ChatRole, ExecutionTarget, ProviderMessage,
-    ProviderRequestConfig, ToolRiskLevel,
+    validate_bot_id, ApprovalOutcome, AuditEntry, BotConfig, ChatRole, ExecutionTarget,
+    ProviderMessage, ProviderRequestConfig, ToolRiskLevel,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -143,30 +148,135 @@ fn validate(repo: &str) -> Result<()> {
     Ok(())
 }
 
-fn load(dir: &Path) -> Result<Option<Watch>> {
-    let raw = read_optional_string_bounded(&dir.join("github.json"), 256 * 1024)
-        .map_err(|e| e.to_string())?;
+fn load_path(file: &Path) -> Result<Option<Watch>> {
+    let raw = read_optional_string_bounded(file, 256 * 1024).map_err(|e| e.to_string())?;
     let watch: Option<Watch> = serde_json::from_str(raw.as_deref().unwrap_or("null"))
-        .map_err(|_| "Invalid github.json. Repair it before continuing.")?;
+        .map_err(|_| format!("Invalid {}. Repair it before continuing.", file.display()))?;
     if let Some(w) = &watch {
         validate(&w.repo)?;
     }
     Ok(watch)
 }
 
-// Compare the entire review under a cross-process lock. Never hold it over HTTP.
-fn replace(dir: &Path, expected: Option<&Watch>, next: Option<&Watch>) -> Result<()> {
+fn replace_path(
+    file: &Path,
+    lock: &Path,
+    expected: Option<&Watch>,
+    next: Option<&Watch>,
+) -> Result<()> {
     let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
-    with_file_lock(&dir.join("github.lock"), || {
-        let current = load(dir).map_err(wiskbot_core::CoreError::Validation)?;
+    with_file_lock(lock, || {
+        let current = load_path(file).map_err(wiskbot_core::CoreError::Validation)?;
         if current.as_ref() != expected {
             return Err(wiskbot_core::CoreError::Validation(
                 "GitHub review changed. Refresh and review again.".into(),
             ));
         }
-        write_string_safely(&dir.join("github.json"), &json)
+        write_string_safely(file, &json)
     })
     .map_err(|e| e.to_string())
+}
+
+fn load(dir: &Path) -> Result<Option<Watch>> {
+    if let Some(legacy) = load_path(&dir.join("github.json"))? {
+        return Ok(Some(legacy));
+    }
+    Ok(load_all_watches(dir)?.into_iter().next())
+}
+
+// Compare the entire review under a cross-process lock. Never hold it over HTTP.
+#[cfg(test)]
+fn replace(dir: &Path, expected: Option<&Watch>, next: Option<&Watch>) -> Result<()> {
+    replace_path(&dir.join("github.json"), &dir.join("github.lock"), expected, next)
+}
+
+fn bot_watch_paths(data_dir: &Path, bot_id: &str) -> Result<(PathBuf, PathBuf)> {
+    validate_bot_id(bot_id).map_err(|e| e.to_string())?;
+    let bot_dir = data_dir.join("bots").join(bot_id);
+    Ok((
+        bot_dir.join("github_watch.json"),
+        bot_dir.join("github_watch.lock"),
+    ))
+}
+
+fn load_legacy_watch(data_dir: &Path) -> Result<Option<Watch>> {
+    let legacy_watch = data_dir.join("github_watch.json");
+    if legacy_watch.exists() {
+        if let Some(w) = load_path(&legacy_watch)? {
+            return Ok(Some(w));
+        }
+    }
+    let legacy_github = data_dir.join("github.json");
+    if legacy_github.exists() {
+        return load_path(&legacy_github);
+    }
+    Ok(None)
+}
+
+/// Loads a bot's GitHub watch from `bots/<id>/github_watch.json`.
+/// Falls back to reading and copying legacy `data_dir/github_watch.json` or `data_dir/github.json`
+/// while preserving the legacy file intact.
+pub(crate) fn load_for_bot(data_dir: &Path, bot_id: &str) -> Result<Option<Watch>> {
+    let (file, lock) = bot_watch_paths(data_dir, bot_id)?;
+    if file.exists() {
+        return load_path(&file);
+    }
+    if let Some(legacy) = load_legacy_watch(data_dir)? {
+        if legacy.bot == bot_id {
+            if let Some(parent) = file.parent() {
+                if parent.is_dir() {
+                    let _ = replace_path(&file, &lock, None, Some(&legacy));
+                }
+            }
+            return Ok(Some(legacy));
+        }
+    }
+    Ok(None)
+}
+
+fn load_all_watches(data_dir: &Path) -> Result<Vec<Watch>> {
+    let mut by_bot: BTreeMap<String, Watch> = BTreeMap::new();
+    let bots_root = data_dir.join("bots");
+    if let Ok(entries) = std::fs::read_dir(&bots_root) {
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if validate_bot_id(&name).is_err() {
+                continue;
+            }
+            let file = entry.path().join("github_watch.json");
+            if file.exists() {
+                if let Some(w) = load_path(&file)? {
+                    by_bot.insert(name, w);
+                }
+            }
+        }
+    }
+    if let Some(legacy) = load_legacy_watch(data_dir)? {
+        if validate_bot_id(&legacy.bot).is_ok() && !by_bot.contains_key(&legacy.bot) {
+            if let Ok((file, lock)) = bot_watch_paths(data_dir, &legacy.bot) {
+                if file.parent().is_some_and(Path::is_dir) && !file.exists() {
+                    let _ = replace_path(&file, &lock, None, Some(&legacy));
+                }
+            }
+            by_bot.insert(legacy.bot.clone(), legacy);
+        }
+    }
+    Ok(by_bot.into_values().collect())
+}
+
+fn replace_for_bot(
+    data_dir: &Path,
+    bot_id: &str,
+    expected: Option<&Watch>,
+    next: Option<&Watch>,
+) -> Result<()> {
+    let (file, lock) = bot_watch_paths(data_dir, bot_id)?;
+    if !file.exists() && expected.is_some() {
+        let _ = load_for_bot(data_dir, bot_id)?;
+    }
+    replace_path(&file, &lock, expected, next)
 }
 
 fn client() -> Result<Client> {
@@ -256,61 +366,8 @@ fn config(state: &AppState, bot: &str) -> Result<BotConfig> {
     Ok(cfg)
 }
 
-fn model(state: &AppState, cfg: BotConfig) -> Result<ProviderRequestConfig> {
-    let allow_cloud = crate::connectors::load_meta(&state.data_dir)
-        .map(|m| m.allow_cloud_models)
-        .unwrap_or(false);
-    let m = cfg.model;
-    let (url, key) = match m.provider.as_str() {
-        "ollama" | "lmstudio" => {
-            let custom = m
-                .base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or(state
-                    .provider_store
-                    .local_base_url(&m.provider)
-                    .map_err(|e| e.to_string())?);
-            let url =
-                wiskbot_core::resolve_and_validate_provider_url(&m.provider, custom.as_deref())
-                    .map_err(|e| e.to_string())?;
-            let parsed = reqwest::Url::parse(&url).map_err(|_| "Invalid local endpoint.")?;
-            if !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-                || m.model_id.to_ascii_lowercase().contains("cloud")
-            {
-                return Err("Use a local model on localhost.".into());
-            }
-            (Some(url), None)
-        }
-        "openrouter" if m.model_id == "openrouter/free" || allow_cloud => {
-            let key = crate::secrets::resolve_provider_secret("openrouter")
-                .map_err(|_| "Check OpenRouter key.")?
-                .0
-                .ok_or("Set your OpenRouter key.")?;
-            (None, Some(key))
-        }
-        provider if allow_cloud => {
-            let key = crate::secrets::resolve_provider_secret(provider)
-                .map_err(|_| format!("Check your {provider} API key."))?
-                .0;
-            let url = wiskbot_core::resolve_and_validate_provider_url(provider, m.base_url.as_deref())
-                .map_err(|e| e.to_string())?;
-            (Some(url), key)
-        }
-        _ => return Err("Choose Ollama, LM Studio, or openrouter/free — or enable cloud models in Settings → Connectors.".into()),
-    };
-    Ok(ProviderRequestConfig {
-        provider: m.provider,
-        api_format: None,
-        requires_api_key: None,
-        model_id: m.model_id,
-        base_url: url,
-        api_key: key,
-        temperature: 0.2,
-        reasoning_effort: m.reasoning_effort,
-    })
+async fn model(state: &AppState, cfg: &BotConfig) -> Result<ProviderRequestConfig> {
+    resolve_effective_model(state, cfg, false).await
 }
 
 async fn compose(req: ProviderRequestConfig, i: &Issue) -> Result<String> {
@@ -337,11 +394,7 @@ async fn compose(req: ProviderRequestConfig, i: &Issue) -> Result<String> {
     Ok(text.into())
 }
 
-async fn poll(state: &AppState) -> Result<()> {
-    let _guard = POLL.try_lock().map_err(|_| "Already checking GitHub.")?;
-    let Some(old) = load(&state.data_dir)? else {
-        return Ok(());
-    };
+async fn poll_one(state: &AppState, old: Watch) -> Result<()> {
     if old.access == Access::Off || old.draft.is_some() {
         return Ok(());
     }
@@ -350,7 +403,8 @@ async fn poll(state: &AppState) -> Result<()> {
         let cfg = config(state, &w.bot)?;
         let (high, next) = scan(&client()?, API, &w.repo, Some(w.cursor)).await?;
         if let Some(i) = next {
-            let body = compose(model(state, cfg)?, &i).await?;
+            let req = model(state, &cfg).await?;
+            let body = compose(req, &i).await?;
             w.cursor = i.number;
             w.draft = Some(Draft {
                 number: i.number,
@@ -368,15 +422,35 @@ async fn poll(state: &AppState) -> Result<()> {
         Ok(_) => format!("Checked {} UTC", chrono::Utc::now().format("%H:%M")),
         Err(e) => e.clone(),
     };
-    replace(&state.data_dir, Some(&old), Some(&w))?;
+    replace_for_bot(&state.data_dir, &w.bot, Some(&old), Some(&w))?;
     result
+}
+
+async fn poll(state: &AppState, only_bot: Option<&str>) -> Result<()> {
+    let _guard = POLL.try_lock().map_err(|_| "Already checking GitHub.")?;
+    let watches = match only_bot {
+        Some(bot_id) => load_for_bot(&state.data_dir, bot_id)?.into_iter().collect(),
+        None => load_all_watches(&state.data_dir)?,
+    };
+    let mut first_err = None;
+    for old in watches {
+        if let Err(err) = poll_one(state, old).await {
+            if first_err.is_none() {
+                first_err = Some(err);
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn start(app: AppHandle) {
     let stop = app.state::<AppState>().scheduler.shutdown.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            let _ = poll(&app.state::<AppState>()).await;
+            let _ = poll(&app.state::<AppState>(), None).await;
             let _ = app.emit("github-changed", ());
             tokio::select! {_=stop.cancelled()=>break,_=tokio::time::sleep(Duration::from_secs(300))=>{}}
         }
@@ -390,7 +464,7 @@ pub struct WatchStatus {
     pub has_token: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct ReviewSummary {
     pub(crate) bot_id: String,
     pub(crate) repo: String,
@@ -398,8 +472,29 @@ pub(crate) struct ReviewSummary {
     pub(crate) title: String,
 }
 
+#[allow(dead_code)]
 pub(crate) fn pending_review(data_dir: &Path) -> Result<Option<ReviewSummary>> {
-    Ok(load(data_dir)?
+    for watch in load_all_watches(data_dir)? {
+        if watch.access == Access::Off {
+            continue;
+        }
+        if let Some(draft) = watch.draft {
+            return Ok(Some(ReviewSummary {
+                bot_id: watch.bot,
+                repo: watch.repo,
+                number: draft.number,
+                title: draft.title,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn pending_review_for_bot(
+    data_dir: &Path,
+    bot_id: &str,
+) -> Result<Option<ReviewSummary>> {
+    Ok(load_for_bot(data_dir, bot_id)?
         .filter(|watch| watch.access != Access::Off)
         .and_then(|watch| {
             watch.draft.map(|draft| ReviewSummary {
@@ -412,12 +507,31 @@ pub(crate) fn pending_review(data_dir: &Path) -> Result<Option<ReviewSummary>> {
 }
 
 #[tauri::command]
-pub fn github_status(state: State<'_, AppState>) -> Result<Option<WatchStatus>> {
-    let Some(watch) = load(&state.data_dir)? else {
+pub fn github_status(
+    state: State<'_, AppState>,
+    bot: Option<String>,
+) -> Result<Option<WatchStatus>> {
+    let watch = match bot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(bot_id) => load_for_bot(&state.data_dir, bot_id)?,
+        None => load_all_watches(&state.data_dir)?.into_iter().next(),
+    };
+    let Some(watch) = watch else {
         return Ok(None);
     };
     let has_token = oauth::load_repo_or_account_token(&watch.repo).is_some();
     Ok(Some(WatchStatus { watch, has_token }))
+}
+
+#[tauri::command]
+pub fn github_status_all(state: State<'_, AppState>) -> Result<Vec<WatchStatus>> {
+    let watches = load_all_watches(&state.data_dir)?;
+    Ok(watches
+        .into_iter()
+        .map(|watch| {
+            let has_token = oauth::load_repo_or_account_token(&watch.repo).is_some();
+            WatchStatus { watch, has_token }
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -430,7 +544,7 @@ pub fn github_update_draft(
     if trimmed.is_empty() || trimmed.len() > 8000 {
         return Err("Draft reply must be between 1 and 8,000 characters.".into());
     }
-    let current = load(&state.data_dir)?
+    let current = load_for_bot(&state.data_dir, &review.bot)?
         .filter(|w| w == &review)
         .ok_or("Review changed. Refresh and try again.")?;
     let draft = current
@@ -444,7 +558,7 @@ pub fn github_update_draft(
     if let Some(d) = next.draft.as_mut() {
         d.body = trimmed.to_string();
     }
-    replace(&state.data_dir, Some(&current), Some(&next))?;
+    replace_for_bot(&state.data_dir, &current.bot, Some(&current), Some(&next))?;
     Ok(next)
 }
 
@@ -452,7 +566,7 @@ pub(crate) fn bot_github_capability(
     data_dir: &Path,
     bot_id: &str,
 ) -> Option<(String, bool, bool)> {
-    let watch = load(data_dir).ok()??;
+    let watch = load_for_bot(data_dir, bot_id).ok()??;
     if watch.bot != bot_id || watch.access == Access::Off {
         return None;
     }
@@ -680,8 +794,12 @@ pub(crate) async fn tool_comment_issue(
 }
 
 #[tauri::command]
-pub async fn github_check(state: State<'_, AppState>) -> Result<()> {
-    poll(&state).await
+pub async fn github_check(state: State<'_, AppState>, bot: Option<String>) -> Result<()> {
+    poll(
+        &state,
+        bot.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -695,13 +813,13 @@ pub async fn github_watch(
         if w.bot != bot || w.draft.is_some() {
             return Err("Resolve the current review first.".into());
         }
-        return replace(&state.data_dir, Some(&w), None);
+        return replace_for_bot(&state.data_dir, &bot, Some(&w), None);
     }
     validate(&repo)?;
     config(&state, &bot)?;
     let (cursor, _) = scan(&client()?, API, &repo, None).await?;
     let w = Watch {
-        bot,
+        bot: bot.clone(),
         access: Access::Off,
         repo,
         cursor,
@@ -709,11 +827,11 @@ pub async fn github_watch(
         draft: None,
         notice: "Ready to watch for new issues".into(),
     };
-    replace(&state.data_dir, None, Some(&w))
+    replace_for_bot(&state.data_dir, &bot, None, Some(&w))
 }
 
 #[tauri::command]
-pub fn github_set_access(
+pub async fn github_set_access(
     state: State<'_, AppState>,
     previous: Watch,
     access: Access,
@@ -722,16 +840,24 @@ pub fn github_set_access(
         return Err("Resolve the posting result in chat first.".into());
     }
     if access != Access::Off {
-        model(&state, config(&state, &previous.bot)?)?;
+        let cfg = config(&state, &previous.bot)?;
+        model(&state, &cfg).await?;
     }
     let mut next = previous.clone();
     next.access = access;
-    replace(&state.data_dir, Some(&previous), Some(&next))
+    replace_for_bot(&state.data_dir, &previous.bot, Some(&previous), Some(&next))
 }
 
 #[tauri::command]
-pub async fn github_test(state: State<'_, AppState>) -> Result<String> {
-    let w = load(&state.data_dir)?.ok_or("Connect a repository first.")?;
+pub async fn github_test(
+    state: State<'_, AppState>,
+    bot: Option<String>,
+) -> Result<String> {
+    let w = match bot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(bot_id) => load_for_bot(&state.data_dir, bot_id)?,
+        None => load_all_watches(&state.data_dir)?.into_iter().next(),
+    }
+    .ok_or("Connect a repository first.")?;
     let tok = oauth::load_repo_or_account_token(&w.repo);
     let authenticated = tok.is_some();
     let mut request = client()?.get(format!("{API}/{}/issues?per_page=1", w.repo));
@@ -757,8 +883,15 @@ fn entry(repo: &str) -> Result<keyring::Entry> {
 }
 
 #[tauri::command]
-pub fn github_posting_ready(state: State<'_, AppState>) -> Result<bool> {
-    let Some(watch) = load(&state.data_dir)? else {
+pub fn github_posting_ready(
+    state: State<'_, AppState>,
+    bot: Option<String>,
+) -> Result<bool> {
+    let watch = match bot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(bot_id) => load_for_bot(&state.data_dir, bot_id)?,
+        None => load_all_watches(&state.data_dir)?.into_iter().next(),
+    };
+    let Some(watch) = watch else {
         return Ok(false);
     };
     Ok(oauth::load_repo_or_account_token(&watch.repo).is_some())
@@ -799,8 +932,9 @@ fn audit(state: &AppState, w: &Watch, decision: ApprovalOutcome, status: &str) -
         .map_err(|e| e.to_string())
 }
 
-async fn post(
-    dir: &Path,
+async fn post_with_paths(
+    file: &Path,
+    lock: &Path,
     http: &Client,
     base: &str,
     w: &Watch,
@@ -829,9 +963,9 @@ async fn post(
         d.sending = true;
     }
     claimed.notice = "Posting or result unknown. Check GitHub before dismissing.".into();
-    replace(dir, Some(w), Some(&claimed))?;
+    replace_path(file, lock, Some(w), Some(&claimed))?;
     if let Err(error) = approved() {
-        replace(dir, Some(&claimed), Some(w))?;
+        replace_path(file, lock, Some(&claimed), Some(w))?;
         return Err(error);
     }
     let response = http
@@ -854,11 +988,32 @@ async fn post(
         }
         _ => return Err(claimed.notice),
     }
-    replace(dir, Some(&claimed), Some(&done))?;
+    replace_path(file, lock, Some(&claimed), Some(&done))?;
     Ok(done)
 }
 
-fn dismiss(dir: &Path, w: &Watch) -> Result<String> {
+#[cfg(test)]
+async fn post(
+    dir: &Path,
+    http: &Client,
+    base: &str,
+    w: &Watch,
+    token: &str,
+    approved: impl FnOnce() -> Result<()>,
+) -> Result<Watch> {
+    post_with_paths(
+        &dir.join("github.json"),
+        &dir.join("github.lock"),
+        http,
+        base,
+        w,
+        token,
+        approved,
+    )
+    .await
+}
+
+fn dismiss_with_paths(file: &Path, lock: &Path, w: &Watch) -> Result<String> {
     let d = w.draft.as_ref().ok_or("No pending review.")?;
     let mut next = w.clone();
     next.draft = None;
@@ -867,18 +1022,24 @@ fn dismiss(dir: &Path, w: &Watch) -> Result<String> {
     } else {
         "Draft rejected".into()
     };
-    replace(dir, Some(w), Some(&next))?;
+    replace_path(file, lock, Some(w), Some(&next))?;
     Ok(next.notice)
+}
+
+#[cfg(test)]
+fn dismiss(dir: &Path, w: &Watch) -> Result<String> {
+    dismiss_with_paths(&dir.join("github.json"), &dir.join("github.lock"), w)
 }
 
 #[tauri::command]
 pub async fn github_decide(state: State<'_, AppState>, review: Watch, approve: bool) -> Result<()> {
-    let w = load(&state.data_dir)?
+    let w = load_for_bot(&state.data_dir, &review.bot)?
         .filter(|w| w == &review)
         .ok_or("Review changed. Check again.")?;
+    let (file, lock) = bot_watch_paths(&state.data_dir, &w.bot)?;
     let d = w.draft.as_ref().ok_or("No pending review.")?;
     if !approve {
-        let notice = dismiss(&state.data_dir, &w)?;
+        let notice = dismiss_with_paths(&file, &lock, &w)?;
         return audit(&state, &w, ApprovalOutcome::Denied, &notice);
     }
     let http = client()?;
@@ -900,7 +1061,7 @@ pub async fn github_decide(state: State<'_, AppState>, review: Watch, approve: b
         let mut next = w.clone();
         next.draft = None;
         next.notice = "Matching comment found".into();
-        replace(&state.data_dir, Some(&w), Some(&next))?;
+        replace_path(&file, &lock, Some(&w), Some(&next))?;
         return audit(&state, &w, ApprovalOutcome::ApprovedOnce, &next.notice);
     }
     if w.access != Access::WritesAskFirst {
@@ -909,7 +1070,7 @@ pub async fn github_decide(state: State<'_, AppState>, review: Watch, approve: b
     config(&state, &w.bot)?;
     let token = oauth::load_repo_or_account_token(&w.repo)
         .ok_or("Save a GitHub token in Settings → Connectors first.")?;
-    let done = post(&state.data_dir, &http, API, &w, &token, || {
+    let done = post_with_paths(&file, &lock, &http, API, &w, &token, || {
         audit(&state, &w, ApprovalOutcome::ApprovedOnce, "approved")
     })
     .await?;
@@ -924,3 +1085,50 @@ pub mod oauth;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_github_watch_per_bot_preserving_legacy_file() {
+        let root = std::env::temp_dir().join(format!(
+            "wisk_gh_migrate_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let bot_dir = root.join("bots").join("wisk");
+        std::fs::create_dir_all(&bot_dir).unwrap();
+
+        let legacy_watch = Watch {
+            bot: "wisk".into(),
+            access: Access::ReadOnly,
+            repo: "octocat/hello-world".into(),
+            since: "2026-12-30T00:00:00Z".into(),
+            cursor: 42,
+            draft: None,
+            notice: "Ready".into(),
+        };
+        let legacy_path = root.join("github_watch.json");
+        let legacy_raw = serde_json::to_string_pretty(&legacy_watch).unwrap();
+        std::fs::write(&legacy_path, &legacy_raw).unwrap();
+
+        // Reading for bot migrates copy into bots/wisk/github_watch.json and keeps legacy intact.
+        let loaded = load_for_bot(&root, "wisk").unwrap().unwrap();
+        assert_eq!(loaded, legacy_watch);
+        assert!(bot_dir.join("github_watch.json").exists());
+        assert_eq!(std::fs::read_to_string(&legacy_path).unwrap(), legacy_raw);
+
+        // Unrelated bot does not see wisk's legacy watch.
+        assert!(load_for_bot(&root, "code").unwrap().is_none());
+
+        // Subsequent per-bot write updates bots/wisk/github_watch.json without touching legacy.
+        let mut updated = loaded.clone();
+        updated.cursor = 43;
+        replace_for_bot(&root, "wisk", Some(&loaded), Some(&updated)).unwrap();
+        assert_eq!(load_for_bot(&root, "wisk").unwrap().unwrap().cursor, 43);
+        assert_eq!(std::fs::read_to_string(&legacy_path).unwrap(), legacy_raw);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

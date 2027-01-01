@@ -389,10 +389,18 @@ export interface McpServerConfig {
   command: string;
   args: string[];
   env: Record<string, string>;
+  env_secret_keys?: string[];
   enabled: boolean;
   auto_approve_read_only: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface McpToolAnnotations {
+  read_only_hint?: boolean | null;
+  destructive_hint?: boolean | null;
+  idempotent_hint?: boolean | null;
+  open_world_hint?: boolean | null;
 }
 
 export interface McpToolInfo {
@@ -403,12 +411,15 @@ export interface McpToolInfo {
   description: string;
   input_schema: Record<string, unknown>;
   read_only_hint: boolean;
+  annotations?: McpToolAnnotations;
 }
 
 export interface McpServerSummary {
   config: McpServerConfig;
   discovered_tools: McpToolInfo[];
   running: boolean;
+  keyring_secret_keys?: string[];
+  legacy_plaintext_secret_keys?: string[];
 }
 
 export interface UpsertMcpServerRequest {
@@ -417,6 +428,7 @@ export interface UpsertMcpServerRequest {
   command: string;
   args: string[];
   env: Record<string, string>;
+  env_secret_keys?: string[];
   enabled: boolean;
   auto_approve_read_only: boolean;
 }
@@ -515,4 +527,86 @@ export interface ScheduleValidationResult {
   description: string;
   next_run_at: string | null;
   error: string | null;
+}
+
+export type ProposedActionKind =
+  | "open_chat"
+  | "draft_gmail_reply"
+  | "save_memory_note"
+  | "create_deliverable"
+  | "sandbox_check";
+
+export interface ProposedAction {
+  kind: ProposedActionKind;
+  target: string;
+  args: Record<string, unknown>;
+}
+
+export type ProposalOutcomeStatus = "executed" | "failed" | "stale" | "dismissed";
+
+export interface ProposalOutcome {
+  status: ProposalOutcomeStatus;
+  message: string;
+  at: string;
+  detail?: string | null;
+}
+
+export interface InitiativeDecisionResponse {
+  status: string;
+  message: string;
+  outcome?: ProposalOutcome | null;
+  open_chat_prompt?: string | null;
+  deliverable_path?: string | null;
+}
+
+export interface GmailDraftSendResult {
+  sent_id: string;
+  to: string;
+  subject: string;
+  thread_id: string | null;
+  message: string;
+}
+
+export interface SandboxFileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  is_symlink?: boolean;
+}
+
+export interface SandboxFileListResponse {
+  path: string;
+  entries: SandboxFileEntry[];
+  truncated?: boolean;
+}
+
+export interface SandboxFileReadResponse {
+  path: string;
+  size: number;
+  truncated: boolean;
+  is_binary: boolean;
+  content: string;
+  mime_hint: string;
+}
+
+export interface SandboxExportResponse {
+  exported: boolean;
+  destination: string | null;
+  bytes: number;
+}
+
+export type SyncConflictResolution = "local" | "remote";
+
+export interface ResolveSyncConflictResponse {
+  bot_id: string;
+  file: string;
+  resolution: SyncConflictResolution;
+  new_sha256: string;
+  message: string;
+}
+
+export interface TavilyKeyStatus {
+  configured: boolean;
+  source: "keyring" | "env" | "none";
 }

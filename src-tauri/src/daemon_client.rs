@@ -7,17 +7,21 @@ use keyring::Entry;
 use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+use wiskbot_core::sandbox::{
+    validate_sandbox_rel_path, SandboxDirListing, SandboxFileContent, SandboxRemovalReport,
+    MAX_SANDBOX_READ_BYTES,
+};
 use wiskbot_core::validation::reject_symlink_or_reparse;
 use wiskbot_core::{
-    generate_daemon_token, read_daemon_connection_config, read_daemon_runtime_info,
-    read_daemon_token_file, remove_daemon_runtime_info_if_pid, validate_bot_id,
-    validate_daemon_token, validate_remote_daemon_url, validate_request_id,
-    write_daemon_token_file, ApprovalDecision, BotSyncPullResponse, BotSyncPushRequest,
-    BotSyncPushResponse, CoreError, DaemonConnectionMode, DaemonHealthResponse,
-    DaemonStatusResponse, ErrorPayload, QueuedApproval, ResolveQueuedApprovalRequest,
-    ResolveQueuedApprovalResponse, SyncBotMeta, ToolCall, TriggerRunRequest, TriggerRunResponse,
-    DAEMON_KEYRING_ACCOUNT, DAEMON_KEYRING_SERVICE, DAEMON_PORT_ENV,
-    DAEMON_REMOTE_KEYRING_ACCOUNT, DAEMON_REMOTE_TOKEN_ENV, DAEMON_TOKEN_ENV,
+    bot_config_sync_hash, generate_daemon_token, read_daemon_connection_config,
+    read_daemon_runtime_info, read_daemon_token_file, remove_daemon_runtime_info_if_pid,
+    sha256_hex, validate_bot_id, validate_daemon_token, validate_remote_daemon_url,
+    validate_request_id, write_daemon_token_file, ApprovalDecision, BotConfig,
+    BotSyncPullResponse, BotSyncPushRequest, BotSyncPushResponse, CoreError, DaemonConnectionMode,
+    DaemonHealthResponse, DaemonStatusResponse, ErrorPayload, QueuedApproval,
+    ResolveQueuedApprovalRequest, ResolveQueuedApprovalResponse, SyncBotMeta, ToolCall,
+    TriggerRunRequest, TriggerRunResponse, DAEMON_KEYRING_ACCOUNT, DAEMON_KEYRING_SERVICE,
+    DAEMON_PORT_ENV, DAEMON_REMOTE_KEYRING_ACCOUNT, DAEMON_REMOTE_TOKEN_ENV, DAEMON_TOKEN_ENV,
     DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT,
 };
 
@@ -320,11 +324,59 @@ pub async fn fetch_sync_bots(data_dir: &Path) -> Result<Vec<SyncBotMeta>, Daemon
     decode_response(resp).await
 }
 
-pub async fn pull_remote_bot_sync(
+#[allow(dead_code)]
+pub const SYNC_BOT_FILES: &[&str] = &["config.json", "SKILL.md", "MEMORY.md"];
+
+pub fn validate_sync_bot_file(file: &str) -> Result<&'static str, CoreError> {
+    match file {
+        "config.json" => Ok("config.json"),
+        "SKILL.md" => Ok("SKILL.md"),
+        "MEMORY.md" => Ok("MEMORY.md"),
+        _ => Err(CoreError::Validation(format!(
+            "Unsupported sync file '{file}'. Expected one of: config.json, SKILL.md, MEMORY.md."
+        ))),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum RemoteBotFileContent {
+    Config(Box<BotConfig>),
+    SkillMd(String),
+    MemoryMd(String),
+}
+
+impl RemoteBotFileContent {
+    pub fn file_name(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "config.json",
+            Self::SkillMd(_) => "SKILL.md",
+            Self::MemoryMd(_) => "MEMORY.md",
+        }
+    }
+
+    pub fn sync_sha256(&self) -> String {
+        match self {
+            Self::Config(cfg) => bot_config_sync_hash(cfg),
+            Self::SkillMd(text) | Self::MemoryMd(text) => sha256_hex(text),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct RemoteBotFile {
+    pub bot_id: String,
+    pub file: String,
+    pub content: RemoteBotFileContent,
+    pub sha256: String,
+}
+
+async fn pull_remote_bot_sync_inner(
     data_dir: &Path,
     bot_id: &str,
     after_message_id: Option<&str>,
     after_audit_id: Option<&str>,
+    include_logs: bool,
 ) -> Result<BotSyncPullResponse, DaemonClientError> {
     validate_bot_id(bot_id).map_err(DaemonClientError::Remote)?;
     let ep = resolve_daemon_endpoint(data_dir).await?;
@@ -334,6 +386,9 @@ pub async fn pull_remote_bot_sync(
     }
     if let Some(a) = after_audit_id.filter(|s| !s.is_empty()) {
         query.push(("after_audit_id", a));
+    }
+    if !include_logs {
+        query.push(("include_logs", "false"));
     }
     let url = build_daemon_url(&ep.base_url, &["sync", "bots", bot_id], &query)
         .map_err(DaemonClientError::Remote)?;
@@ -346,6 +401,69 @@ pub async fn pull_remote_bot_sync(
         .await
         .map_err(classify_send_error)?;
     decode_response(resp).await
+}
+
+pub async fn pull_remote_bot_sync(
+    data_dir: &Path,
+    bot_id: &str,
+    after_message_id: Option<&str>,
+    after_audit_id: Option<&str>,
+) -> Result<BotSyncPullResponse, DaemonClientError> {
+    pull_remote_bot_sync_inner(data_dir, bot_id, after_message_id, after_audit_id, true).await
+}
+
+/// Fetches a single remote bot brain file (`config.json`, `SKILL.md`, or `MEMORY.md`)
+/// along with its canonical sync SHA-256 hash for 3-way conflict resolution.
+pub async fn fetch_remote_bot_file(
+    data_dir: &Path,
+    bot_id: &str,
+    file: &str,
+) -> Result<RemoteBotFile, DaemonClientError> {
+    let canonical = validate_sync_bot_file(file).map_err(DaemonClientError::Remote)?;
+    let pulled = pull_remote_bot_sync_inner(data_dir, bot_id, None, None, false).await?;
+    let content = match canonical {
+        "config.json" => RemoteBotFileContent::Config(Box::new(pulled.config)),
+        "SKILL.md" => RemoteBotFileContent::SkillMd(pulled.skill_md),
+        "MEMORY.md" => RemoteBotFileContent::MemoryMd(pulled.memory_md),
+        _ => unreachable!(),
+    };
+    let sha256 = content.sync_sha256();
+    Ok(RemoteBotFile {
+        bot_id: pulled.bot_id,
+        file: canonical.to_string(),
+        content,
+        sha256,
+    })
+}
+
+/// Pushes a single resolved bot brain file (`config.json`, `SKILL.md`, or `MEMORY.md`)
+/// to the remote daemon while preserving the remote host's current copy of the other two files.
+pub async fn push_remote_bot_file(
+    data_dir: &Path,
+    bot_id: &str,
+    content: RemoteBotFileContent,
+) -> Result<BotSyncPushResponse, DaemonClientError> {
+    validate_bot_id(bot_id).map_err(DaemonClientError::Remote)?;
+    if let RemoteBotFileContent::Config(cfg) = &content {
+        if cfg.id != bot_id {
+            return Err(DaemonClientError::Remote(CoreError::Validation(format!(
+                "Bot config id '{}' does not match target bot '{}'",
+                cfg.id, bot_id
+            ))));
+        }
+    }
+    let pulled = pull_remote_bot_sync_inner(data_dir, bot_id, None, None, false).await?;
+    let mut req = BotSyncPushRequest {
+        config: pulled.config,
+        skill_md: pulled.skill_md,
+        memory_md: pulled.memory_md,
+    };
+    match content {
+        RemoteBotFileContent::Config(cfg) => req.config = *cfg,
+        RemoteBotFileContent::SkillMd(skill_md) => req.skill_md = skill_md,
+        RemoteBotFileContent::MemoryMd(memory_md) => req.memory_md = memory_md,
+    }
+    push_remote_bot_sync(data_dir, bot_id, &req).await
 }
 
 pub async fn push_remote_bot_sync(
@@ -509,6 +627,99 @@ pub async fn control_daemon_sandbox(
 
     let payload: SandboxOutputResponse = decode_response(resp).await.map_err(CoreError::from)?;
     Ok(payload.output)
+}
+
+/// Lists a relative subdirectory inside a remote bot's Docker `/work` workspace.
+/// Fails closed if the daemon or Docker container is offline (never falls back to local).
+pub async fn list_daemon_sandbox_files(
+    data_dir: &Path,
+    bot_id: &str,
+    rel_path: Option<&str>,
+) -> Result<SandboxDirListing, CoreError> {
+    validate_bot_id(bot_id)?;
+    let validated_path = validate_sandbox_rel_path(rel_path.unwrap_or("."), true)?;
+    let ep = resolve_daemon_endpoint(data_dir)
+        .await
+        .map_err(CoreError::from)?;
+    let url = build_daemon_url(
+        &ep.base_url,
+        &["bots", bot_id, "sandbox", "files"],
+        &[("path", validated_path.as_str())],
+    )?;
+    let timeout = if ep.is_remote { 30 } else { 15 };
+    let resp = http_client(ep.is_remote)?
+        .get(url)
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(timeout))
+        .send()
+        .await
+        .map_err(classify_send_error)
+        .map_err(CoreError::from)?;
+    decode_response(resp).await.map_err(CoreError::from)
+}
+
+/// Reads a bounded file preview or export payload from inside a remote bot's Docker `/work` workspace.
+/// Fails closed if the daemon or Docker container is offline (never falls back to local).
+pub async fn read_daemon_sandbox_file(
+    data_dir: &Path,
+    bot_id: &str,
+    rel_path: &str,
+    max_bytes: Option<usize>,
+) -> Result<SandboxFileContent, CoreError> {
+    validate_bot_id(bot_id)?;
+    let validated_path = validate_sandbox_rel_path(rel_path, false)?;
+    if let Some(0) = max_bytes {
+        return Err(CoreError::Validation(
+            "max_bytes must be greater than 0.".to_string(),
+        ));
+    }
+    if let Some(n) = max_bytes {
+        if n > MAX_SANDBOX_READ_BYTES {
+            return Err(CoreError::Validation(format!(
+                "max_bytes exceeds maximum allowed {MAX_SANDBOX_READ_BYTES} bytes."
+            )));
+        }
+    }
+    let ep = resolve_daemon_endpoint(data_dir)
+        .await
+        .map_err(CoreError::from)?;
+    let max_str = max_bytes.map(|n| n.to_string());
+    let mut query = vec![("path", validated_path.as_str())];
+    if let Some(ref s) = max_str {
+        query.push(("max_bytes", s.as_str()));
+    }
+    let url = build_daemon_url(&ep.base_url, &["bots", bot_id, "sandbox", "file"], &query)?;
+    let resp = http_client(ep.is_remote)?
+        .get(url)
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(classify_send_error)
+        .map_err(CoreError::from)?;
+    decode_response(resp).await.map_err(CoreError::from)
+}
+
+/// Removes a remote bot's Docker container and named `/work` volume strictly verified by `sandbox.id`.
+/// Fails closed if the daemon or Docker engine is offline (never falls back to local).
+pub async fn remove_daemon_sandbox_resources(
+    data_dir: &Path,
+    bot_id: &str,
+) -> Result<SandboxRemovalReport, CoreError> {
+    validate_bot_id(bot_id)?;
+    let ep = resolve_daemon_endpoint(data_dir)
+        .await
+        .map_err(CoreError::from)?;
+    let url = build_daemon_url(&ep.base_url, &["bots", bot_id, "sandbox"], &[])?;
+    let resp = http_client(ep.is_remote)?
+        .delete(url)
+        .bearer_auth(ep.token)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(classify_send_error)
+        .map_err(CoreError::from)?;
+    decode_response(resp).await.map_err(CoreError::from)
 }
 
 pub async fn execute_daemon_sandbox(
@@ -741,5 +952,74 @@ mod tests {
         // validate_request_id blocks path traversal before build_daemon_url is ever reached.
         assert!(validate_request_id("../shutdown").is_err());
         assert!(validate_bot_id("../shutdown").is_err());
+    }
+
+    #[test]
+    fn validate_sync_bot_file_accepts_only_brain_files() {
+        assert_eq!(validate_sync_bot_file("config.json").unwrap(), "config.json");
+        assert_eq!(validate_sync_bot_file("SKILL.md").unwrap(), "SKILL.md");
+        assert_eq!(validate_sync_bot_file("MEMORY.md").unwrap(), "MEMORY.md");
+        assert!(validate_sync_bot_file("../config.json").is_err());
+        assert!(validate_sync_bot_file("history.jsonl").is_err());
+        assert!(validate_sync_bot_file("").is_err());
+
+        let skill = RemoteBotFileContent::SkillMd("# Hi".to_string());
+        assert_eq!(skill.file_name(), "SKILL.md");
+        assert_eq!(skill.sync_sha256(), sha256_hex("# Hi"));
+    }
+
+    #[test]
+    fn daemon_sandbox_helpers_validate_paths_and_fail_closed_offline() {
+        let dir = std::env::temp_dir().join(format!(
+            "wiskbot-daemon-client-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::write(
+            dir.join(wiskbot_core::DAEMON_CONNECTION_FILE),
+            r#"{"mode":"remote"}"#,
+        )
+        .expect("write connection config");
+
+        tauri::async_runtime::block_on(async {
+            // Traversal & invalid bounds rejected before any network call.
+            assert!(list_daemon_sandbox_files(&dir, "wisk", Some("../etc"))
+                .await
+                .is_err());
+            assert!(read_daemon_sandbox_file(&dir, "wisk", "../secret", Some(1024))
+                .await
+                .is_err());
+            assert!(read_daemon_sandbox_file(&dir, "wisk", ".", Some(1024))
+                .await
+                .is_err());
+            assert!(read_daemon_sandbox_file(&dir, "wisk", "notes.md", Some(0))
+                .await
+                .is_err());
+            assert!(read_daemon_sandbox_file(
+                &dir,
+                "wisk",
+                "notes.md",
+                Some(MAX_SANDBOX_READ_BYTES + 1)
+            )
+            .await
+            .is_err());
+            assert!(remove_daemon_sandbox_resources(&dir, "../wisk")
+                .await
+                .is_err());
+
+            // Valid arguments with unconfigured/offline remote daemon fail closed (never fall back to local).
+            let err = list_daemon_sandbox_files(&dir, "wisk", Some("."))
+                .await
+                .expect_err("offline must fail closed");
+            assert!(matches!(err, CoreError::Provider { .. }));
+
+            let err = remove_daemon_sandbox_resources(&dir, "wisk")
+                .await
+                .expect_err("offline delete must fail closed");
+            assert!(matches!(err, CoreError::Provider { .. }));
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

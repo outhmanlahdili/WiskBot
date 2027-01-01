@@ -1,16 +1,27 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
-import type { BotRoutineStatus, BotSummary, QueuedApproval, ToolApprovalRequest } from "../types/bot";
+import type {
+  BotRoutineStatus,
+  BotSummary,
+  InitiativeDecisionResponse,
+  ProposalOutcome,
+  ProposalOutcomeStatus,
+  ProposedAction,
+  QueuedApproval,
+  ToolApprovalRequest,
+} from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
-import { ChevronRight, Inbox as InboxIcon, RotateCcw } from "./icons";
+import { AlertTriangle, Check, ChevronRight, Inbox as InboxIcon, MessageSquare, RotateCcw, ShieldCheck } from "./icons";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/chatcn/popover";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 import { GmailDraftReview, type GmailDraft } from "./GmailDraftReview";
+
+const LAST_SEEN_STORAGE_KEY = "inbox_last_seen_at";
 
 type Brief = {
   created_at: string;
@@ -25,14 +36,20 @@ type InitiativeProposal = {
   topic: string;
   title: string;
   proposal: string;
+  action?: ProposedAction | null;
+  payload_digest_sha256?: string | null;
+  signal_revision?: string | null;
+  outcome?: ProposalOutcome | null;
+  created_at?: string | null;
 };
 type InitiativeState = {
   summary: string;
   proposals: InitiativeProposal[];
   accepted: InitiativeProposal[];
   muted: string[];
+  updated_at?: string | null;
 };
-type InitiativeAction = "approve" | "dismiss" | "mute" | "unmute" | "done";
+type InitiativeAction = "approve" | "approve_edited" | "dismiss" | "mute" | "unmute" | "done";
 type Inbox = {
   briefs: [string, Brief][];
   gmail_drafts: [string, GmailDraft][];
@@ -48,17 +65,167 @@ type Props = {
   queued: QueuedApproval[];
   active: Record<string, ToolApprovalRequest | undefined>;
   routines: Record<string, BotRoutineStatus>;
-  onOpen: (id: string, destination: Destination) => void;
+  onOpen: (id: string, destination: Destination, prompt?: string) => void;
+  onNotify?: (kind: "success" | "info" | "warning" | "error", message: string) => void;
 };
+
+function readStoredLastSeen(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(LAST_SEEN_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredLastSeen(value: string) {
+  if (typeof window === "undefined" || !value) return;
+  try {
+    window.localStorage.setItem(LAST_SEEN_STORAGE_KEY, value);
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+function isNewerTimestamp(candidate: string, baseline: string): boolean {
+  if (!candidate) return false;
+  if (!baseline) return true;
+  const candMs = Date.parse(candidate);
+  const baseMs = Date.parse(baseline);
+  if (!Number.isNaN(candMs) && !Number.isNaN(baseMs)) {
+    return candMs > baseMs;
+  }
+  return candidate > baseline;
+}
+
+function latestInboxTimestamp(inbox?: Inbox): string {
+  if (!inbox) return "";
+  let latest = "";
+  const consider = (ts?: string | null) => {
+    if (ts && isNewerTimestamp(ts, latest)) {
+      latest = ts;
+    }
+  };
+  for (const [, brief] of inbox.briefs) {
+    consider(brief.created_at);
+  }
+  for (const [, state] of inbox.initiatives ?? []) {
+    consider(state.updated_at);
+    for (const proposal of state.proposals) {
+      consider(proposal.created_at);
+      consider(proposal.outcome?.at);
+    }
+    for (const accepted of state.accepted) {
+      consider(accepted.created_at);
+      consider(accepted.outcome?.at);
+    }
+  }
+  return latest;
+}
+
+function formatSourceLabel(topic: string): string {
+  const normalized = topic.trim().toLowerCase();
+  switch (normalized) {
+    case "gmail":
+      return "Gmail";
+    case "calendar":
+      return "Calendar";
+    case "github":
+      return "GitHub";
+    case "notion":
+      return "Notion";
+    case "folder":
+      return "Folder";
+    case "routines":
+      return "Routines";
+    case "follow_up":
+      return "Follow-up";
+    default:
+      return topic.trim();
+  }
+}
+
+function describeAction(action?: ProposedAction | null): string {
+  if (!action) return "Save proposal locally";
+  const target = action.target?.trim();
+  switch (action.kind) {
+    case "open_chat":
+      return target ? `Open in chat (${target})` : "Open in chat";
+    case "draft_gmail_reply":
+      return target ? `Prepare Gmail reply draft (${target})` : "Prepare Gmail reply draft";
+    case "save_memory_note":
+      return target ? `Append note to ${target}` : "Append note to MEMORY.md";
+    case "create_deliverable":
+      return target ? `Save deliverable (${target})` : "Save deliverable file";
+    case "sandbox_check":
+      return target ? `Check Linux computer (${target})` : "Check Linux computer";
+    default:
+      return "Run proposal action";
+  }
+}
+
+function outcomeStyle(status: ProposalOutcomeStatus): { label: string; style: CSSProperties } {
+  switch (status) {
+    case "executed":
+      return {
+        label: "Executed",
+        style: { background: "var(--brand-emerald-soft)", color: "var(--brand-emerald-ink)" },
+      };
+    case "failed":
+      return {
+        label: "Failed",
+        style: { background: "var(--danger-bg)", color: "var(--danger-text)" },
+      };
+    case "stale":
+      return {
+        label: "Stale",
+        style: { background: "var(--warning-bg)", color: "var(--warning-text)" },
+      };
+    case "dismissed":
+      return {
+        label: "Dismissed",
+        style: { background: "var(--bg-surface-hover)", color: "var(--text-secondary)" },
+      };
+  }
+}
+
+function OutcomeBadge({ outcome }: { outcome?: ProposalOutcome | null }) {
+  if (!outcome) return null;
+  const { label, style } = outcomeStyle(outcome.status);
+  return (
+    <span
+      className="inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium shrink-0"
+      style={style}
+      title={outcome.detail || outcome.message}
+    >
+      {label}
+    </span>
+  );
+}
+
+function SourceBadge({ topic }: { topic: string }) {
+  const label = formatSourceLabel(topic);
+  if (!label) return null;
+  return (
+    <span
+      className="inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium shrink-0"
+      style={{ background: "var(--bg-surface-hover)", color: "var(--text-secondary)" }}
+    >
+      {label}
+    </span>
+  );
+}
 
 function Row({
   title,
   detail,
+  badge,
   avatar,
   onClick,
 }: {
   title: string;
   detail: ReactNode;
+  badge?: ReactNode;
   avatar?: { avatarId?: string; name: string };
   onClick: () => void;
 }) {
@@ -77,7 +244,10 @@ function Row({
               />
             )}
             <span className="proactive-inbox__row-body">
-              <strong>{title}</strong>
+              <span className="flex items-center gap-1.5 min-w-0">
+                <strong className="truncate">{title}</strong>
+                {badge}
+              </span>
               <small>{detail}</small>
             </span>
           </span>
@@ -110,80 +280,219 @@ function ProposalReview({
   item,
   onClose,
   onDecided,
+  onOpenChat,
+  onNotify,
 }: {
   bot: string;
   botLabel: string;
   item: InitiativeProposal;
   onClose: () => void;
   onDecided: () => void;
+  onOpenChat: (prompt?: string) => void;
+  onNotify?: (kind: "success" | "info" | "warning" | "error", message: string) => void;
 }) {
+  const [currentItem, setCurrentItem] = useState<InitiativeProposal>(item);
   const [text, setText] = useState(item.proposal);
+  const [editedSaved, setEditedSaved] = useState(false);
   const [pending, setPending] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [error, setError] = useState("");
+  const [outcome, setOutcome] = useState<ProposalOutcome | null>(item.outcome ?? null);
 
-  async function decide(action: Extract<InitiativeAction, "approve" | "dismiss" | "mute">) {
+  const hasUnsavedEdit = text.trim() !== currentItem.proposal.trim();
+  const sourceLabel = formatSourceLabel(currentItem.topic);
+  const isOpenChat = currentItem.action?.kind === "open_chat";
+  const digestShort = currentItem.payload_digest_sha256
+    ? currentItem.payload_digest_sha256.slice(0, 12)
+    : null;
+
+  async function saveEdit() {
+    if (!text.trim() || savingEdit || pending) return;
+    setSavingEdit(true);
+    setError("");
+    try {
+      const updated = await invoke<InitiativeProposal>("initiative_edit_proposal", {
+        bot,
+        key: currentItem.key,
+        text: text.trim(),
+      });
+      setCurrentItem(updated);
+      setText(updated.proposal);
+      setEditedSaved(true);
+      setOutcome(updated.outcome ?? null);
+      onDecided();
+    } catch (err) {
+      const msg = formatBackendError(err);
+      setError(msg);
+      onNotify?.("error", msg);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function decide(action: Extract<InitiativeAction, "approve" | "approve_edited" | "dismiss" | "mute">) {
     setPending(true);
     setError("");
     try {
-      await invoke<void>("initiative_decide", {
+      const res = await invoke<InitiativeDecisionResponse>("initiative_decide", {
         bot,
-        key: item.key,
+        key: currentItem.key,
         action,
-        text: action === "approve" ? text.trim() : "",
+        text: action === "approve" || action === "approve_edited" ? text.trim() : "",
+        expectedDigest: currentItem.payload_digest_sha256 ?? null,
       });
       onDecided();
+      if (res.outcome && (res.outcome.status === "failed" || res.outcome.status === "stale")) {
+        setOutcome(res.outcome);
+        setError(res.outcome.message || res.message);
+        onNotify?.(res.outcome.status === "stale" ? "warning" : "error", res.outcome.message || res.message);
+        setPending(false);
+        return;
+      }
+      if (action === "approve" || action === "approve_edited") {
+        onNotify?.("success", res.message || "Proposal approved");
+        if (res.open_chat_prompt || isOpenChat) {
+          onClose();
+          onOpenChat(res.open_chat_prompt ?? text.trim());
+          return;
+        }
+      } else if (action === "mute") {
+        onNotify?.("info", res.message || `Muted ${sourceLabel || currentItem.topic}`);
+      } else if (action === "dismiss") {
+        onNotify?.("info", res.message || "Proposal dismissed");
+      }
       onClose();
     } catch (err) {
-      setError(formatBackendError(err));
+      const msg = formatBackendError(err);
+      setError(msg);
+      onNotify?.("error", msg);
       setPending(false);
     }
   }
 
+  const approveAction: "approve" | "approve_edited" = editedSaved ? "approve_edited" : "approve";
+  const approveLabel = editedSaved
+    ? "Approve & Run Edited"
+    : isOpenChat
+      ? "Open in Chat"
+      : "Approve once";
+
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !pending && !savingEdit) onClose(); }}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader className="min-w-0 pr-6">
-          <DialogTitle className="break-words">{item.title || "Proposal"}</DialogTitle>
+          <div className="flex items-center gap-2 flex-wrap">
+            <DialogTitle className="break-words">{currentItem.title || "Proposal"}</DialogTitle>
+            {sourceLabel && <SourceBadge topic={currentItem.topic} />}
+            <OutcomeBadge outcome={outcome} />
+          </div>
           <DialogDescription className="break-words">
-            {item.topic ? `${botLabel} · ${item.topic}` : botLabel}
+            {sourceLabel ? `${botLabel} · ${sourceLabel}` : botLabel}
           </DialogDescription>
         </DialogHeader>
+
+        <div
+          className="rounded-lg px-3 py-2 text-[12px] space-y-1"
+          style={{ background: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+        >
+          <div className="flex items-center gap-1.5 font-medium" style={{ color: "var(--text-primary)" }}>
+            <ShieldCheck size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span>Action: {describeAction(currentItem.action)}</span>
+          </div>
+          {digestShort && (
+            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              Bound digest: <code>{digestShort}…</code>
+            </div>
+          )}
+        </div>
+
         <label className="field">
           <span className="field__label">Proposal</span>
           <Textarea
             className="min-h-36 max-h-[40vh] overflow-y-auto"
             value={text}
-            disabled={pending}
+            disabled={pending || savingEdit}
             onChange={(event) => setText(event.target.value)}
           />
           <span className="field__hint">
-            Approve once saves this proposal locally only. It never sends messages or runs actions—those require separate approval.
+            {hasUnsavedEdit
+              ? "You edited this proposal. Save your edit to update its bound action digest before approving."
+              : editedSaved
+                ? "Edit saved and action digest updated. Click Approve & Run Edited to execute."
+                : "Approve once executes only this bound local action. External sends always require separate approval."}
           </span>
         </label>
-        {error && <p role="alert" className="field__hint break-words">{error}</p>}
+
+        {editedSaved && !hasUnsavedEdit && (
+          <div
+            className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-[12px]"
+            style={{ background: "var(--brand-emerald-soft)", color: "var(--brand-emerald-ink)" }}
+            role="status"
+          >
+            <Check size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>Updated action ready for explicit approval.</span>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg px-3 py-2 text-[12.5px] break-words"
+            style={{ background: "var(--danger-bg)", color: "var(--danger-text)" }}
+          >
+            <AlertTriangle size={14} strokeWidth={1.6} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
+
         <DialogFooter className="flex-wrap">
-          {item.topic.trim() && (
-            <Button type="button" variant="ghost" disabled={pending} onClick={() => void decide("mute")}>
+          {currentItem.topic.trim() && (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={pending || savingEdit}
+              onClick={() => void decide("mute")}
+            >
               Mute topic
             </Button>
           )}
-          <Button type="button" variant="ghost" disabled={pending} onClick={() => void decide("dismiss")}>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={pending || savingEdit}
+            onClick={() => void decide("dismiss")}
+          >
             Dismiss
           </Button>
-          <Button type="button" disabled={pending || !text.trim()} onClick={() => void decide("approve")}>
-            Approve once
-          </Button>
+          {hasUnsavedEdit ? (
+            <Button
+              type="button"
+              disabled={pending || savingEdit || !text.trim()}
+              onClick={() => void saveEdit()}
+            >
+              {savingEdit ? "Saving edit…" : "Save edit"}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              disabled={pending || savingEdit || !text.trim()}
+              onClick={() => void decide(approveAction)}
+            >
+              {isOpenChat && !editedSaved && <MessageSquare size={14} aria-hidden="true" />}
+              {pending ? "Running…" : approveLabel}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props) {
+export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotify }: Props) {
   const [open, setOpen] = useState(false);
   const [inbox, setInbox] = useState<Inbox>();
   const [error, setError] = useState("");
-  const [seen, setSeen] = useState("");
+  const [seen, setSeen] = useState<string>(readStoredLastSeen);
   const [review, setReview] = useState<[string, GmailDraft]>();
   const [proposalReview, setProposalReview] = useState<{ bot: string; item: InitiativeProposal }>();
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -223,8 +532,13 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
     if (open) refresh();
   }, [open, refresh]);
 
-  const latest = inbox?.briefs[0]?.[1].created_at ?? "";
-  useEffect(() => { if (open && latest) setSeen(latest); }, [open, latest]);
+  const latest = latestInboxTimestamp(inbox);
+  useEffect(() => {
+    if (open && latest && isNewerTimestamp(latest, seen)) {
+      setSeen(latest);
+      writeStoredLastSeen(latest);
+    }
+  }, [open, latest, seen]);
   if (!isTauriRuntime()) return null;
 
   async function decideInline(
@@ -236,10 +550,18 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
     setBusyKey(id);
     setError("");
     try {
-      await invoke<void>("initiative_decide", { bot, key, action, text: "" });
+      await invoke<InitiativeDecisionResponse>("initiative_decide", {
+        bot,
+        key,
+        action,
+        text: "",
+        expectedDigest: null,
+      });
       refresh();
     } catch (err) {
-      setError(formatBackendError(err));
+      const msg = formatBackendError(err);
+      setError(msg);
+      onNotify?.("error", msg);
     } finally {
       setBusyKey((current) => (current === id ? null : current));
     }
@@ -284,7 +606,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
   const count = currentApprovals.length + Number(Boolean(github))
     + (inbox?.gmail_drafts.length ?? 0) + (inbox?.gmail_issues.length ?? 0)
     + initiativeProposals.length;
-  const hasNew = !open && latest > seen;
+  const hasNew = !open && isNewerTimestamp(latest, seen);
   const hasInitiatives = initiativeBriefs.length > 0 || initiativeAccepted.length > 0 || initiativeMuted.length > 0;
 
   return (
@@ -294,7 +616,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
           <PopoverTrigger asChild>
             <button type="button" className={`rail-btn ${open ? "rail-btn--active" : ""}`}
               aria-label={`Inbox${count ? `, ${count} awaiting review` : hasNew ? ", new check-in" : ""}`}>
-              <InboxIcon size={22} aria-hidden="true" />
+              <InboxIcon size={18} aria-hidden="true" />
               {count > 0 ? <span className="rail-btn__badge" aria-hidden="true">{count > 9 ? "9+" : count}</span>
                 : hasNew && <span className="rail-btn__dot rail-btn__dot--online" aria-hidden="true" />}
             </button>
@@ -342,25 +664,36 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
               ))}
               {github && <Row title={github.title || "GitHub draft ready"}
                 detail={`${botName(github.bot_id)} · ${github.repo} #${github.number}`}
+                badge={<SourceBadge topic="github" />}
                 avatar={botInfo(github.bot_id)}
                 onClick={() => onOpen(github.bot_id, "review")} />}
               {inbox?.gmail_drafts.map(([id, draft]) => (
                 <Row key={`${id}:${draft.account}:${draft.message}`} title={draft.subject}
-                  detail={`${botName(id)} · Gmail reply · ${draft.from}`}
+                  detail={`${botName(id)} · ${draft.can_send ? "Ready to send" : "Reply draft"} · ${draft.from}`}
+                  badge={<SourceBadge topic="gmail" />}
                   avatar={botInfo(id)}
                   onClick={() => setReview([id, draft])} />
               ))}
               {inbox?.gmail_issues.map(([id, issue]) => (
                 <Row key={`gmail-error:${id}`} title={`${botName(id)} · Gmail watcher`}
-                  detail={issue} avatar={botInfo(id)} onClick={() => onOpen(id, "routines")} />
+                  detail={issue} badge={<SourceBadge topic="gmail" />} avatar={botInfo(id)} onClick={() => onOpen(id, "routines")} />
               ))}
-              {initiativeProposals.map(({ bot, item }) => (
-                <Row key={`proposal:${bot}:${item.key}`}
-                  title={item.title || "Proposal"}
-                  detail={item.topic ? `${botName(bot)} · Proposal · ${item.topic}` : `${botName(bot)} · Proposal`}
-                  avatar={botInfo(bot)}
-                  onClick={() => setProposalReview({ bot, item })} />
-              ))}
+              {initiativeProposals.map(({ bot, item }) => {
+                const src = formatSourceLabel(item.topic);
+                return (
+                  <Row key={`proposal:${bot}:${item.key}`}
+                    title={item.title || "Proposal"}
+                    detail={`${botName(bot)} · ${describeAction(item.action)}`}
+                    badge={
+                      <>
+                        {src && <SourceBadge topic={item.topic} />}
+                        <OutcomeBadge outcome={item.outcome} />
+                      </>
+                    }
+                    avatar={botInfo(bot)}
+                    onClick={() => setProposalReview({ bot, item })} />
+                );
+              })}
             </ul>
           </section>}
           {initiativeBriefs.length > 0 && <section aria-label="Teammate briefs">
@@ -386,23 +719,47 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
               {initiativeAccepted.map(({ bot, item }) => {
                 const id = `done:${bot}:${item.key}`;
                 const info = botInfo(bot);
+                const src = formatSourceLabel(item.topic);
                 return (
                   <li key={id} className="proactive-inbox__card">
                     <div className="proactive-inbox__card-head">
-                      <div className="proactive-inbox__card-brand">
+                      <div className="proactive-inbox__card-brand min-w-0">
                         <BotAvatar avatarId={info.avatarId} name={info.name} size="xs" animated={false} decorative />
-                        <div className="proactive-inbox__card-meta">
-                          <strong>{item.title || "Saved proposal"}</strong>
-                          <small>{item.topic ? `${info.name} · ${item.topic}` : info.name}</small>
+                        <div className="proactive-inbox__card-meta min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <strong className="truncate">{item.title || "Saved proposal"}</strong>
+                            {src && <SourceBadge topic={item.topic} />}
+                            <OutcomeBadge outcome={item.outcome} />
+                          </div>
+                          <small>{info.name} · {describeAction(item.action)}</small>
                         </div>
                       </div>
-                      <Button type="button" size="xs" variant="secondary"
-                        disabled={busyKey === id}
-                        onClick={() => void decideInline(bot, item.key, "done")}>
-                        Done
-                      </Button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {item.action?.kind === "open_chat" && (
+                          <PopoverClose asChild>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => onOpen(bot, "chat", item.proposal)}
+                            >
+                              Chat
+                            </Button>
+                          </PopoverClose>
+                        )}
+                        <Button type="button" size="xs" variant="secondary"
+                          disabled={busyKey === id}
+                          onClick={() => void decideInline(bot, item.key, "done")}>
+                          Done
+                        </Button>
+                      </div>
                     </div>
                     <p className="proactive-inbox__text">{item.proposal}</p>
+                    {item.outcome?.message && (
+                      <p className="text-[11.5px] mt-1" style={{ color: "var(--text-muted)" }}>
+                        {item.outcome.message}
+                      </p>
+                    )}
                   </li>
                 );
               })}
@@ -438,7 +795,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
                 return (
                   <li key={id} className="proactive-inbox__muted">
                     <div className="proactive-inbox__card-meta">
-                      <strong>{topic}</strong>
+                      <strong>{formatSourceLabel(topic)}</strong>
                       <small>{botName(bot)}</small>
                     </div>
                     <Button type="button" size="xs" variant="ghost"
@@ -453,7 +810,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
           </section>}
           {inbox && !count && !hasInitiatives && !inbox.briefs.length && !recent.length && !inbox.unavailable.length && (
             <div className="proactive-inbox__empty">
-              <InboxIcon size={20} strokeWidth={1.5} aria-hidden="true" />
+              <InboxIcon size={18} aria-hidden="true" />
               <p>
                 {inbox.any_enabled
                   ? "You’re caught up. No new items right now — click Check now in Daily check-in to refresh."
@@ -463,7 +820,14 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
           )}
         </div>
       </PopoverContent>
-      {review && <GmailDraftReview bot={review[0]} draft={review[1]} onClose={() => setReview(undefined)} />}
+      {review && (
+        <GmailDraftReview
+          bot={review[0]}
+          draft={review[1]}
+          onClose={() => setReview(undefined)}
+          onUpdated={refresh}
+        />
+      )}
       {proposalReview && (
         <ProposalReview
           key={`${proposalReview.bot}:${proposalReview.item.key}`}
@@ -472,6 +836,8 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen }: Props
           item={proposalReview.item}
           onClose={() => setProposalReview(undefined)}
           onDecided={refresh}
+          onOpenChat={(prompt) => onOpen(proposalReview.bot, "chat", prompt)}
+          onNotify={onNotify}
         />
       )}
     </Popover>

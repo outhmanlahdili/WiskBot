@@ -38,7 +38,7 @@ pub struct ActiveStream {
 pub struct PendingApproval {
     pub bot_id: String,
     pub stream_id: String,
-    pub tx: oneshot::Sender<ApprovalDecision>,
+    pub tx: oneshot::Sender<(ApprovalDecision, Option<String>)>,
 }
 
 pub struct AppState {
@@ -100,6 +100,9 @@ pub fn run() {
             tray::setup(app, wake.clone());
             let scheduler =
                 local_scheduler::start(app.handle().clone(), store.clone(), data_dir.clone(), wake);
+            scheduler.set_tavily_secret_loader(|| {
+                secrets::resolve_tavily_api_key().map(|(key, _)| key)
+            });
             app.manage(AppState {
                 scheduler,
                 started_at,
@@ -124,7 +127,11 @@ pub fn run() {
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             interactive::browser_control,
             sandbox::sandbox_control,
+            sandbox::sandbox_list_files,
+            sandbox::sandbox_read_file,
+            sandbox::sandbox_export_file,
             github::github_status,
+            github::github_status_all,
             github::github_update_draft,
             github::oauth::github_oauth_app_status,
             github::oauth::github_oauth_app_save,
@@ -142,7 +149,6 @@ pub fn run() {
             notion::notion_set_access,
             notion::notion_test,
             notion::notion_search_shared_pages,
-            notion::notion_summarize,
             google::google_oauth_app_status,
             google::google_oauth_app_save,
             google::google_oauth_app_import_json,
@@ -153,12 +159,11 @@ pub fn run() {
             google::google_disconnect,
             google::google_set_access,
             google::google_test,
-            google::google_events,
-            google::gmail_messages,
-            google::gmail_draft,
             gmail_watch::gmail_watch_status,
             gmail_watch::gmail_watch_save,
             gmail_watch::gmail_watch_check,
+            gmail_watch::gmail_watch_update_draft,
+            gmail_watch::gmail_watch_send_draft,
             gmail_watch::gmail_watch_dismiss,
             github::github_posting_ready,
             github::github_watch,
@@ -173,6 +178,8 @@ pub fn run() {
             commands::list_bots,
             commands::list_rooms,
             commands::create_room,
+            commands::update_room,
+            commands::delete_room,
             commands::room_workflow,
             commands::load_room_history,
             commands::get_bot,
@@ -192,6 +199,9 @@ pub fn run() {
             commands::delete_custom_provider,
             commands::delete_provider_api_key,
             commands::check_provider_health,
+            commands::tavily_key_status,
+            commands::tavily_key_save,
+            commands::tavily_key_clear,
             commands::send_chat_message,
             commands::stop_generation,
             commands::resolve_tool_approval,
@@ -214,12 +224,14 @@ pub fn run() {
             commands::save_daemon_connection,
             commands::test_daemon_connection,
             commands::sync_remote_daemon,
+            commands::resolve_sync_conflict,
             commands::trigger_bot_routine,
             local_scheduler::get_routine_status,
             proactive::get_check_in,
             proactive::save_check_in,
             proactive::check_in_now,
             proactive::get_proactive_inbox,
+            initiative::initiative_edit_proposal,
             initiative::initiative_decide,
             folder_watcher::folder_watch_status,
             folder_watcher::folder_watch_save,

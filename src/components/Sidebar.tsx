@@ -1,17 +1,24 @@
-import { useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   AlertTriangle,
   Command as CommandIcon,
   Laptop,
+  MoreHorizontal,
   PencilEdit,
   Plug,
   Plus,
   Power,
   Search,
   Server,
+  Trash2,
   X,
 } from "@/components/icons";
-import type { BotSummary, DaemonStatusResponse, Room } from "../types/bot";
+import type {
+  BotSummary,
+  DaemonConnectionSummary,
+  DaemonStatusResponse,
+  Room,
+} from "../types/bot";
 import type { MoodFor } from "./bot-avatar/moods";
 import { BotAvatar } from "./BotAvatar";
 import {
@@ -22,11 +29,31 @@ import {
   GlassMenuShortcut,
   GlassMenuTrigger,
 } from "@/components/liquid-glass/glass-menu";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd-clean";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type SidebarFilter = "all" | "remote";
+
+function formatHost(url?: string | null): string {
+  const trimmed = (url ?? "").trim();
+  if (!trimmed) return "remote host";
+  try {
+    return new URL(trimmed).host || trimmed;
+  } catch {
+    return trimmed;
+  }
+}
 
 function formatUptime(secs: number): string {
   if (secs < 60) return `${secs}s`;
@@ -42,6 +69,8 @@ interface SidebarProps {
   roomId?: string;
   onRoom: (room: Room) => void;
   onNewRoom: () => void;
+  onUpdateRoom?: (roomId: string, name: string, members: string[]) => Promise<string | null>;
+  onDeleteRoom?: (roomId: string) => Promise<string | null>;
   moodFor: MoodFor;
   bots: BotSummary[];
   selectedBotId: string | null;
@@ -51,6 +80,7 @@ interface SidebarProps {
   searchQuery: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
   daemonStatus: DaemonStatusResponse | null;
+  daemonConnection?: DaemonConnectionSummary | null;
   daemonBusy: boolean;
   onSearchChange: (value: string) => void;
   onSelectBot: (botId: string) => void;
@@ -61,7 +91,12 @@ interface SidebarProps {
 }
 
 export function Sidebar({
-  rooms, roomId, onRoom, onNewRoom,
+  rooms,
+  roomId,
+  onRoom,
+  onNewRoom,
+  onUpdateRoom,
+  onDeleteRoom,
   moodFor,
   bots,
   selectedBotId,
@@ -71,6 +106,7 @@ export function Sidebar({
   searchQuery,
   searchInputRef,
   daemonStatus,
+  daemonConnection,
   daemonBusy,
   onSearchChange,
   onSelectBot,
@@ -80,6 +116,22 @@ export function Sidebar({
   onToggleDaemon,
 }: SidebarProps) {
   const [filter, setFilter] = useState<SidebarFilter>("all");
+  const [editingRoom, setEditingRoom] = useState<Room | null>(null);
+  const [editRoomName, setEditRoomName] = useState("");
+  const [editRoomMembers, setEditRoomMembers] = useState<string[]>([]);
+  const [editRoomError, setEditRoomError] = useState("");
+  const [editRoomSaving, setEditRoomSaving] = useState(false);
+  const [deletingRoom, setDeletingRoom] = useState<Room | null>(null);
+  const [deleteRoomError, setDeleteRoomError] = useState("");
+  const [deleteRoomBusy, setDeleteRoomBusy] = useState(false);
+
+  useEffect(() => {
+    if (!editingRoom) return;
+    setEditRoomName(editingRoom.name);
+    setEditRoomMembers(editingRoom.members);
+    setEditRoomError("");
+    setEditRoomSaving(false);
+  }, [editingRoom]);
 
   const query = searchQuery.trim().toLowerCase();
   const remoteCount = bots.filter((b) => b.execution_target === "remote").length;
@@ -96,10 +148,57 @@ export function Sidebar({
   });
 
   const daemonOnline = Boolean(daemonStatus?.online);
-  const daemonTooltip =
-    daemonOnline && daemonStatus
+  const isRemoteMode = daemonConnection?.mode === "remote";
+  const remoteHost = formatHost(daemonConnection?.remote_url);
+  const daemonTooltip = isRemoteMode
+    ? daemonOnline && daemonStatus
+      ? `Remote daemon (${remoteHost}) · uptime ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} active 24/7 bot(s)`
+      : `Remote daemon (${remoteHost}) offline — open Settings to check connection or sync`
+    : daemonOnline && daemonStatus
       ? `wiskbot-daemon on 127.0.0.1:${daemonStatus.port} · uptime ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} active 24/7 bot(s)`
       : "wiskbot-daemon offline — start locally for 24/7 scheduled bots";
+
+  const validBotIds = new Set(bots.filter((b) => b.status.kind === "ok").map((b) => b.id));
+  const missingEditMembers = editRoomMembers.filter((id) => !bots.some((b) => b.id === id));
+  const validSelectedEditCount = editRoomMembers.filter((id) => validBotIds.has(id)).length;
+
+  async function submitRoomEdit() {
+    if (!editingRoom || !onUpdateRoom || editRoomSaving) return;
+    const trimmed = editRoomName.trim();
+    const cleanedMembers = editRoomMembers.filter((id) => validBotIds.has(id));
+    if (!trimmed) {
+      setEditRoomError("Room name is required.");
+      return;
+    }
+    if (cleanedMembers.length < 2) {
+      setEditRoomError("Select at least 2 active bots.");
+      return;
+    }
+    setEditRoomSaving(true);
+    setEditRoomError("");
+    const err = await onUpdateRoom(editingRoom.id, trimmed, cleanedMembers);
+    if (err) {
+      setEditRoomError(err);
+      setEditRoomSaving(false);
+    } else {
+      setEditingRoom(null);
+      setEditRoomSaving(false);
+    }
+  }
+
+  async function confirmRoomDelete() {
+    if (!deletingRoom || !onDeleteRoom || deleteRoomBusy) return;
+    setDeleteRoomBusy(true);
+    setDeleteRoomError("");
+    const err = await onDeleteRoom(deletingRoom.id);
+    if (err) {
+      setDeleteRoomError(err);
+      setDeleteRoomBusy(false);
+    } else {
+      setDeletingRoom(null);
+      setDeleteRoomBusy(false);
+    }
+  }
 
   function handleListKeyDown(e: KeyboardEvent<HTMLElement>, botId: string) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -235,28 +334,82 @@ export function Sidebar({
               const key = "room:" + room.id;
               const status = pendingApprovalBotIds.includes(key) ? "Approval" :
                 streamingBotIds.includes(key) ? "Working…" : null;
+              const missingCount = room.members.filter((id) => !bots.some((b) => b.id === id)).length;
+              const roomTitle = missingCount > 0
+                ? `${room.name} · ${room.members.length} members (${missingCount} deleted)`
+                : `${room.name} · ${room.members.length} members`;
               return (
-                <button type="button" className="room-nav__row" key={room.id}
-                  title={room.name + " · " + room.members.length + " members"}
-                  aria-current={room.id === roomId ? "page" : undefined}
-                  onClick={() => onRoom(room)}>
-                  <span className="room-avatars" aria-hidden="true">
-                    {room.members.slice(0, 4).map((id) => {
-                      const bot = bots.find((b) => b.id === id);
-                      const mood = moodFor(key, id);
-                      return bot ? (
-                        <BotAvatar key={id} avatarId={bot.avatar_id} name={bot.name}
-                          size="xs" mood={mood} animated={mood !== "idle"} decorative />
-                      ) : <span key={id} className="room-avatars__badge">?</span>;
-                    })}
-                    {room.members.length > 4 && (
-                      <span className="room-avatars__badge">+{room.members.length - 4}</span>
-                    )}
-                  </span>
-                  <span className="truncate">{room.name}</span>
-                  <span className="sr-only">{room.members.length} members</span>
-                  {status && <small>{status}</small>}
-                </button>
+                <div key={room.id} className="group flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    className="room-nav__row min-w-0 flex-1"
+                    title={roomTitle}
+                    aria-current={room.id === roomId ? "page" : undefined}
+                    onClick={() => onRoom(room)}
+                  >
+                    <span className="room-avatars" aria-hidden="true">
+                      {room.members.slice(0, 4).map((id) => {
+                        const bot = bots.find((b) => b.id === id);
+                        const mood = moodFor(key, id);
+                        return bot ? (
+                          <BotAvatar key={id} avatarId={bot.avatar_id} name={bot.name}
+                            size="xs" mood={mood} animated={mood !== "idle"} decorative />
+                        ) : <span key={id} className="room-avatars__badge" title={`Deleted bot (@${id})`}>?</span>;
+                      })}
+                      {room.members.length > 4 && (
+                        <span className="room-avatars__badge">+{room.members.length - 4}</span>
+                      )}
+                    </span>
+                    <span className="truncate">{room.name}</span>
+                    <span className="sr-only">{room.members.length} members</span>
+                    {status ? <small>{status}</small> : missingCount > 0 ? (
+                      <small title="Contains deleted bot(s) — edit room to clean up">Repair</small>
+                    ) : null}
+                  </button>
+                  {(onUpdateRoom || onDeleteRoom) && (
+                    <GlassMenu tempo="quick">
+                      <GlassMenuTrigger
+                        className="icon-btn shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:opacity-100"
+                        aria-label={`Manage room ${room.name}`}
+                        title={`Manage ${room.name}`}
+                      >
+                        <MoreHorizontal size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </GlassMenuTrigger>
+                      <GlassMenuContent
+                        side="right"
+                        align="start"
+                        sideOffset={6}
+                        className="wisk-glass-menu"
+                      >
+                        {onUpdateRoom && (
+                          <GlassMenuItem
+                            className="wisk-glass-menu__item"
+                            onSelect={() => setEditingRoom(room)}
+                          >
+                            <PencilEdit size={14} strokeWidth={1.5} aria-hidden="true" />
+                            <span>Edit room</span>
+                          </GlassMenuItem>
+                        )}
+                        {onUpdateRoom && onDeleteRoom && (
+                          <GlassMenuSeparator className="wisk-glass-menu__sep" />
+                        )}
+                        {onDeleteRoom && (
+                          <GlassMenuItem
+                            className="wisk-glass-menu__item"
+                            style={{ color: "var(--danger-text)" }}
+                            onSelect={() => {
+                              setDeleteRoomError("");
+                              setDeletingRoom(room);
+                            }}
+                          >
+                            <Trash2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                            <span>Delete room</span>
+                          </GlassMenuItem>
+                        )}
+                      </GlassMenuContent>
+                    </GlassMenu>
+                  )}
+                </div>
               );
             })}
             <div className="room-nav__title">Bots</div>
@@ -353,7 +506,13 @@ export function Sidebar({
               aria-hidden="true"
             />
             <span className="daemon-pill__label">
-              {daemonOnline ? "24/7 Daemon" : "Daemon offline"}
+              {isRemoteMode
+                ? daemonOnline
+                  ? `Remote · ${remoteHost}`
+                  : `Remote offline · ${remoteHost}`
+                : daemonOnline
+                  ? "24/7 Daemon"
+                  : "Daemon offline"}
             </span>
             {(daemonStatus?.total_pending_approvals ?? 0) > 0 && (
               <span
@@ -369,26 +528,37 @@ export function Sidebar({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                className={`daemon-pill__btn ${daemonOnline ? "daemon-pill__btn--stop" : ""}`}
+                className={`daemon-pill__btn ${!isRemoteMode && daemonOnline ? "daemon-pill__btn--stop" : ""}`}
                 disabled={daemonBusy}
                 aria-busy={daemonBusy}
                 onClick={onToggleDaemon}
                 aria-label={
-                  daemonOnline
-                    ? `Stop local 24/7 daemon (${daemonTooltip})`
-                    : `Start local 24/7 daemon (${daemonTooltip})`
+                  isRemoteMode
+                    ? `Manage remote daemon (${daemonTooltip})`
+                    : daemonOnline
+                      ? `Stop local 24/7 daemon (${daemonTooltip})`
+                      : `Start local 24/7 daemon (${daemonTooltip})`
                 }
               >
-                <Power size={16} strokeWidth={2} aria-hidden="true" />
-                <span>
-                  {daemonBusy
-                    ? daemonOnline
-                      ? "Stopping"
-                      : "Starting"
-                    : daemonOnline
-                      ? "Stop"
-                      : "Start"}
-                </span>
+                {isRemoteMode ? (
+                  <>
+                    <Server size={15} strokeWidth={1.8} aria-hidden="true" />
+                    <span>Remote</span>
+                  </>
+                ) : (
+                  <>
+                    <Power size={16} strokeWidth={2} aria-hidden="true" />
+                    <span>
+                      {daemonBusy
+                        ? daemonOnline
+                          ? "Stopping"
+                          : "Starting"
+                        : daemonOnline
+                          ? "Stop"
+                          : "Start"}
+                    </span>
+                  </>
+                )}
               </button>
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-64">
@@ -397,6 +567,185 @@ export function Sidebar({
           </Tooltip>
         </div>
       </div>
+
+      {editingRoom && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !editRoomSaving) setEditingRoom(null);
+          }}
+        >
+          <DialogContent className="room-dialog">
+            <DialogHeader>
+              <DialogTitle>Edit room</DialogTitle>
+              <DialogDescription>
+                Rename this room or update its participating bots.
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitRoomEdit();
+              }}
+            >
+              <label className="field">
+                Room name
+                <Input
+                  autoFocus
+                  value={editRoomName}
+                  maxLength={80}
+                  disabled={editRoomSaving}
+                  onChange={(e) => setEditRoomName(e.target.value)}
+                  required
+                />
+              </label>
+
+              {missingEditMembers.length > 0 && (
+                <div
+                  className="rounded-lg px-3 py-2 text-[12px] space-y-1.5"
+                  style={{
+                    background: "var(--warning-bg)",
+                    color: "var(--warning-text)",
+                  }}
+                  role="status"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">
+                      {missingEditMembers.length} deleted {missingEditMembers.length === 1 ? "bot" : "bots"} in this room
+                    </span>
+                    <button
+                      type="button"
+                      className="underline font-medium"
+                      disabled={editRoomSaving}
+                      onClick={() =>
+                        setEditRoomMembers((prev) =>
+                          prev.filter((id) => !missingEditMembers.includes(id)),
+                        )
+                      }
+                    >
+                      Remove missing
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {missingEditMembers.map((missingId) => (
+                      <span
+                        key={missingId}
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
+                        style={{ background: "var(--bg-surface)", color: "var(--text-secondary)" }}
+                      >
+                        @{missingId}
+                        <button
+                          type="button"
+                          aria-label={`Remove deleted bot ${missingId}`}
+                          disabled={editRoomSaving}
+                          onClick={() =>
+                            setEditRoomMembers((prev) => prev.filter((id) => id !== missingId))
+                          }
+                        >
+                          <X size={11} aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <fieldset>
+                <legend>Members · {validSelectedEditCount} active selected</legend>
+                <div className="room-picker">
+                  {bots.map((bot) => {
+                    const checked = editRoomMembers.includes(bot.id);
+                    return (
+                      <label key={bot.id}>
+                        <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="sm" decorative />
+                        <span className="truncate">
+                          {bot.name} <small>@{bot.id}</small>
+                        </span>
+                        {bot.status.kind !== "ok" && <small>Repair config</small>}
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={editRoomSaving || bot.status.kind !== "ok"}
+                          onChange={(e) =>
+                            setEditRoomMembers((prev) =>
+                              e.target.checked
+                                ? [...prev, bot.id]
+                                : prev.filter((id) => id !== bot.id),
+                            )
+                          }
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              {editRoomError && (
+                <p role="alert" className="field__hint--error">
+                  {editRoomError}
+                </p>
+              )}
+              <div className="room-dialog__actions">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={editRoomSaving}
+                  onClick={() => setEditingRoom(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={editRoomSaving || !editRoomName.trim() || validSelectedEditCount < 2}
+                >
+                  {editRoomSaving ? "Saving…" : "Save changes"}
+                </Button>
+              </div>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {deletingRoom && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !deleteRoomBusy) setDeletingRoom(null);
+          }}
+        >
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Delete room &ldquo;{deletingRoom.name}&rdquo;?</DialogTitle>
+              <DialogDescription>
+                This permanently removes the room and its shared chat history. Individual bots and their private files are untouched.
+              </DialogDescription>
+            </DialogHeader>
+            {deleteRoomError && (
+              <p role="alert" className="field__hint--error">
+                {deleteRoomError}
+              </p>
+            )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={deleteRoomBusy}
+                onClick={() => setDeletingRoom(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={deleteRoomBusy}
+                onClick={() => void confirmRoomDelete()}
+              >
+                {deleteRoomBusy ? "Deleting…" : "Delete room"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </aside>
   );
 }

@@ -312,6 +312,32 @@ pub async fn execute_web_browse(
     }
 }
 
+fn headless_browser_args(
+    profile_dir: &Path,
+    proxy_url: &str,
+    url: &str,
+    wait_ms: u64,
+) -> Vec<String> {
+    vec![
+        "--headless=new".to_string(),
+        "--disable-gpu".to_string(),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--disable-extensions".to_string(),
+        "--disable-background-networking".to_string(),
+        "--disable-sync".to_string(),
+        "--disable-default-apps".to_string(),
+        "--mute-audio".to_string(),
+        "--blink-settings=imagesEnabled=false".to_string(),
+        format!("--proxy-server={proxy_url}"),
+        "--proxy-bypass-list=<-loopback>".to_string(),
+        format!("--user-data-dir={}", profile_dir.display()),
+        format!("--virtual-time-budget={wait_ms}"),
+        "--dump-dom".to_string(),
+        url.to_string(),
+    ]
+}
+
 async fn run_headless_dump_dom(
     browser_path: &Path,
     profile_dir: &Path,
@@ -319,25 +345,14 @@ async fn run_headless_dump_dom(
     wait_ms: u64,
     cancel: CancellationToken,
 ) -> Result<String, CoreError> {
+    let _proxy = crate::web_proxy::ScopedWebProxy::start(&[443, 80], &cancel).await?;
+    let args = headless_browser_args(profile_dir, &_proxy.proxy_url(), url, wait_ms);
+
     let mut cmd = Command::new(browser_path);
-    cmd.args([
-        "--headless=new",
-        "--disable-gpu",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-extensions",
-        "--disable-background-networking",
-        "--disable-sync",
-        "--disable-default-apps",
-        "--mute-audio",
-        "--blink-settings=imagesEnabled=false",
-    ])
-    .arg(format!("--user-data-dir={}", profile_dir.display()))
-    .arg(format!("--virtual-time-budget={wait_ms}"))
-    .args(["--dump-dom", url])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
 
     #[cfg(windows)]
     {
@@ -453,6 +468,19 @@ mod tests {
         assert_eq!(links[0].1, "https://example.com/flights/casablanca");
         assert_eq!(links[1].0, "Promo");
         assert_eq!(links[1].1, "https://partner.example.org/promo?a=1&b=2");
+    }
+
+    #[test]
+    fn headless_browser_args_enforce_ephemeral_proxy_and_loopback_bypass_disabled() {
+        let args = headless_browser_args(
+            Path::new("tmp-profile"),
+            "http://127.0.0.1:45678",
+            "https://example.org",
+            5_000,
+        );
+        assert!(args.contains(&"--proxy-server=http://127.0.0.1:45678".to_string()));
+        assert!(args.contains(&"--proxy-bypass-list=<-loopback>".to_string()));
+        assert!(args.contains(&"--dump-dom".to_string()));
     }
 
     #[test]

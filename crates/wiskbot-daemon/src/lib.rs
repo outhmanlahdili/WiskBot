@@ -645,6 +645,7 @@ mod tests {
         })
         .unwrap();
         let upsert_resp = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::PUT)
@@ -660,5 +661,290 @@ mod tests {
         let ub = upsert_resp.into_body().collect().await.unwrap().to_bytes();
         let upserted: wiskbot_core::BotSyncPushResponse = serde_json::from_slice(&ub).unwrap();
         assert!(upserted.created);
+
+        // GET /sync/bots/wisk?include_logs=false returns brain files without transferring logs.
+        let light_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sync/bots/wisk?include_logs=false")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(light_resp.status(), StatusCode::OK);
+        let lb = light_resp.into_body().collect().await.unwrap().to_bytes();
+        let light: wiskbot_core::BotSyncPullResponse = serde_json::from_slice(&lb).unwrap();
+        assert_eq!(light.skill_md, "# Updated Skill");
+        assert!(light.messages.is_empty());
+        assert!(light.audit_entries.is_empty());
+        assert!(light.pending_approvals.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sandbox_browse_read_enforces_auth_traversal_bounds_and_offline_fail_closed() {
+        let (_data, work, state) = test_state();
+        let app = api::build_router(Arc::clone(&state));
+        let token = state.auth_token.clone();
+
+        // Write a host file in work_dir to prove sandbox endpoints NEVER fall back to host files.
+        std::fs::write(work.path().join("host-only.txt"), "host secret").unwrap();
+
+        // Unauthenticated requests -> 401
+        for uri in [
+            "/bots/wisk/sandbox/files",
+            "/bots/wisk/sandbox/file?path=host-only.txt",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // Sandbox disabled -> 403
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/bots/wisk/sandbox/files")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Local-targeted bot ("code") -> 403
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/bots/code/sandbox/files")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Enable sandbox on remote bot "wisk".
+        let bot = state.store.lock().unwrap().get_bot("wisk").unwrap();
+        let mut config = bot.config.unwrap();
+        config.permissions.sandbox = true;
+        let sync = Request::builder()
+            .method(Method::PUT)
+            .uri("/sync/sandbox-bots/wisk")
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "config": config,
+                    "skill_md": bot.skill_md,
+                    "memory_md": bot.memory_md
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(sync).await.unwrap().status(), StatusCode::OK);
+
+        // Path traversal & invalid paths rejected (400) for subdir listing
+        for bad_uri in [
+            "/bots/wisk/sandbox/files?path=..%2Fetc",
+            "/bots/wisk/sandbox/files?path=a%2F..%2F..%2Fb",
+            "/bots/wisk/sandbox/files?path=%2Fetc%2Fpasswd",
+            "/bots/wisk/sandbox/files?path=C%3A%5CWindows",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(bad_uri)
+                        .header(AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "expected 400 for {bad_uri}");
+        }
+
+        // Path traversal, root path, and invalid max_bytes rejected (400) for bounded read
+        let over_cap = wiskbot_core::sandbox::MAX_SANDBOX_READ_BYTES + 1;
+        for bad_uri in [
+            "/bots/wisk/sandbox/file?path=.".to_string(),
+            "/bots/wisk/sandbox/file?path=..%2Fsecret.txt".to_string(),
+            "/bots/wisk/sandbox/file?path=%2Fetc%2Fpasswd".to_string(),
+            "/bots/wisk/sandbox/file?path=notes.md&max_bytes=0".to_string(),
+            format!("/bots/wisk/sandbox/file?path=notes.md&max_bytes={over_cap}"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(&bad_uri)
+                        .header(AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "expected 400 for {bad_uri}");
+        }
+
+        // Valid paths with computer not started / Docker offline fail closed (400) and never leak host files
+        let list_offline = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/bots/wisk/sandbox/files?path=.")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_offline.status(), StatusCode::BAD_REQUEST);
+        let list_body = String::from_utf8_lossy(
+            &list_offline.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .into_owned();
+        assert!(!list_body.contains("host-only.txt"));
+
+        let read_offline = app
+            .oneshot(
+                Request::builder()
+                    .uri("/bots/wisk/sandbox/file?path=host-only.txt&max_bytes=1024")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_offline.status(), StatusCode::BAD_REQUEST);
+        let read_body = String::from_utf8_lossy(
+            &read_offline.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .into_owned();
+        assert!(!read_body.contains("host secret"));
+    }
+
+    #[tokio::test]
+    async fn sandbox_remove_validates_target_id_and_sandbox_id_scope() {
+        let (data_dir, _work, state) = test_state();
+        let app = api::build_router(Arc::clone(&state));
+        let token = state.auth_token.clone();
+
+        // Unauthenticated DELETE -> 401
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/bots/wisk/sandbox")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Local-targeted bot ("code") -> 403
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/bots/code/sandbox")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Nonexistent bot -> idempotent 200 with nothing removed
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/bots/ghost-bot/sandbox")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let report: wiskbot_core::sandbox::SandboxRemovalReport =
+            serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report.bot_id, "ghost-bot");
+        assert!(report.container_name.is_none());
+        assert!(!report.container_removed);
+        assert!(!report.volume_removed);
+
+        // Remote bot without sandbox.id -> idempotent 200 with nothing removed
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/bots/wisk/sandbox")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let report: wiskbot_core::sandbox::SandboxRemovalReport =
+            serde_json::from_slice(&bytes).unwrap();
+        assert!(!report.container_removed);
+        assert!(!report.volume_removed);
+
+        // Malformed sandbox.id -> 400 Bad Request (never invokes Docker with untrusted name) + audited
+        std::fs::write(data_dir.path().join("bots/wisk/sandbox.id"), "--malicious-flag").unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/bots/wisk/sandbox")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let audits = state.store.lock().unwrap().load_audit_log("wisk").unwrap();
+        assert!(audits
+            .iter()
+            .any(|a| a.tool == "sandbox_remove" && a.status == "error"));
+
+        // Verify validate_removal_args enforces strict sandbox.id scope
+        let valid_name = format!("wisk-wisk-{}", "a".repeat(32));
+        let valid_cid = "b".repeat(64);
+        assert!(
+            wiskbot_core::sandbox::validate_removal_args("wisk", &valid_name, Some(&valid_cid))
+                .is_ok()
+        );
+        assert!(
+            wiskbot_core::sandbox::validate_removal_args("code", &valid_name, Some(&valid_cid))
+                .is_err()
+        );
+        assert!(
+            wiskbot_core::sandbox::validate_removal_args("wisk", &valid_name, Some("not-hex"))
+                .is_err()
+        );
     }
 }

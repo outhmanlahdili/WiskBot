@@ -3,8 +3,8 @@ mod oauth;
 pub(crate) mod gmail_watch;
 
 use crate::{
-    connectors::{ensure_private_model_allowed, load_meta, update_meta},
-    local_inference::local_model,
+    connectors::{load_meta, update_meta},
+    local_inference::resolve_effective_model,
     AppState,
 };
 use base64::{
@@ -95,21 +95,6 @@ pub struct Status {
     email: Option<String>,
     needs_reconnect: bool,
     can_send: bool,
-}
-
-#[derive(Serialize)]
-pub struct Event {
-    title: String,
-    start: String,
-    end: String,
-}
-
-#[derive(Serialize)]
-pub struct Message {
-    id: String,
-    from: String,
-    subject: String,
-    date: String,
 }
 
 pub(crate) fn is_connected(service: Service) -> bool {
@@ -609,68 +594,6 @@ pub async fn google_test(state: State<'_, AppState>, service: Service) -> Result
     })
 }
 
-async fn fetch_events(
-    state: &AppState,
-    bot: &str,
-    days: Option<u32>,
-    max_results: Option<usize>,
-) -> Result<Vec<Event>> {
-    let service = Service::Calendar;
-    authorized(state, bot, service)?;
-    let _operation = service.operation().await?;
-    let http = client()?;
-    let token = oauth::access_token(&http, service, &state.data_dir).await?;
-    let now = chrono::Utc::now();
-    let time_min = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let limit = max_results.unwrap_or(20).clamp(1, 50).to_string();
-    let mut query = vec![
-        ("timeMin", time_min.clone()),
-        ("maxResults", limit),
-        ("singleEvents", "true".into()),
-        ("orderBy", "startTime".into()),
-        (
-            "fields",
-            "items(summary,start(date,dateTime),end(date,dateTime))".into(),
-        ),
-    ];
-    if let Some(d) = days {
-        let end = (now + chrono::Duration::days(d.clamp(1, 90) as i64))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        query.push(("timeMax", end));
-    }
-    let request = http.get(CALENDAR_EVENTS).query(&query);
-    authorized(state, bot, service)?;
-    let data = read(request, &token).await?;
-    authorized(state, bot, service)?;
-    let timestamp = |event: &Value, field: &str| {
-        event[field]["dateTime"]
-            .as_str()
-            .or_else(|| event[field]["date"].as_str())
-            .unwrap_or("")
-            .to_owned()
-    };
-    Ok(data["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|event| Event {
-            title: event["summary"]
-                .as_str()
-                .unwrap_or("Untitled event")
-                .chars()
-                .take(250)
-                .collect(),
-            start: timestamp(event, "start"),
-            end: timestamp(event, "end"),
-        })
-        .collect())
-}
-
-#[tauri::command]
-pub async fn google_events(state: State<'_, AppState>, bot: String) -> Result<Vec<Event>> {
-    fetch_events(&state, &bot, None, Some(20)).await
-}
-
 fn format_calendar_range(start_date: Option<&str>, end_date: Option<&str>, start_dt: Option<&str>, end_dt: Option<&str>) -> String {
     if let Some(sd) = start_date.filter(|s| !s.is_empty()) {
         if let Some(ed) = end_date.filter(|s| !s.is_empty()) {
@@ -700,7 +623,7 @@ pub(crate) async fn tool_calendar_events(
 ) -> Result<String> {
     let service = Service::Calendar;
     let config = authorized(state, bot, service)?;
-    ensure_private_model_allowed(state, &config).await?;
+    resolve_effective_model(state, &config, true).await?;
     let _operation = service.operation().await?;
     let http = client()?;
     let now = chrono::Utc::now();
@@ -815,57 +738,6 @@ pub(crate) fn header(message: &Value, wanted: &str) -> String {
         .collect()
 }
 
-async fn fetch_messages(
-    state: &AppState,
-    bot: &str,
-    query: Option<&str>,
-    max_results: usize,
-) -> Result<Vec<Message>> {
-    let service = Service::Gmail;
-    authorized(state, bot, service)?;
-    let _operation = service.operation().await?;
-    let http = client()?;
-    let token = oauth::access_token(&http, service, &state.data_dir).await?;
-    let limit = max_results.clamp(1, 15);
-    let mut params = vec![
-        ("labelIds", "INBOX".to_string()),
-        ("maxResults", limit.to_string()),
-        ("fields", "messages(id)".to_string()),
-    ];
-    if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-        params.push(("q", q.to_string()));
-    }
-    let request = http.get(format!("{GMAIL}/messages")).query(&params);
-    authorized(state, bot, service)?;
-    let list = read(request, &token).await?;
-    let mut messages = Vec::new();
-    for row in list["messages"].as_array().into_iter().flatten().take(limit) {
-        let id = message_id(row["id"].as_str().unwrap_or(""))?;
-        let request = http.get(format!("{GMAIL}/messages/{id}")).query(&[
-            ("format", "metadata"),
-            ("metadataHeaders", "From"),
-            ("metadataHeaders", "Subject"),
-            ("metadataHeaders", "Date"),
-            ("fields", "payload(headers(name,value))"),
-        ]);
-        authorized(state, bot, service)?;
-        let data = read(request, &token).await?;
-        messages.push(Message {
-            id: id.into(),
-            from: header(&data, "From"),
-            subject: header(&data, "Subject"),
-            date: header(&data, "Date"),
-        });
-    }
-    authorized(state, bot, service)?;
-    Ok(messages)
-}
-
-#[tauri::command]
-pub async fn gmail_messages(state: State<'_, AppState>, bot: String) -> Result<Vec<Message>> {
-    fetch_messages(&state, &bot, None, 5).await
-}
-
 pub(crate) async fn tool_gmail_list_messages(
     state: &AppState,
     bot: &str,
@@ -874,7 +746,7 @@ pub(crate) async fn tool_gmail_list_messages(
 ) -> Result<String> {
     let service = Service::Gmail;
     let config = authorized(state, bot, service)?;
-    ensure_private_model_allowed(state, &config).await?;
+    resolve_effective_model(state, &config, true).await?;
     let _operation = service.operation().await?;
     let http = client()?;
     let limit = max_results.unwrap_or(8).clamp(1, 15);
@@ -966,7 +838,7 @@ pub(crate) async fn tool_gmail_read_message(
 ) -> Result<String> {
     let service = Service::Gmail;
     let config = authorized(state, bot, service)?;
-    ensure_private_model_allowed(state, &config).await?;
+    resolve_effective_model(state, &config, true).await?;
     let id = message_id(raw_id.trim())?;
     let _operation = service.operation().await?;
     let http = client()?;
@@ -1026,7 +898,7 @@ fn encode_subject_header(subject: &str) -> String {
     }
 }
 
-fn build_gmail_raw_message(to: &str, subject: &str, body: &str) -> Result<String> {
+pub(super) fn build_gmail_raw_message(to: &str, subject: &str, body: &str) -> Result<String> {
     if to.is_empty()
         || to
             .chars()
@@ -1061,7 +933,7 @@ pub(crate) async fn tool_gmail_send_message(
 ) -> Result<String> {
     let service = Service::Gmail;
     let config = authorized(state, bot, service)?;
-    ensure_private_model_allowed(state, &config).await?;
+    resolve_effective_model(state, &config, true).await?;
     let to = to.trim();
     let subject = subject.trim();
     let body = body.trim();
@@ -1166,38 +1038,6 @@ fn find_mime_text(part: &Value, target_mime: &str, depth: usize) -> Option<Strin
 fn plain_text(part: &Value, depth: usize) -> Option<String> {
     find_mime_text(part, "text/plain", depth)
         .or_else(|| find_mime_text(part, "text/html", depth))
-}
-
-#[tauri::command]
-pub async fn gmail_draft(
-    state: State<'_, AppState>,
-    bot: String,
-    message: String,
-) -> Result<String> {
-    let service = Service::Gmail;
-    let config = authorized(&state, &bot, service)?;
-    let id = message_id(&message)?;
-    let _operation = service.operation().await?;
-    let http = client()?;
-    let model = local_model(&state, config).await?;
-    let token = oauth::access_token(&http, service, &state.data_dir).await?;
-    let request = http
-        .get(format!("{GMAIL}/messages/{id}"))
-        .query(&[("format", "full"), ("fields", "labelIds,snippet,payload")]);
-    authorized(&state, &bot, service)?;
-    let mail = read(request, &token).await?;
-    if !mail["labelIds"]
-        .as_array()
-        .is_some_and(|labels| labels.iter().any(|label| label == "INBOX"))
-    {
-        return Err("Select a message from the inbox.".into());
-    }
-    let text = reply_excerpt(&mail)
-        .ok_or("This message has no supported text to draft from.")?;
-    authorized(&state, &bot, service)?;
-    let draft = draft_reply(&model, &mail, text).await?;
-    authorized(&state, &bot, service)?;
-    Ok(draft)
 }
 
 fn reply_excerpt(mail: &Value) -> Option<String> {

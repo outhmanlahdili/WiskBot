@@ -12,7 +12,7 @@ use tokio::{
     sync::Semaphore,
 };
 use tokio_util::sync::CancellationToken;
-use wiskbot_core::{validate_public_web_url, web::is_non_public_ip};
+use wiskbot_core::{validate_public_web_url, web_proxy::is_non_public_ip};
 
 fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "Public HTTPS only")
@@ -35,15 +35,7 @@ fn host(line: &str) -> io::Result<String> {
 }
 
 fn public(ip: IpAddr) -> bool {
-    if is_non_public_ip(ip) {
-        return false;
-    }
-    match ip {
-        IpAddr::V4(v) => {
-            v.octets()[0] < 224 && !(v.octets()[0] == 198 && matches!(v.octets()[1], 18 | 19))
-        }
-        IpAddr::V6(v) => v.segments()[0] & 0xe000 == 0x2000 && v.segments()[0] != 0x2002,
-    }
+    !is_non_public_ip(ip)
 }
 
 async fn connect(client: &mut TcpStream) -> io::Result<TcpStream> {

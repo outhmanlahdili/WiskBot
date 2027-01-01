@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
+  KeyRound,
   PencilEdit,
   Plus,
   RefreshCw,
   SolidPlug,
   SolidServer,
   Trash2,
+  X,
 } from "@/components/icons";
 import {
   deleteMcpServer,
@@ -34,6 +37,9 @@ interface ServerDraft {
   command: string;
   argsText: string;
   envText: string;
+  keyringSecretKeys: string[];
+  legacyPlaintextKeys: string[];
+  legacyPlaintextEnv: Record<string, string>;
   enabled: boolean;
   autoApproveReadOnly: boolean;
 }
@@ -44,6 +50,9 @@ const EMPTY_DRAFT: ServerDraft = {
   command: "",
   argsText: "",
   envText: "",
+  keyringSecretKeys: [],
+  legacyPlaintextKeys: [],
+  legacyPlaintextEnv: {},
   enabled: true,
   autoApproveReadOnly: false,
 };
@@ -57,6 +66,9 @@ const PRESETS: Array<{ label: string; draft: ServerDraft }> = [
       command: "npx",
       argsText: "-y\n@playwright/mcp@latest",
       envText: "",
+      keyringSecretKeys: [],
+      legacyPlaintextKeys: [],
+      legacyPlaintextEnv: {},
       enabled: true,
       autoApproveReadOnly: false,
     },
@@ -69,6 +81,9 @@ const PRESETS: Array<{ label: string; draft: ServerDraft }> = [
       command: "npx",
       argsText: "-y\n@modelcontextprotocol/server-filesystem\n.",
       envText: "",
+      keyringSecretKeys: [],
+      legacyPlaintextKeys: [],
+      legacyPlaintextEnv: {},
       enabled: true,
       autoApproveReadOnly: false,
     },
@@ -100,8 +115,14 @@ function parseEnv(raw: string): { env: Record<string, string>; error: string | n
   return { env, error: null };
 }
 
-function formatEnv(env: Record<string, string>): string {
+function formatPlainEnv(
+  env: Record<string, string>,
+  keyringKeys: string[],
+  legacyPlaintextKeys: string[],
+): string {
+  const excluded = new Set([...keyringKeys, ...legacyPlaintextKeys]);
   return Object.entries(env)
+    .filter(([k]) => !excluded.has(k))
     .map(([k, v]) => `${k}=${v}`)
     .join("\n");
 }
@@ -159,12 +180,25 @@ export function McpServersSection({ active }: McpServersSectionProps) {
     setSaving(true);
     setError(null);
     try {
+      const mergedEnv: Record<string, string> = {};
+      for (const legacyKey of draft.legacyPlaintextKeys) {
+        if (legacyKey in draft.legacyPlaintextEnv) {
+          mergedEnv[legacyKey] = draft.legacyPlaintextEnv[legacyKey];
+        }
+      }
+      for (const [k, v] of Object.entries(env)) {
+        mergedEnv[k] = v;
+      }
+      const envSecretKeys = Array.from(
+        new Set([...draft.keyringSecretKeys, ...draft.legacyPlaintextKeys]),
+      );
       await upsertMcpServer({
         id: draft.id,
         name: draft.name.trim(),
         command: draft.command.trim(),
         args: parseLines(draft.argsText),
-        env,
+        env: mergedEnv,
+        env_secret_keys: envSecretKeys,
         enabled: draft.enabled,
         auto_approve_read_only: draft.autoApproveReadOnly,
       });
@@ -280,7 +314,12 @@ export function McpServersSection({ active }: McpServersSectionProps) {
               size="sm"
               onClick={() => {
                 setError(null);
-                setDraft({ ...preset.draft });
+                setDraft({
+                  ...preset.draft,
+                  keyringSecretKeys: [],
+                  legacyPlaintextKeys: [],
+                  legacyPlaintextEnv: {},
+                });
               }}
             >
               <Plus size={14} strokeWidth={1.5} />
@@ -350,6 +389,88 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                 }}
               />
             </label>
+
+            {draft.keyringSecretKeys.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                  Saved secret env keys (OS Keyring · masked)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {draft.keyringSecretKeys.map((secretKey) => (
+                    <span
+                      key={secretKey}
+                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px]"
+                      style={{
+                        background: "var(--brand-emerald-soft)",
+                        color: "var(--brand-emerald-ink)",
+                      }}
+                    >
+                      <KeyRound size={11} strokeWidth={1.6} aria-hidden="true" />
+                      <span>{secretKey}=••••••••</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove keyring secret ${secretKey}`}
+                        title="Remove saved secret on save"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            keyringSecretKeys: draft.keyringSecretKeys.filter((k) => k !== secretKey),
+                          })
+                        }
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  Existing secrets stay masked in Windows Credential Manager. Enter KEY=NEW_VALUE below to replace one, or remove a chip above to delete it.
+                </p>
+              </div>
+            )}
+
+            {draft.legacyPlaintextKeys.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="text-[12px] font-medium" style={{ color: "var(--warning-text)" }}>
+                  Legacy fallback secret env keys (kept in config until keyring is available)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {draft.legacyPlaintextKeys.map((legacyKey) => (
+                    <span
+                      key={legacyKey}
+                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px]"
+                      style={{
+                        background: "var(--warning-bg)",
+                        color: "var(--warning-text)",
+                      }}
+                    >
+                      <AlertTriangle size={11} strokeWidth={1.6} aria-hidden="true" />
+                      <span>{legacyKey}=••••••••</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove legacy secret ${legacyKey}`}
+                        title="Remove fallback secret on save"
+                        onClick={() => {
+                          const nextLegacyEnv = { ...draft.legacyPlaintextEnv };
+                          delete nextLegacyEnv[legacyKey];
+                          setDraft({
+                            ...draft,
+                            legacyPlaintextKeys: draft.legacyPlaintextKeys.filter((k) => k !== legacyKey),
+                            legacyPlaintextEnv: nextLegacyEnv,
+                          });
+                        }}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  Preserved automatically when you save other changes (and retried for OS Keyring migration). Remove a chip above to delete it, or set KEY=NEW_VALUE below to replace it.
+                </p>
+              </div>
+            )}
+
             <label className="block space-y-1">
               <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
                 Environment variables (optional, KEY=VALUE per line)
@@ -366,6 +487,9 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                   border: "1px solid var(--border-subtle)",
                 }}
               />
+              <span className="block text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                Keys matching *TOKEN*, *KEY*, *SECRET*, *PASSWORD*, or *AUTH* are saved automatically in OS Keyring rather than mcp_servers.json.
+              </span>
             </label>
             <div className="flex items-center justify-between pt-1">
               <div>
@@ -426,6 +550,8 @@ export function McpServersSection({ active }: McpServersSectionProps) {
           <div className="settings-card">
             {servers.map((entry) => {
               const { config, discovered_tools: tools } = entry;
+              const keyringKeys = entry.keyring_secret_keys ?? config.env_secret_keys ?? [];
+              const legacyPlaintextKeys = entry.legacy_plaintext_secret_keys ?? [];
               const isExpanded = expandedId === config.id;
               const testRes = testResults[config.id];
               const cmdPreview = [config.command, ...config.args].join(" ");
@@ -437,8 +563,21 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                         <SolidPlug size={17} />
                       </span>
                       <div className="settings-row__info min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="settings-row__label truncate">{config.name}</span>
+                          {keyringKeys.length > 0 && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                              style={{
+                                background: "var(--brand-emerald-soft)",
+                                color: "var(--brand-emerald-ink)",
+                              }}
+                              title={`Stored securely in OS Keyring: ${keyringKeys.join(", ")}`}
+                            >
+                              <KeyRound size={10} strokeWidth={1.6} aria-hidden="true" />
+                              {keyringKeys.length} in keyring
+                            </span>
+                          )}
                           {tools.length > 0 && (
                             <button
                               type="button"
@@ -480,12 +619,21 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                         aria-label={`Edit ${config.name}`}
                         onClick={() => {
                           setError(null);
+                          const legacyEnv: Record<string, string> = {};
+                          for (const k of legacyPlaintextKeys) {
+                            if (k in config.env) {
+                              legacyEnv[k] = config.env[k];
+                            }
+                          }
                           setDraft({
                             id: config.id,
                             name: config.name,
                             command: config.command,
                             argsText: config.args.join("\n"),
-                            envText: formatEnv(config.env),
+                            envText: formatPlainEnv(config.env, keyringKeys, legacyPlaintextKeys),
+                            keyringSecretKeys: [...keyringKeys],
+                            legacyPlaintextKeys: [...legacyPlaintextKeys],
+                            legacyPlaintextEnv: legacyEnv,
                             enabled: config.enabled,
                             autoApproveReadOnly: config.auto_approve_read_only,
                           });
@@ -510,6 +658,23 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                       />
                     </div>
                   </div>
+
+                  {legacyPlaintextKeys.length > 0 && (
+                    <div
+                      className="mx-4 mb-2.5 flex items-start gap-2 rounded-md px-3 py-2 text-[12px]"
+                      style={{
+                        background: "var(--warning-bg)",
+                        color: "var(--warning-text)",
+                      }}
+                      role="status"
+                    >
+                      <AlertTriangle size={14} strokeWidth={1.6} className="mt-0.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        Keyring fallback active: {legacyPlaintextKeys.join(", ")}{" "}
+                        {legacyPlaintextKeys.length === 1 ? "remains" : "remain"} in legacy config env until Windows Credential Manager is available and re-saved.
+                      </span>
+                    </div>
+                  )}
 
                   {testRes && (
                     <div
@@ -550,17 +715,30 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                               </span>
                             )}
                           </div>
-                          {t.read_only_hint && (
-                            <span
-                              className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px]"
-                              style={{
-                                background: "var(--bg-surface-hover)",
-                                color: "var(--text-secondary)",
-                              }}
-                            >
-                              read-only
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {t.annotations?.destructive_hint && (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px]"
+                                style={{
+                                  background: "var(--warning-bg)",
+                                  color: "var(--warning-text)",
+                                }}
+                              >
+                                destructive
+                              </span>
+                            )}
+                            {t.read_only_hint && (
+                              <span
+                                className="rounded-full px-1.5 py-0.5 text-[10px]"
+                                style={{
+                                  background: "var(--bg-surface-hover)",
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                read-only
+                              </span>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>

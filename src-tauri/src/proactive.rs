@@ -156,6 +156,7 @@ pub struct Inbox {
     gmail_drafts: Vec<(String, crate::gmail_watch::Draft)>,
     gmail_issues: Vec<(String, String)>,
     github_review: Option<crate::github::ReviewSummary>,
+    github_reviews: Vec<crate::github::ReviewSummary>,
     initiatives: Vec<(String, crate::initiative::InboxView)>,
     unavailable: Vec<String>,
     any_enabled: bool,
@@ -166,18 +167,19 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
     let data_dir = state.data_dir.clone();
     Ok(with_store(state.store.clone(), move |store| {
         let mut inbox = Inbox::default();
-        match crate::github::pending_review(&data_dir) {
-            Ok(review) => inbox.github_review = review,
-            Err(_) => inbox.unavailable.push("GitHub review".into()),
-        }
         let bots = store.list_bots()?;
-        inbox.github_review = inbox.github_review.filter(|review| {
-            bots.iter().any(|bot| {
-                bot.id == review.bot_id && bot.execution_target == ExecutionTarget::Local
-            })
-        });
         for bot in bots {
             if bot.execution_target == ExecutionTarget::Local {
+                match crate::github::pending_review_for_bot(&data_dir, &bot.id) {
+                    Ok(Some(review)) => {
+                        if inbox.github_review.is_none() {
+                            inbox.github_review = Some(review.clone());
+                        }
+                        inbox.github_reviews.push(review);
+                    }
+                    Ok(None) => {}
+                    Err(_) => inbox.unavailable.push(format!("{} GitHub review", bot.name)),
+                }
                 match bot_dir(store, &bot.id).and_then(|dir| crate::gmail_watch::inbox(&dir)) {
                     Ok((drafts, issue)) => {
                         inbox
@@ -217,7 +219,7 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
 
 fn build_brief(store: &BotStore, data_dir: &Path, id: &str, config: &BotConfig, created_at: DateTime<Utc>) -> Brief {
     let approvals = store.load_pending_approvals(Some(id));
-    let review = crate::github::pending_review(data_dir);
+    let review = crate::github::pending_review_for_bot(data_dir, id);
     let runtime = store.routine_state(config);
     let mut brief = Brief {
         created_at,
@@ -419,5 +421,62 @@ mod tests {
         std::fs::write(dir.join(FILE), "{").unwrap();
         assert!(deliver(&reopened, &workspace.0, "wisk", now).is_err());
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "{");
+    }
+
+    #[test]
+    fn build_brief_detects_second_bots_per_bot_github_draft() {
+        let root = std::env::temp_dir().join(format!(
+            "wisk_brief_gh_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = BotStore::new(root.clone());
+        store.init_and_seed().unwrap();
+
+        // Both `code` (1st alphabetically) and `wisk` (2nd alphabetically) have pending GitHub drafts.
+        for (bot_id, repo, num) in [("code", "org/alpha", 10u64), ("wisk", "org/beta", 20u64)] {
+            let watch_json = serde_json::json!({
+                "bot": bot_id,
+                "access": "writes_ask_first",
+                "repo": repo,
+                "since": "2026-12-30T00:00:00Z",
+                "cursor": num,
+                "notice": "",
+                "draft": {
+                    "number": num,
+                    "title": format!("Issue #{num}"),
+                    "body": "Draft reply",
+                    "sending": false
+                }
+            });
+            let dir = bot_dir(&store, bot_id).unwrap();
+            std::fs::write(
+                dir.join("github_watch.json"),
+                serde_json::to_string_pretty(&watch_json).unwrap(),
+            )
+            .unwrap();
+        }
+
+        let now = Utc::now();
+        let code_cfg = store.get_bot("code").unwrap().config.unwrap();
+        let wisk_cfg = store.get_bot("wisk").unwrap().config.unwrap();
+        let research_cfg = store.get_bot("research").unwrap().config.unwrap();
+
+        let code_brief = build_brief(&store, &root, "code", &code_cfg, now);
+        let wisk_brief = build_brief(&store, &root, "wisk", &wisk_cfg, now);
+        let research_brief = build_brief(&store, &root, "research", &research_cfg, now);
+
+        assert!(code_brief.github_review, "1st bot should see its pending draft");
+        assert!(
+            wisk_brief.github_review,
+            "2nd bot must also see its own per-bot pending GitHub draft"
+        );
+        assert!(
+            !research_brief.github_review,
+            "bot without a draft should not report github_review"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

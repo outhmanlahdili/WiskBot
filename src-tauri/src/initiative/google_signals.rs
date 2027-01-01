@@ -262,19 +262,35 @@ fn calendar_signals_from_response(
             };
             let title_a = sanitize_display(&a.raw_summary, MAX_OVERLAP_EVENT_CHARS, "Untitled event");
             let title_b = sanitize_display(&b.raw_summary, MAX_OVERLAP_EVENT_CHARS, "Untitled event");
+            let overlap_key = format!(
+                "calendar:{acct_tag}:overlap:{}:{}",
+                stable_id_part(id_lo),
+                stable_id_part(id_hi)
+            );
+            let overlap_proposal = format!(
+                "Two upcoming calendar events overlap by {overlap_mins} {} starting at {}. Plan: review both commitments, decide which to attend or shorten, and draft a brief reschedule message for the other before sending anything.",
+                plural(overlap_mins, "minute", "minutes"),
+                format_utc_time(overlap_start, now),
+            );
+            let overlap_title = format!("Calendar overlap: {title_a} & {title_b}");
+            let overlap_file = format!(
+                "calendar-overlap-{}.md",
+                stable_id_part(&overlap_key)
+            );
             signals.push(super::Signal {
-                key: format!(
-                    "calendar:{acct_tag}:overlap:{}:{}",
-                    stable_id_part(id_lo),
-                    stable_id_part(id_hi)
-                ),
+                key: overlap_key,
                 topic: "calendar".into(),
-                title: format!("Calendar overlap: {title_a} & {title_b}"),
-                proposal: format!(
-                    "Two upcoming calendar events overlap by {overlap_mins} {} starting at {}. Plan: review both commitments, decide which to attend or shorten, and draft a brief reschedule message for the other before sending anything.",
-                    plural(overlap_mins, "minute", "minutes"),
-                    format_utc_time(overlap_start, now),
-                ),
+                title: overlap_title.clone(),
+                proposal: overlap_proposal.clone(),
+                action: Some(super::ProposedAction {
+                    kind: super::ProposedActionKind::CreateDeliverable,
+                    target: overlap_file,
+                    args: serde_json::json!({
+                        "title": overlap_title,
+                        "text": overlap_proposal,
+                    }),
+                }),
+                signal_revision: Some(overlap_start.to_rfc3339()),
             });
             overlapped_ids.insert(a.id.clone());
             overlapped_ids.insert(b.id.clone());
@@ -316,14 +332,26 @@ fn calendar_signals_from_response(
                 "An upcoming scheduled session starts {lead} ({when}). Plan: review relevant notes and prerequisites, list the key outcomes needed, and gather any materials before it begins."
             )
         };
+        let prep_key = format!("calendar:{acct_tag}:prep:{}", stable_id_part(&ev.id));
+        let prep_title = format!(
+            "Upcoming prep: {}",
+            sanitize_display(&ev.raw_summary, MAX_TITLE_SNIPPET_CHARS, "Untitled event")
+        );
+        let prep_file = format!("meeting-prep-{}.md", stable_id_part(&ev.id));
         signals.push(super::Signal {
-            key: format!("calendar:{acct_tag}:prep:{}", stable_id_part(&ev.id)),
+            key: prep_key,
             topic: "calendar".into(),
-            title: format!(
-                "Upcoming prep: {}",
-                sanitize_display(&ev.raw_summary, MAX_TITLE_SNIPPET_CHARS, "Untitled event")
-            ),
-            proposal,
+            title: prep_title.clone(),
+            proposal: proposal.clone(),
+            action: Some(super::ProposedAction {
+                kind: super::ProposedActionKind::CreateDeliverable,
+                target: prep_file,
+                args: serde_json::json!({
+                    "title": prep_title,
+                    "text": proposal,
+                }),
+            }),
+            signal_revision: Some(ev.start.to_rfc3339()),
         });
         prep_count += 1;
     }
@@ -530,16 +558,32 @@ fn gmail_signals_from_threads(
             stable_id_part(thread_id),
             stable_id_part(last_msg_id),
         );
-        let title = format!(
-            "{}: {}",
-            kind.title_prefix(),
-            sanitize_display(&raw_subject, MAX_TITLE_SNIPPET_CHARS, "(No subject)")
+        let safe_subject =
+            sanitize_display(&raw_subject, MAX_TITLE_SNIPPET_CHARS, "(No subject)");
+        let safe_from = sanitize_display(
+            &header(last_msg, "Reply-To"),
+            120,
+            &sanitize_display(&header(last_msg, "From"), 120, ""),
         );
+        let title = format!("{}: {safe_subject}", kind.title_prefix());
+        let proposal_text: String = kind.proposal().into();
         let signal = super::Signal {
             key: key.clone(),
             topic: "gmail".into(),
             title,
-            proposal: kind.proposal().into(),
+            proposal: proposal_text.clone(),
+            action: Some(super::ProposedAction {
+                kind: super::ProposedActionKind::DraftGmailReply,
+                target: thread_id.to_owned(),
+                args: serde_json::json!({
+                    "thread_id": thread_id,
+                    "message_id": last_msg_id,
+                    "from": safe_from,
+                    "subject": safe_subject,
+                    "text": proposal_text,
+                }),
+            }),
+            signal_revision: Some(last_msg_id.to_owned()),
         };
         ranked.push((kind, Reverse(last_ms), key, signal));
     }

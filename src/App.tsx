@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { NewRoomModal } from "./components/NewRoomModal";
 import { roomAddress } from "./lib/rooms";
-import { listRooms, loadRoomHistory } from "./api/bots";
-import type { Room } from "./types/bot";
+import { deleteRoom, listRooms, loadRoomHistory, updateRoom } from "./api/bots";
+import type { Room, SyncConflict, SyncConflictResolution } from "./types/bot";
 import { CatchUpBanner } from "./components/CatchUpBanner";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -27,6 +27,7 @@ import {
   listQueuedApprovals,
   loadChatHistory,
   resolveQueuedApproval,
+  resolveSyncConflict,
   resolveToolApproval,
   saveDaemonConnection,
   saveMemory,
@@ -195,6 +196,8 @@ export function App() {
   const [daemonConnection, setDaemonConnection] = useState<DaemonConnectionSummary | null>(null);
   const [daemonBusy, setDaemonBusy] = useState(false);
   const [daemonSyncing, setDaemonSyncing] = useState(false);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
+  const [resolvingConflictKey, setResolvingConflictKey] = useState<string | null>(null);
   const [runningRoutines, setRunningRoutines] = useState<Record<string, boolean>>({});
   const [budgetByBot, setBudgetByBot] = useState<Record<string, ContextBudget>>({});
   const [streamAnnouncement, setStreamAnnouncement] = useState("");
@@ -955,10 +958,12 @@ export function App() {
           }
         }
         await refreshDaemonState();
+        setSyncConflicts(report.conflicts);
         if (report.conflicts.length > 0) {
           showToast(
             "warning",
-            `${report.conflicts.length} sync conflict(s) kept local (${report.conflicts.map((c) => `${c.bot_id}/${c.file}`).join(", ")})`,
+            `${report.conflicts.length} sync conflict(s) (${report.conflicts.map((c) => `${c.bot_id}/${c.file}`).join(", ")})`,
+            { label: "Resolve", onClick: () => openSettings("daemon") },
           );
         } else if (!silent) {
           const summary =
@@ -1464,6 +1469,82 @@ export function App() {
     [handleSyncRemoteDaemon, refreshDaemonState, showToast],
   );
 
+  const handleResolveSyncConflict = useCallback(
+    async (botId: string, file: string, resolution: SyncConflictResolution) => {
+      if (!isTauriRuntime()) return;
+      const key = `${botId}:${file}`;
+      setResolvingConflictKey(key);
+      try {
+        const res = await resolveSyncConflict(botId, file, resolution);
+        setSyncConflicts((prev) =>
+          prev.filter((c) => !(c.bot_id === botId && c.file === file)),
+        );
+        if (resolution === "remote") {
+          const list = await listBots();
+          setBots(list);
+          if (selectedBotIdRef.current === botId && !dirtyRef.current) {
+            const fresh = await getBot(botId);
+            if (selectedBotIdRef.current === botId && !dirtyRef.current) {
+              setActiveBot(fresh);
+              setConfigSyncVersion((v) => v + 1);
+              setMemorySyncVersion((v) => v + 1);
+            }
+          }
+        }
+        await refreshDaemonState();
+        showToast("success", res.message || `Resolved ${botId}/${file} (${resolution})`);
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+      } finally {
+        setResolvingConflictKey((curr) => (curr === key ? null : curr));
+      }
+    },
+    [refreshDaemonState, showToast],
+  );
+
+  const handleUpdateRoom = useCallback(
+    async (roomId: string, name: string, nextMembers: string[]): Promise<string | null> => {
+      if (!isTauriRuntime()) return "Desktop runtime required.";
+      try {
+        const updated = await updateRoom(roomId, name, nextMembers);
+        setRooms((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+        setActiveRoom((prev) => (prev?.id === updated.id ? updated : prev));
+        showToast("success", `Updated room "${updated.name}"`);
+        return null;
+      } catch (err) {
+        const msg = formatBackendError(err);
+        showToast("error", msg);
+        return msg;
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteRoom = useCallback(
+    async (roomId: string): Promise<string | null> => {
+      if (!isTauriRuntime()) return "Desktop runtime required.";
+      try {
+        await deleteRoom(roomId);
+        const key = "room:" + roomId;
+        setRooms((prev) => prev.filter((r) => r.id !== roomId));
+        setActiveRoom((prev) => (prev?.id === roomId ? null : prev));
+        setMessagesByBot((prev) => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        showToast("success", "Room deleted");
+        return null;
+      } catch (err) {
+        const msg = formatBackendError(err);
+        showToast("error", msg);
+        return msg;
+      }
+    },
+    [showToast],
+  );
+
   const handleTestDaemonConnection = useCallback(
     async (
       remoteUrl: string,
@@ -1760,7 +1841,7 @@ export function App() {
         daemonOnline={Boolean(daemonStatus?.online)}
         pendingCount={pendingApprovalBotIds.length}
         inbox={<ProactiveInbox bots={bots} active={approvalByBot} queued={queuedApprovals}
-          routines={routineStatus} onOpen={openInboxItem} />}
+          routines={routineStatus} onOpen={openInboxItem} onNotify={showToast} />}
         settingsOpen={settingsOpen}
         activeSettingsSection={settingsSection}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -1777,12 +1858,15 @@ export function App() {
           roomId={activeRoom?.id}
           onRoom={requestRoom}
           onNewRoom={() => setCreatingRoom(true)}
+          onUpdateRoom={handleUpdateRoom}
+          onDeleteRoom={handleDeleteRoom}
           streamingBotIds={streamingBotIds}
           pendingApprovalBotIds={pendingApprovalBotIds}
           lastPreviewByBot={lastPreviewByBot}
           searchQuery={searchQuery}
           searchInputRef={searchInputRef}
           daemonStatus={daemonStatus}
+          daemonConnection={daemonConnection}
           daemonBusy={daemonBusy}
           onSearchChange={setSearchQuery}
           onSelectBot={handleRequestSelectBot}
@@ -1944,6 +2028,8 @@ export function App() {
         daemonConnection={daemonConnection}
         daemonBusy={daemonBusy}
         daemonSyncing={daemonSyncing}
+        syncConflicts={syncConflicts}
+        resolvingConflictKey={resolvingConflictKey}
         busy={busy}
         onClose={() => setSettingsOpen(false)}
         onChangeTheme={setThemePref}
@@ -1960,6 +2046,7 @@ export function App() {
         onSaveDaemonConnection={handleSaveDaemonConnection}
         onTestDaemonConnection={handleTestDaemonConnection}
         onSyncDaemon={() => void handleSyncRemoteDaemon(null, false)}
+        onResolveSyncConflict={handleResolveSyncConflict}
         onRefreshWorkspace={handleRequestRefresh}
         onSelectBot={handleRequestSelectBot}
       />

@@ -63,7 +63,7 @@ export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: Bo
     if (!isTauriRuntime()) return;
     try {
       const [ghRes, ntRes, calRes, gmRes, settingsRes] = await Promise.all([
-        invoke<GitHubWatchStatus | null>("github_status").catch(() => null),
+        invoke<GitHubWatchStatus | null>("github_status", { bot: botId }).catch(() => null),
         invoke<NotionStatus>("notion_status", { bot: botId }).catch(() => null),
         invoke<GoogleStatus>("google_status", { service: "calendar", bot: botId }).catch(() => null),
         invoke<GoogleStatus>("google_status", { service: "gmail", bot: botId }).catch(() => null),

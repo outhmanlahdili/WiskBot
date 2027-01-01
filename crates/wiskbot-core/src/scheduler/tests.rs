@@ -583,3 +583,134 @@ async fn concurrent_manual_run_rejected_while_locked_and_cancel_marks_cancelled(
         Status::Cancelled
     );
 }
+
+#[tokio::test]
+async fn context_tag_is_deterministic_sha256_and_legacy_hash_requires_rereview() {
+    let (_dir, s, mut cfg) = setup();
+    cfg.permissions.update_memory = PermissionMode::Allow;
+    mock(&mut cfg, vec![MEMORY]);
+    save(&s, &cfg);
+    let h = host(&s, ExecutionTarget::Local);
+    let run = h.manual("wisk", Some("brief".into()), None).await.unwrap();
+    let q = &run.queued_approvals[0];
+
+    let state = s.routine_state(&cfg).unwrap();
+    let tag = state.routines["brief"]
+        .context_tag
+        .as_deref()
+        .expect("context_tag should be set");
+    assert!(tag.starts_with("sha256:"), "expected sha256 prefix, got {tag}");
+    assert_eq!(tag.len(), "sha256:".len() + 64);
+
+    // Computing again produces the exact same deterministic digest.
+    let bot = s.runtime_bot("wisk").unwrap();
+    let recomputed = context_tag(&bot, &cfg.schedule.routines[0], &q.tool_call).unwrap();
+    assert_eq!(recomputed, tag);
+
+    // Simulate a legacy unprefixed DefaultHasher tag on disk: ApproveOnce rejects cleanly without panicking.
+    s.edit_state("wisk", |_, st| {
+        st.routines.get_mut("brief").unwrap().context_tag = Some("9a7b3c4d12345678".into());
+        Ok(())
+    })
+    .unwrap();
+    let legacy_err = h
+        .resolve("wisk", &q.request_id, ApprovalDecision::ApproveOnce)
+        .await
+        .unwrap_err();
+    assert!(
+        legacy_err.to_string().contains("legacy hash"),
+        "unexpected error: {legacy_err}"
+    );
+
+    // User can still cleanly deny the legacy stale approval.
+    let denied = h
+        .resolve("wisk", &q.request_id, ApprovalDecision::Deny)
+        .await
+        .unwrap();
+    assert!(!denied.executed);
+}
+
+#[tokio::test]
+async fn runner_processes_all_parallel_native_tool_calls_and_blocks_self_scheduling() {
+    let (_dir, s, mut cfg) = setup();
+    let folder = tempdir().unwrap();
+    std::fs::write(folder.path().join("a.txt"), "alpha-content").unwrap();
+    std::fs::write(folder.path().join("b.txt"), "beta-content").unwrap();
+    cfg.permissions.allowed_root = Some(folder.path().display().to_string());
+    cfg.permissions.read_files = true;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    cfg.model.base_url = Some(format!("http://{}", server.local_addr().unwrap()));
+    std::thread::spawn(move || {
+        let replies = [
+            serde_json::json!({
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        { "function": { "name": "read_file", "arguments": { "path": "a.txt" } } },
+                        { "function": { "name": "read_file", "arguments": { "path": "b.txt" } } },
+                        { "function": { "name": "schedule_routine", "arguments": { "cron": "@every 1m" } } }
+                    ]
+                },
+                "done": true
+            }),
+            serde_json::json!({
+                "message": {
+                    "role": "assistant",
+                    "content": "Read both files."
+                },
+                "done": true
+            }),
+        ];
+        for reply in replies {
+            let (mut socket, _) = server.accept().unwrap();
+            socket.set_read_timeout(Some(Wait::from_secs(5))).unwrap();
+            let mut buf = [0; 32768];
+            let mut request = Vec::new();
+            loop {
+                let n = socket.read(&mut buf).unwrap();
+                if n == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buf[..n]);
+                let body = String::from_utf8_lossy(&request);
+                if let Some((headers, data)) = body.split_once("\r\n\r\n") {
+                    let len = headers
+                        .lines()
+                        .find_map(|h| {
+                            h.to_lowercase()
+                                .strip_prefix("content-length: ")?
+                                .parse::<usize>()
+                                .ok()
+                        })
+                        .unwrap();
+                    if data.len() >= len {
+                        break;
+                    }
+                }
+            }
+            let content = format!("{reply}\n");
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",
+                content.len()
+            )
+            .unwrap();
+        }
+    });
+
+    save(&s, &cfg);
+    let h = host(&s, ExecutionTarget::Local);
+    h.set_tavily_secret_loader(|| Ok(Some("tvly-keyring-test".into())));
+    assert_eq!(h.resolve_tavily_secret().as_deref(), Some("tvly-keyring-test"));
+
+    let run = h.manual("wisk", Some("brief".into()), None).await.unwrap();
+    assert_eq!(run.status, "completed");
+    assert_eq!(run.tool_calls.len(), 3);
+    assert!(run.tool_calls[0].ok && run.tool_calls[0].output.contains("alpha-content"));
+    assert!(run.tool_calls[1].ok && run.tool_calls[1].output.contains("beta-content"));
+    assert!(!run.tool_calls[2].ok);
+    assert_eq!(run.tool_calls[2].decision, ApprovalOutcome::Blocked);
+    assert!(run.tool_calls[2].output.contains("Self-scheduling tools are blocked"));
+}

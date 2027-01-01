@@ -1,8 +1,8 @@
 //! 0-DH web search (DuckDuckGo HTML default + optional Tavily free-tier BYOK) and
 //! SSRF-guarded web page fetching with lightweight HTML-to-Markdown extraction.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::OnceLock;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -11,6 +11,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::CoreError;
+pub use crate::web_proxy::is_non_public_ip;
 
 const WEB_TIMEOUT_SECS: u64 = 15;
 const MAX_FETCH_BYTES: usize = 1_500_000; // 1.5 MiB
@@ -23,6 +24,59 @@ const USER_AGENT: &str =
 
 static WEB_CLIENT: OnceLock<Client> = OnceLock::new();
 
+struct PublicOnlyDnsResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("Could not resolve host '{host}'"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for addr in &addrs {
+                if is_non_public_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("Host '{host}' resolved to non-public IP {}", addr.ip()),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+fn verify_dns_public_blocking(url: &Url) -> Result<(), CoreError> {
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    let port = url.port_or_known_default().unwrap_or(80);
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| CoreError::Validation(format!("Could not resolve host '{host}': {e}")))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "Could not resolve host '{host}'"
+        )));
+    }
+    for addr in addrs {
+        if is_non_public_ip(addr.ip()) {
+            return Err(CoreError::Validation(format!(
+                "Host '{host}' resolved to non-public IP {}",
+                addr.ip()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn web_http_client() -> Result<&'static Client, CoreError> {
     if let Some(c) = WEB_CLIENT.get() {
         return Ok(c);
@@ -31,53 +85,31 @@ fn web_http_client() -> Result<&'static Client, CoreError> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(WEB_TIMEOUT_SECS))
         .user_agent(USER_AGENT)
+        .no_proxy()
+        .dns_resolver(Arc::new(PublicOnlyDnsResolver))
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
                 return attempt.stop();
             }
-            if validate_public_web_url(attempt.url().as_str()).is_err() {
-                return attempt.error(std::io::Error::new(
+            match validate_public_web_url(attempt.url().as_str()) {
+                Ok(ref next_url) => {
+                    if let Err(err) = verify_dns_public_blocking(next_url) {
+                        return attempt.error(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            err.to_string(),
+                        ));
+                    }
+                    attempt.follow()
+                }
+                Err(_) => attempt.error(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "Redirect target blocked by SSRF guard",
-                ));
+                )),
             }
-            attempt.follow()
         }))
         .build()
         .map_err(|e| CoreError::Validation(format!("Failed to initialize web client: {e}")))?;
     Ok(WEB_CLIENT.get_or_init(|| client))
-}
-
-fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT / Tailscale 100.64.0.0/10
-        || o[0] == 0
-}
-
-fn is_non_public_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_non_public_ipv4(v4);
-    }
-    let segs = ip.segments();
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (segs[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
-        || (segs[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
-}
-
-pub fn is_non_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_non_public_ipv4(v4),
-        IpAddr::V6(v6) => is_non_public_ipv6(v6),
-    }
 }
 
 /// Validates that a URL is strictly public `http://` or `https://` and does not target
@@ -130,14 +162,19 @@ pub fn validate_public_web_url(raw: &str) -> Result<Url, CoreError> {
 }
 
 pub(crate) async fn verify_dns_public(url: &Url, cancel: &CancellationToken) -> Result<(), CoreError> {
-    let host = url.host_str().unwrap_or_default();
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
     let port = url.port_or_known_default().unwrap_or(80);
-    let lookup = tokio::select! {
+    let lookup: Vec<SocketAddr> = tokio::select! {
         _ = cancel.cancelled() => return Err(CoreError::Cancelled),
         res = tokio::net::lookup_host((host, port)) => res.map_err(|e| {
             CoreError::Validation(format!("Could not resolve host '{host}': {e}"))
-        })?,
+        })?.collect(),
     };
+    if lookup.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "Could not resolve host '{host}'"
+        )));
+    }
     for addr in lookup {
         if is_non_public_ip(addr.ip()) {
             return Err(CoreError::Validation(format!(

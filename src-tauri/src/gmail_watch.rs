@@ -1,8 +1,10 @@
-//! Read-only Gmail arrivals. Cursor, backlog and local drafts commit together.
+//! Read-only Gmail arrivals with explicit, digest-bound send approval.
+//! Cursor, backlog and local drafts commit together.
 use super::{
-    authorized, client, draft_reply, header, local_model, message_id, oauth, read, read_optional,
-    reply_excerpt, AppState, Result, Service, GMAIL,
+    authorized, build_gmail_raw_message, client, draft_reply, header, load_meta, message_id,
+    oauth, read, read_optional, reply_excerpt, update_meta, AppState, Result, Service, GMAIL,
 };
+use crate::local_inference::resolve_effective_model;
 use crate::proactive::bot_dir;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -12,22 +14,43 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wiskbot_core::{
     models::ReadConnector,
     scheduler::with_store,
+    sha256_hex,
     storage::{read_optional_string_bounded, with_file_lock, write_string_safely},
-    BotStore, CoreError, ExecutionTarget,
+    ApprovalOutcome, AuditEntry, BotStore, CoreError, ExecutionTarget, ToolRiskLevel,
 };
 
 const FILE: &str = "gmail_watch.json";
 const LIMIT: usize = 2 * 1024 * 1024;
 const MAX_DRAFTS: usize = 10;
+const RESYNC_BASELINE_MAX: usize = 5;
 static POLL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Draft {
-    account: String,
-    message: String,
-    subject: String,
-    from: String,
-    body: String,
+    pub(crate) account: String,
+    pub(crate) message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thread_id: Option<String>,
+    pub(crate) subject: String,
+    pub(crate) from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reply_to: Option<String>,
+    pub(crate) body: String,
+    #[serde(default)]
+    pub(crate) sending: bool,
+    #[serde(default)]
+    pub(crate) digest_sha256: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) can_send: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct GmailSendDraftResult {
+    pub sent_id: String,
+    pub to: String,
+    pub subject: String,
+    pub thread_id: Option<String>,
+    pub message: String,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -48,6 +71,84 @@ struct Watch {
     drafts: Vec<Draft>,
 }
 
+pub(crate) fn extract_email_addr(raw: &str) -> Option<String> {
+    let candidate = if let (Some(open), Some(close)) = (raw.rfind('<'), raw.rfind('>')) {
+        if open < close {
+            &raw[(open + 1)..close]
+        } else {
+            raw
+        }
+    } else {
+        raw.split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .find(|tok| tok.contains('@'))
+            .unwrap_or("")
+    };
+    let trimmed = candidate
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | ','));
+    let (local, domain) = trimmed.split_once('@')?;
+    if !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn compute_draft_digest(
+    account: &str,
+    message: &str,
+    thread_id: Option<&str>,
+    recipient: &str,
+    subject: &str,
+    body: &str,
+) -> String {
+    let canonical = serde_json::json!({
+        "account": account.trim(),
+        "message": message.trim(),
+        "thread_id": thread_id.map(str::trim).unwrap_or(""),
+        "recipient": recipient.trim().to_ascii_lowercase(),
+        "subject": subject.trim(),
+        "body": body.trim(),
+    })
+    .to_string();
+    sha256_hex(&canonical)
+}
+
+impl Draft {
+    fn resolved_recipient(&self) -> Option<String> {
+        self.reply_to
+            .as_deref()
+            .and_then(extract_email_addr)
+            .or_else(|| extract_email_addr(&self.from))
+    }
+
+    fn effective_digest(&self) -> String {
+        let recipient = self.resolved_recipient().unwrap_or_default();
+        compute_draft_digest(
+            &self.account,
+            &self.message,
+            self.thread_id.as_deref(),
+            &recipient,
+            &self.subject,
+            &self.body,
+        )
+    }
+
+    fn normalize_for_storage(&mut self) {
+        if self.reply_to.is_none() {
+            self.reply_to = extract_email_addr(&self.from);
+        }
+        self.can_send = false;
+        self.digest_sha256 = self.effective_digest();
+    }
+}
+
 fn load(dir: &Path) -> std::result::Result<Watch, CoreError> {
     let Some(raw) = read_optional_string_bounded(&dir.join(FILE), LIMIT)? else {
         return Ok(Watch::default());
@@ -60,7 +161,72 @@ fn load(dir: &Path) -> std::result::Result<Watch, CoreError> {
 
 pub(crate) fn inbox(dir: &Path) -> std::result::Result<(Vec<Draft>, Option<String>), CoreError> {
     let watch = load(dir)?;
-    Ok((watch.drafts, watch.status.error))
+    let can_send = dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|data_dir| load_meta(data_dir).ok())
+        .is_some_and(|meta| meta.gmail.can_send);
+    let drafts = watch
+        .drafts
+        .into_iter()
+        .map(|mut d| {
+            if d.reply_to.is_none() {
+                d.reply_to = extract_email_addr(&d.from);
+            }
+            if d.digest_sha256.is_empty() {
+                d.digest_sha256 = d.effective_digest();
+            }
+            d.can_send = can_send;
+            d
+        })
+        .collect();
+    Ok((drafts, watch.status.error))
+}
+
+/// Queues a local reviewable Gmail reply draft produced by an approved Initiative proposal.
+/// Never sends any email — sending requires explicit `gmail_watch_send_draft` approval.
+pub(crate) async fn queue_initiative_draft(
+    state: &AppState,
+    bot: &str,
+    subject: String,
+    from: String,
+    thread_id: Option<String>,
+    body: String,
+) -> Result<String> {
+    let meta = load_meta(&state.data_dir)?;
+    let account = meta
+        .gmail
+        .email
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "primary".to_string());
+    let msg_id = format!(
+        "init_{}",
+        sha256_hex(&format!("{bot}:{subject}:{body}:{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)))
+            .chars()
+            .take(16)
+            .collect::<String>()
+    );
+    let old = snapshot(state, bot).await?;
+    if old.drafts.len() >= MAX_DRAFTS {
+        return Err("Pending Gmail draft queue is full. Review existing drafts first.".into());
+    }
+    let mut next = old.clone();
+    let mut draft = Draft {
+        account,
+        message: msg_id.clone(),
+        thread_id,
+        subject,
+        from: from.clone(),
+        reply_to: extract_email_addr(&from),
+        body,
+        sending: false,
+        digest_sha256: String::new(),
+        can_send: false,
+    };
+    draft.normalize_for_storage();
+    next.drafts.push(draft);
+    commit(state, bot, old, next, false).await?;
+    Ok(msg_id)
 }
 
 fn validate_filter(subject: &str) -> Result<()> {
@@ -263,8 +429,9 @@ async fn next_message(
     base: &str,
     watch: &mut Watch,
     ensure_access: impl Fn() -> Result<()>,
-) -> Result<Option<(String, Value, String)>> {
+) -> Result<(Option<(String, Value, String)>, Option<String>)> {
     watch.check_account(&mailbox.account)?;
+    let mut resync_notice: Option<String> = None;
     if watch.pending.is_empty() && mailbox.cursor != watch.cursor {
         ensure_access()?;
         let request = mailbox.http.get(format!("{base}/history")).query(&[
@@ -277,10 +444,51 @@ async fn next_message(
                 "history(id,messagesAdded(message(id))),nextPageToken,historyId",
             ),
         ]);
-        let page = read_optional(request, &mailbox.token).await?.ok_or(
-            "Gmail history expired. Check missed mail in Gmail, then pause and re-enable for new arrivals.",
-        )?;
-        watch.add_page(&page)?;
+        match read_optional(request, &mailbox.token).await? {
+            Some(page) => {
+                watch.add_page(&page)?;
+            }
+            None => {
+                // Gmail returned 404 for expired historyId: clear stale cursor, perform bounded
+                // baseline resync of recent inbox mail (without flooding old mail), and record notice.
+                watch.pending.clear();
+                watch.cursor = mailbox.cursor.clone();
+                ensure_access()?;
+                let limit_str = RESYNC_BASELINE_MAX.to_string();
+                let list_req = mailbox.http.get(format!("{base}/messages")).query(&[
+                    ("labelIds", "INBOX"),
+                    ("q", "newer_than:1d"),
+                    ("maxResults", limit_str.as_str()),
+                    ("fields", "messages(id)"),
+                ]);
+                let mut baseline_count = 0usize;
+                if let Some(list) = read_optional(list_req, &mailbox.token).await? {
+                    for row in list["messages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .take(RESYNC_BASELINE_MAX)
+                    {
+                        let Ok(id) = message_id(row["id"].as_str().unwrap_or("")) else {
+                            continue;
+                        };
+                        if !watch.pending.iter().any(|seen| seen == id)
+                            && !watch
+                                .drafts
+                                .iter()
+                                .any(|d| d.account == watch.status.account && d.message == id)
+                        {
+                            watch.pending.push_back(id.to_owned());
+                            baseline_count += 1;
+                        }
+                    }
+                }
+                resync_notice = Some(format!(
+                    "Gmail history cursor expired (404). Cursor reset and resynced {baseline_count} recent inbox message{}.",
+                    if baseline_count == 1 { "" } else { "s" }
+                ));
+            }
+        }
     }
     // Limit work per pass so a busy mailbox cannot monopolize the connector.
     for _ in 0..10 {
@@ -302,10 +510,10 @@ async fn next_message(
             continue;
         }
         ensure_access()?;
-        let request = mailbox
-            .http
-            .get(url)
-            .query(&[("format", "full"), ("fields", "labelIds,snippet,payload")]);
+        let request = mailbox.http.get(url).query(&[
+            ("format", "full"),
+            ("fields", "id,threadId,labelIds,snippet,payload"),
+        ]);
         let Some(mail) = read_optional(request, &mailbox.token).await? else {
             continue;
         };
@@ -315,14 +523,14 @@ async fn next_message(
         let Some(excerpt) = reply_excerpt(&mail) else {
             continue;
         };
-        return Ok(Some((id, mail, excerpt)));
+        return Ok((Some((id, mail, excerpt)), resync_notice));
     }
-    Ok(None)
+    Ok((None, resync_notice))
 }
 
 async fn check(state: &AppState, bot: &str, watch: &mut Watch) -> Result<()> {
     validate_filter(&watch.status.subject)?;
-    let message = {
+    let (message, resync_notice) = {
         let _operation = Service::Gmail.operation().await?;
         let mailbox = mailbox(state, bot).await?;
         next_message(&mailbox, GMAIL, watch, || {
@@ -332,23 +540,37 @@ async fn check(state: &AppState, bot: &str, watch: &mut Watch) -> Result<()> {
     };
     if let Some((id, mail, excerpt)) = message {
         let config = authorized(state, bot, Service::Gmail)?;
-        let model = local_model(state, config).await?;
+        let model = resolve_effective_model(state, &config, true).await?;
         authorized(state, bot, Service::Gmail)?;
         let current = snapshot(state, bot).await?;
         if current.status != watch.status {
             return Err("Gmail watcher changed during the check.".into());
         }
         let body = draft_reply(&model, &mail, excerpt).await?;
-        watch.drafts.push(Draft {
+        let from = header(&mail, "From");
+        let reply_to_hdr = header(&mail, "Reply-To");
+        let reply_to = extract_email_addr(&reply_to_hdr).or_else(|| extract_email_addr(&from));
+        let thread_id = mail["threadId"]
+            .as_str()
+            .and_then(|s| message_id(s).ok())
+            .map(str::to_owned);
+        let mut draft = Draft {
             account: watch.status.account.clone(),
             message: id,
-            from: header(&mail, "From"),
+            thread_id,
+            from,
+            reply_to,
             subject: header(&mail, "Subject"),
             body,
-        });
+            sending: false,
+            digest_sha256: String::new(),
+            can_send: false,
+        };
+        draft.normalize_for_storage();
+        watch.drafts.push(draft);
     }
     watch.status.checked_at = Some(Utc::now());
-    watch.status.error = None;
+    watch.status.error = resync_notice;
     Ok(())
 }
 
@@ -442,7 +664,7 @@ pub async fn gmail_watch_save(
         let subject = subject.trim().to_owned();
         validate_filter(&subject)?;
         let config = authorized(&state, &bot, Service::Gmail)?;
-        local_model(&state, config).await?;
+        resolve_effective_model(&state, &config, true).await?;
         let _operation = Service::Gmail.operation().await?;
         let mailbox = mailbox(&state, &bot).await?;
         next.start(subject, mailbox.account, mailbox.cursor);
@@ -466,6 +688,283 @@ pub async fn gmail_watch_check(
         .map_err(|_| "Already checking Gmail. Try again shortly.")?;
     let old = snapshot(&state, &bot).await?;
     run(&app, &state, &bot, old).await
+}
+
+fn audit_gmail_send(
+    state: &AppState,
+    bot: &str,
+    target: &str,
+    decision: ApprovalOutcome,
+    status: &str,
+    output: &str,
+) -> Result<()> {
+    let entry = AuditEntry::new(
+        bot.to_string(),
+        "gmail_watch_send_draft".into(),
+        target.to_string(),
+        ToolRiskLevel::High,
+        decision,
+        status.into(),
+        output.to_string(),
+    );
+    state
+        .store
+        .lock()
+        .map_err(|_| "Bot store unavailable.")?
+        .append_audit_entry(bot, &entry)
+        .map_err(|e| e.to_string())
+}
+
+fn verify_draft_send_binding(
+    draft: &Draft,
+    to: &str,
+    subject: &str,
+    body: &str,
+    expected_digest: &str,
+) -> Result<String> {
+    if draft.sending {
+        return Err(
+            "This draft is already sending or its result is unconfirmed. Check Gmail Sent before dismissing."
+                .into(),
+        );
+    }
+    let recipient = draft
+        .resolved_recipient()
+        .ok_or("Could not determine a valid recipient email address for this draft.")?;
+    let to_clean = extract_email_addr(to)
+        .ok_or("Enter a valid recipient email address.")?;
+    if !to_clean.eq_ignore_ascii_case(&recipient) {
+        return Err("Recipient does not match the approved draft. Refresh and review again.".into());
+    }
+    let subj_clean = subject.trim();
+    let expected_subj = draft.subject.trim();
+    let re_subj = format!("Re: {expected_subj}");
+    if subj_clean.is_empty()
+        || (!subj_clean.eq_ignore_ascii_case(expected_subj)
+            && !subj_clean.eq_ignore_ascii_case(&re_subj))
+    {
+        return Err("Subject does not match the approved draft. Refresh and review again.".into());
+    }
+    let body_clean = body.trim();
+    if body_clean.is_empty() || body_clean != draft.body.trim() {
+        return Err(
+            "Draft text changed since review. Save your edit before approving and sending.".into(),
+        );
+    }
+    let actual_digest = draft.effective_digest();
+    if expected_digest.trim().is_empty() || expected_digest.trim() != actual_digest {
+        return Err("Draft digest mismatch. Refresh and re-approve before sending.".into());
+    }
+    Ok(recipient)
+}
+
+#[tauri::command]
+pub async fn gmail_watch_update_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bot: String,
+    account: String,
+    message: String,
+    body: String,
+) -> Result<Draft> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.len() > 16_000 {
+        return Err("Reply draft must be between 1 and 16,000 characters.".into());
+    }
+    let old = snapshot(&state, &bot).await?;
+    let mut next = old.clone();
+    let draft = next
+        .drafts
+        .iter_mut()
+        .find(|d| d.account == account && d.message == message)
+        .ok_or("This draft is no longer pending.")?;
+    if draft.sending {
+        return Err("Cannot edit a draft while sending or unconfirmed.".into());
+    }
+    draft.body = trimmed.to_string();
+    draft.normalize_for_storage();
+    let mut returned = draft.clone();
+    commit(&state, &bot, old, next, false).await?;
+    let can_send = load_meta(&state.data_dir)
+        .map(|m| m.gmail.can_send)
+        .unwrap_or(false);
+    returned.can_send = can_send;
+    let _ = app.emit("gmail-watch-changed", bot);
+    let _ = app.emit("proactive-inbox-changed", ());
+    Ok(returned)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn gmail_watch_send_draft(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bot: String,
+    account: String,
+    message: String,
+    to: String,
+    subject: String,
+    body: String,
+    expected_digest: String,
+) -> Result<GmailSendDraftResult> {
+    let config = authorized(&state, &bot, Service::Gmail)?;
+    resolve_effective_model(&state, &config, true).await?;
+    let meta = load_meta(&state.data_dir)?;
+    if !meta.gmail.can_send {
+        return Err(
+            "Gmail needs send permission. Click Reconnect Google in Settings → Connectors → Gmail."
+                .into(),
+        );
+    }
+
+    let old = snapshot(&state, &bot).await?;
+    let idx = old
+        .drafts
+        .iter()
+        .position(|d| d.account == account && d.message == message)
+        .ok_or("This draft is no longer pending.")?;
+    let target_draft = old.drafts[idx].clone();
+    let recipient =
+        verify_draft_send_binding(&target_draft, &to, &subject, &body, &expected_digest)?;
+    let send_subject = subject.trim().to_string();
+    let thread_id = target_draft.thread_id.clone();
+
+    // Crash-guard: persist `sending = true` under CAS lock BEFORE issuing HTTP POST.
+    let mut claimed = old.clone();
+    claimed.drafts[idx].sending = true;
+    commit(&state, &bot, old.clone(), claimed.clone(), true).await?;
+
+    let audit_target = format!(
+        "to:{recipient} | subject:{send_subject}{}",
+        thread_id
+            .as_deref()
+            .map(|t| format!(" | thread:{t}"))
+            .unwrap_or_default()
+    );
+    if let Err(err) = audit_gmail_send(
+        &state,
+        &bot,
+        &audit_target,
+        ApprovalOutcome::ApprovedOnce,
+        "approved",
+        "",
+    ) {
+        let _ = commit(&state, &bot, claimed, old, false).await;
+        return Err(err);
+    }
+
+    let raw = match build_gmail_raw_message(&recipient, &send_subject, body.trim()) {
+        Ok(r) => r,
+        Err(err) => {
+            let _ = commit(&state, &bot, claimed, old, false).await;
+            return Err(err);
+        }
+    };
+
+    let _operation = Service::Gmail.operation().await?;
+    let http = client()?;
+    let token = match oauth::access_token(&http, Service::Gmail, &state.data_dir).await {
+        Ok(t) => t,
+        Err(err) => {
+            let _ = commit(&state, &bot, claimed, old, false).await;
+            return Err(err);
+        }
+    };
+
+    let mut payload = serde_json::json!({ "raw": raw });
+    if let Some(ref tid) = thread_id {
+        payload["threadId"] = Value::String(tid.clone());
+    }
+
+    let send_res = http
+        .post(format!("{GMAIL}/messages/send"))
+        .bearer_auth(&token)
+        .json(&payload)
+        .send()
+        .await;
+
+    match send_res {
+        Ok(resp) if resp.status().is_success() => {
+            let data: Value = resp.json().await.unwrap_or(Value::Null);
+            let sent_id = data["id"]
+                .as_str()
+                .and_then(|s| message_id(s).ok())
+                .unwrap_or("unknown")
+                .to_string();
+            let mut done = claimed.clone();
+            done.drafts
+                .retain(|d| !(d.account == account && d.message == message));
+            if claimed.drafts.len() >= MAX_DRAFTS {
+                done.status.error = None;
+            }
+            let _ = commit(&state, &bot, claimed, done, false).await;
+            let _ = audit_gmail_send(
+                &state,
+                &bot,
+                &audit_target,
+                ApprovalOutcome::ApprovedOnce,
+                "sent",
+                &format!("sent_id={sent_id}"),
+            );
+            let _ = app.emit("gmail-watch-changed", bot);
+            let _ = app.emit("proactive-inbox-changed", ());
+            Ok(GmailSendDraftResult {
+                sent_id: sent_id.clone(),
+                to: recipient.clone(),
+                subject: send_subject.clone(),
+                thread_id,
+                message: format!("Reply sent to {recipient} (id: {sent_id})."),
+            })
+        }
+        Ok(resp)
+            if resp.status().is_client_error()
+                && !matches!(resp.status().as_u16(), 408 | 429) =>
+        {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            let msg = if status.as_u16() == 403
+                && (err_body.contains("insufficientPermissions")
+                    || err_body.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+                    || err_body.contains("insufficient authentication scopes"))
+            {
+                let _ = update_meta(&state.data_dir, |m| {
+                    m.gmail.can_send = false;
+                    Ok(())
+                });
+                "Gmail needs send permission. Click Reconnect Google in Settings → Connectors → Gmail."
+                    .to_string()
+            } else {
+                format!(
+                    "Gmail returned {status} while sending the reply. Check permissions before retrying."
+                )
+            };
+            let _ = commit(&state, &bot, claimed, old, false).await;
+            let _ = audit_gmail_send(
+                &state,
+                &bot,
+                &audit_target,
+                ApprovalOutcome::ApprovedOnce,
+                "error",
+                &msg,
+            );
+            Err(msg)
+        }
+        _ => {
+            let msg = "Sending result is uncertain (network or server error). Check Gmail Sent before dismissing — no automatic retry will run."
+                .to_string();
+            let _ = audit_gmail_send(
+                &state,
+                &bot,
+                &audit_target,
+                ApprovalOutcome::ApprovedOnce,
+                "uncertain",
+                &msg,
+            );
+            let _ = app.emit("gmail-watch-changed", bot);
+            let _ = app.emit("proactive-inbox-changed", ());
+            Err(msg)
+        }
+    }
 }
 
 #[tauri::command]
@@ -591,11 +1090,13 @@ mod tests {
         assert!(next_message(&mailbox, &base, &mut watch, || Ok(()))
             .await
             .unwrap()
+            .0
             .is_none());
         mailbox.cursor = "120".into();
         let (id, mail, text) = next_message(&mailbox, &base, &mut watch, || Ok(()))
             .await
             .unwrap()
+            .0
             .unwrap();
         assert_eq!(id, "match");
         assert_eq!(watch.pending, ["later"]);
@@ -630,9 +1131,14 @@ mod tests {
         watch.drafts.push(Draft {
             account: watch.status.account.clone(),
             message: "match".into(),
-            from: "sender".into(),
+            thread_id: Some("thread_1".into()),
+            from: "Sender <sender@example.com>".into(),
+            reply_to: Some("sender@example.com".into()),
             subject: "Invoice".into(),
             body: "Thanks!".into(),
+            sending: false,
+            digest_sha256: String::new(),
+            can_send: false,
         });
         assert!(replace(&store, "wisk", &Watch::default(), &watch, true).is_err());
         store
@@ -658,5 +1164,94 @@ mod tests {
         assert!(replace(&store, "wisk", &paused, &resumed, false).is_err());
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "{");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn gmail_404_expired_cursor_resets_and_performs_bounded_resync() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let list = json!({"messages": [{"id": "recent1"}, {"id": "recent2"}]});
+            let meta1 = json!({"labelIds": ["INBOX"], "payload": {"headers": [{"name": "Subject", "value": "Weekly newsletter"}]}});
+            let meta2 = json!({"labelIds": ["INBOX"], "payload": {"headers": [{"name": "Subject", "value": "Invoice #99"}]}});
+            let full2 = json!({"id": "recent2", "threadId": "thr99", "labelIds": ["INBOX"], "snippet": "Please confirm invoice #99", "payload": {"headers": [{"name": "Subject", "value": "Invoice #99"}, {"name": "From", "value": "Alice <alice@example.com>"}]}});
+            let steps = [
+                ("GET /history?startHistoryId=100", 404, "{}".to_string()),
+                ("GET /messages?labelIds=INBOX&q=newer_than%3A1d&maxResults=5", 200, list.to_string()),
+                ("GET /messages/recent1?format=metadata", 200, meta1.to_string()),
+                ("GET /messages/recent2?format=metadata", 200, meta2.to_string()),
+                ("GET /messages/recent2?format=full", 200, full2.to_string()),
+            ];
+            for (expected, status, response) in steps {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut headers).await.unwrap() > 0);
+                }
+                assert!(headers.starts_with(expected), "unexpected request: {headers}");
+                let reply = format!(
+                    "HTTP/1.1 {status} Mock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",
+                    response.len()
+                );
+                reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut watch = enabled();
+        watch.pending.push_back("stale_old".into());
+        watch.pending.clear();
+        let mailbox = Mailbox {
+            http: client().unwrap(),
+            token: "fake-token".into(),
+            account: watch.status.account.clone(),
+            cursor: "999".into(),
+        };
+        let (matched, notice) = next_message(&mailbox, &base, &mut watch, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(watch.cursor, "999", "stale cursor must reset to mailbox head");
+        let notice = notice.expect("404 auto-resync must emit a clear status notice");
+        assert!(notice.contains("404") && notice.contains("resynced 2"));
+        let (id, _mail, excerpt) = matched.expect("should match recent bounded invoice");
+        assert_eq!(id, "recent2");
+        assert!(excerpt.contains("invoice #99"));
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn gmail_draft_send_binding_rejects_mismatch_and_replay() {
+        let mut draft = Draft {
+            account: "me@example.com".into(),
+            message: "m1".into(),
+            thread_id: Some("t1".into()),
+            subject: "Invoice 42".into(),
+            from: "Alice <alice@example.com>".into(),
+            reply_to: None,
+            body: "Confirmed, thanks!".into(),
+            sending: false,
+            digest_sha256: String::new(),
+            can_send: false,
+        };
+        draft.normalize_for_storage();
+        let digest = draft.digest_sha256.clone();
+        assert!(!digest.is_empty());
+
+        // Exact match succeeds.
+        assert_eq!(
+            verify_draft_send_binding(&draft, "alice@example.com", "Re: Invoice 42", "Confirmed, thanks!", &digest).unwrap(),
+            "alice@example.com"
+        );
+        // Wrong recipient rejected.
+        assert!(verify_draft_send_binding(&draft, "mallory@evil.com", "Re: Invoice 42", "Confirmed, thanks!", &digest).is_err());
+        // Wrong subject rejected.
+        assert!(verify_draft_send_binding(&draft, "alice@example.com", "Wire transfer", "Confirmed, thanks!", &digest).is_err());
+        // Edited body without re-digest rejected.
+        assert!(verify_draft_send_binding(&draft, "alice@example.com", "Re: Invoice 42", "Different text", &digest).is_err());
+        // Bad digest rejected.
+        assert!(verify_draft_send_binding(&draft, "alice@example.com", "Re: Invoice 42", "Confirmed, thanks!", "0000").is_err());
+        // Crash-guard / replay (`sending = true`) rejected.
+        draft.sending = true;
+        assert!(verify_draft_send_binding(&draft, "alice@example.com", "Re: Invoice 42", "Confirmed, thanks!", &digest).is_err());
     }
 }

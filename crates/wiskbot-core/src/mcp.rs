@@ -33,7 +33,8 @@ const MAX_MCP_OUTPUT_CHARS: usize = 16_384;
 const MCP_INIT_TIMEOUT_SECS: u64 = 20;
 const MCP_LIST_TIMEOUT_SECS: u64 = 15;
 const MCP_CALL_TIMEOUT_SECS: u64 = 60;
-const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
+pub const MCP_PROTOCOL_FALLBACK_VERSION: &str = "2024-11-05";
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
@@ -57,6 +58,8 @@ pub struct McpServerConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub env_secret_keys: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -92,10 +95,26 @@ pub struct UpsertMcpServerRequest {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub env_secret_keys: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub auto_approve_read_only: bool,
+}
+
+/// Untrusted UX hints advertised by an MCP server (MCP `2025-11-25` tool annotations).
+/// Never use these fields to bypass host approval policy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpToolAnnotations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destructive_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotent_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_world_hint: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +127,8 @@ pub struct McpToolInfo {
     pub input_schema: Value,
     #[serde(default)]
     pub read_only_hint: bool,
+    #[serde(default)]
+    pub annotations: McpToolAnnotations,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +266,63 @@ fn validate_mcp_args(args: &[String]) -> Result<Vec<String>, CoreError> {
     Ok(cleaned)
 }
 
+/// Returns `true` if an MCP environment variable key looks like a credential/secret
+/// (`*TOKEN*`, `*KEY*`, `*SECRET*`, `*PASSWORD*`, `*AUTH*`).
+pub fn is_secret_env_key(key: &str) -> bool {
+    let upper = key.trim().to_ascii_uppercase();
+    !upper.is_empty()
+        && (upper.contains("TOKEN")
+            || upper.contains("KEY")
+            || upper.contains("SECRET")
+            || upper.contains("PASSWORD")
+            || upper.contains("AUTH"))
+}
+
+/// Returns sorted keys from a legacy plaintext `env` map that look like secrets and have non-empty values.
+pub fn find_legacy_secret_env_keys(env: &HashMap<String, String>) -> Vec<String> {
+    let mut keys: Vec<String> = env
+        .iter()
+        .filter(|(k, v)| is_secret_env_key(k) && !v.trim().is_empty())
+        .map(|(k, _)| k.clone())
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Validates a single MCP environment variable key name.
+pub fn validate_mcp_env_key_name(raw: &str) -> Result<String, CoreError> {
+    let key = raw.trim();
+    let mut chars = key.chars();
+    let valid_first = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let valid_rest = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid_first || !valid_rest || key.len() > 128 {
+        return Err(CoreError::Validation(format!(
+            "Invalid MCP environment variable name '{key}'."
+        )));
+    }
+    Ok(key.to_string())
+}
+
+fn validate_mcp_env_secret_keys(keys: &[String]) -> Result<Vec<String>, CoreError> {
+    if keys.len() > MAX_MCP_ENV {
+        return Err(CoreError::Validation(format!(
+            "MCP server cannot define more than {MAX_MCP_ENV} secret environment keys."
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut cleaned = Vec::with_capacity(keys.len());
+    for raw in keys {
+        let key = validate_mcp_env_key_name(raw)?;
+        if seen.insert(key.clone()) {
+            cleaned.push(key);
+        }
+    }
+    cleaned.sort();
+    Ok(cleaned)
+}
+
 fn validate_mcp_env(env: &HashMap<String, String>) -> Result<HashMap<String, String>, CoreError> {
     if env.len() > MAX_MCP_ENV {
         return Err(CoreError::Validation(format!(
@@ -253,23 +331,13 @@ fn validate_mcp_env(env: &HashMap<String, String>) -> Result<HashMap<String, Str
     }
     let mut cleaned = HashMap::with_capacity(env.len());
     for (k, v) in env {
-        let key = k.trim();
-        let mut chars = key.chars();
-        let valid_first = chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-        let valid_rest = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !valid_first || !valid_rest || key.len() > 128 {
-            return Err(CoreError::Validation(format!(
-                "Invalid MCP environment variable name '{key}'."
-            )));
-        }
+        let key = validate_mcp_env_key_name(k)?;
         if v.chars().any(|c| c == '\0' || c == '\r' || c == '\n') || v.len() > 2048 {
             return Err(CoreError::Validation(format!(
                 "Invalid value for MCP environment variable '{key}'."
             )));
         }
-        cleaned.insert(key.to_string(), v.clone());
+        cleaned.insert(key, v.clone());
     }
     Ok(cleaned)
 }
@@ -353,6 +421,7 @@ impl McpStore {
         let command = validate_mcp_command(&req.command)?;
         let args = validate_mcp_args(&req.args)?;
         let env = validate_mcp_env(&req.env)?;
+        let env_secret_keys = validate_mcp_env_secret_keys(&req.env_secret_keys)?;
         let candidate_id = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(explicit) => validate_mcp_server_id(explicit)?,
             None => {
@@ -370,6 +439,7 @@ impl McpStore {
                 existing.command = command;
                 existing.args = args;
                 existing.env = env;
+                existing.env_secret_keys = env_secret_keys;
                 existing.enabled = req.enabled;
                 existing.auto_approve_read_only = req.auto_approve_read_only;
                 existing.updated_at = now;
@@ -388,6 +458,7 @@ impl McpStore {
                 command,
                 args,
                 env,
+                env_secret_keys,
                 enabled: req.enabled,
                 auto_approve_read_only: req.auto_approve_read_only,
                 created_at: now.clone(),
@@ -506,6 +577,7 @@ struct McpSession {
 impl McpSession {
     async fn spawn_and_init(
         server: &McpServerConfig,
+        secret_env: &HashMap<String, String>,
         cancel: CancellationToken,
     ) -> Result<Self, CoreError> {
         let exe = resolve_mcp_executable(&server.command);
@@ -514,7 +586,11 @@ impl McpSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        apply_safe_mcp_env(&mut cmd, &server.env);
+        let mut merged_env = server.env.clone();
+        for (k, v) in secret_env {
+            merged_env.insert(k.clone(), v.clone());
+        }
+        apply_safe_mcp_env(&mut cmd, &merged_env);
 
         #[cfg(windows)]
         {
@@ -576,25 +652,48 @@ impl McpSession {
             server_id: server.id.clone(),
         };
 
-        let init_params = json!({
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": "WiskBot",
-                "version": env!("CARGO_PKG_VERSION"),
-            }
-        });
-        if let Err(err) = session
+        let make_init_params = |version: &str| {
+            json!({
+                "protocolVersion": version,
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "WiskBot",
+                    "version": env!("CARGO_PKG_VERSION"),
+                }
+            })
+        };
+
+        let init_res = session
             .send_request(
                 "initialize",
-                init_params,
+                make_init_params(MCP_PROTOCOL_VERSION),
                 Duration::from_secs(MCP_INIT_TIMEOUT_SECS),
                 &cancel,
             )
-            .await
-        {
-            session.shutdown().await;
-            return Err(err);
+            .await;
+
+        if let Err(err) = init_res {
+            let should_fallback = matches!(
+                &err,
+                CoreError::Validation(msg) if msg.starts_with("MCP error from")
+            );
+            if should_fallback {
+                if let Err(fallback_err) = session
+                    .send_request(
+                        "initialize",
+                        make_init_params(MCP_PROTOCOL_FALLBACK_VERSION),
+                        Duration::from_secs(MCP_INIT_TIMEOUT_SECS),
+                        &cancel,
+                    )
+                    .await
+                {
+                    session.shutdown().await;
+                    return Err(fallback_err);
+                }
+            } else {
+                session.shutdown().await;
+                return Err(err);
+            }
         }
 
         let _ = session
@@ -760,11 +859,23 @@ impl McpSession {
                 .trim()
                 .to_string();
             let input_schema = normalize_input_schema(item.get("inputSchema"));
-            let read_only_hint = item
-                .get("annotations")
-                .and_then(|a| a.get("readOnlyHint"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let raw_ann = item.get("annotations");
+            let annotations = McpToolAnnotations {
+                read_only_hint: raw_ann
+                    .and_then(|a| a.get("readOnlyHint"))
+                    .and_then(Value::as_bool),
+                destructive_hint: raw_ann
+                    .and_then(|a| a.get("destructiveHint"))
+                    .and_then(Value::as_bool),
+                idempotent_hint: raw_ann
+                    .and_then(|a| a.get("idempotentHint"))
+                    .and_then(Value::as_bool),
+                open_world_hint: raw_ann
+                    .and_then(|a| a.get("openWorldHint"))
+                    .and_then(Value::as_bool),
+            };
+            // Strictly an untrusted UX hint — never used to bypass host policy.
+            let read_only_hint = annotations.read_only_hint.unwrap_or(false);
             let qualified_name = mcp_qualified_tool_name(&self.server_id, name);
             if !used_qualified.insert(qualified_name.clone()) {
                 continue;
@@ -777,6 +888,7 @@ impl McpSession {
                 description,
                 input_schema,
                 read_only_hint,
+                annotations,
             });
         }
         Ok(out)
@@ -933,6 +1045,7 @@ impl McpManager {
     async fn ensure_session(
         &self,
         server: &McpServerConfig,
+        secret_env: &HashMap<String, String>,
         cancel: CancellationToken,
     ) -> Result<Arc<AsyncMutex<McpSession>>, CoreError> {
         if let Some(existing) = self.sessions.lock().await.get(&server.id).cloned() {
@@ -946,7 +1059,7 @@ impl McpManager {
             self.sessions.lock().await.remove(&server.id);
         }
 
-        let session = McpSession::spawn_and_init(server, cancel).await?;
+        let session = McpSession::spawn_and_init(server, secret_env, cancel).await?;
         let arc = Arc::new(AsyncMutex::new(session));
         self.sessions
             .lock()
@@ -960,8 +1073,19 @@ impl McpManager {
         server: &McpServerConfig,
         cancel: CancellationToken,
     ) -> McpServerTestResult {
+        self.test_server_with_secrets(server, &HashMap::new(), cancel)
+            .await
+    }
+
+    pub async fn test_server_with_secrets(
+        &self,
+        server: &McpServerConfig,
+        secret_env: &HashMap<String, String>,
+        cancel: CancellationToken,
+    ) -> McpServerTestResult {
         self.stop_server(&server.id).await;
-        let mut session = match McpSession::spawn_and_init(server, cancel.clone()).await {
+        let mut session = match McpSession::spawn_and_init(server, secret_env, cancel.clone()).await
+        {
             Ok(s) => s,
             Err(err) => {
                 return McpServerTestResult {
@@ -1016,6 +1140,19 @@ impl McpManager {
         store: &McpStore,
         cancel: CancellationToken,
     ) -> Vec<McpToolInfo> {
+        self.active_tool_specs_with_secrets(store, |_| HashMap::new(), cancel)
+            .await
+    }
+
+    pub async fn active_tool_specs_with_secrets<F>(
+        &self,
+        store: &McpStore,
+        secret_loader: F,
+        cancel: CancellationToken,
+    ) -> Vec<McpToolInfo>
+    where
+        F: Fn(&McpServerConfig) -> HashMap<String, String>,
+    {
         let Ok(servers) = store.list_servers() else {
             return Vec::new();
         };
@@ -1028,7 +1165,9 @@ impl McpManager {
             let tools = if let Some(list) = cached {
                 list
             } else {
-                let session_arc = match self.ensure_session(&server, cancel.clone()).await {
+                let secrets = secret_loader(&server);
+                let session_arc = match self.ensure_session(&server, &secrets, cancel.clone()).await
+                {
                     Ok(s) => s,
                     Err(_) => continue,
                 };
@@ -1077,6 +1216,26 @@ impl McpManager {
         arguments: Value,
         cancel: CancellationToken,
     ) -> Result<String, CoreError> {
+        self.call_tool_with_secrets(
+            store,
+            server_id,
+            tool_key,
+            arguments,
+            &HashMap::new(),
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn call_tool_with_secrets(
+        &self,
+        store: &McpStore,
+        server_id: &str,
+        tool_key: &str,
+        arguments: Value,
+        secret_env: &HashMap<String, String>,
+        cancel: CancellationToken,
+    ) -> Result<String, CoreError> {
         let server = store
             .get_server(server_id)?
             .ok_or_else(|| CoreError::Validation(format!("MCP server '{server_id}' not found")))?;
@@ -1087,7 +1246,9 @@ impl McpManager {
             )));
         }
 
-        let session_arc = self.ensure_session(&server, cancel.clone()).await?;
+        let session_arc = self
+            .ensure_session(&server, secret_env, cancel.clone())
+            .await?;
 
         let mut resolved = self.resolve_tool(server_id, tool_key).await;
         if resolved.is_none() {
@@ -1151,11 +1312,13 @@ mod tests {
                 command: "npx".to_string(),
                 args: vec!["-y".to_string(), "@playwright/mcp@latest".to_string()],
                 env: HashMap::new(),
+                env_secret_keys: vec!["GITHUB_TOKEN".to_string()],
                 enabled: true,
                 auto_approve_read_only: false,
             })
             .unwrap();
         assert_eq!(saved.id, "playwright-browser");
+        assert_eq!(saved.env_secret_keys, vec!["GITHUB_TOKEN"]);
         assert_eq!(store.list_servers().unwrap().len(), 1);
 
         let bad = store.upsert_server(UpsertMcpServerRequest {
@@ -1164,6 +1327,7 @@ mod tests {
             command: "npx; calc.exe".to_string(),
             args: vec![],
             env: HashMap::new(),
+            env_secret_keys: vec![],
             enabled: true,
             auto_approve_read_only: false,
         });
@@ -1175,6 +1339,7 @@ mod tests {
             command: "node".to_string(),
             args: vec![],
             env: HashMap::new(),
+            env_secret_keys: vec![],
             enabled: true,
             auto_approve_read_only: false,
         });
@@ -1252,6 +1417,7 @@ rl.on('line', (line) => {
                 command: "node".to_string(),
                 args: vec![script_path.to_string_lossy().to_string()],
                 env: HashMap::new(),
+                env_secret_keys: vec![],
                 enabled: true,
                 auto_approve_read_only: false,
             })
@@ -1291,5 +1457,133 @@ rl.on('line', (line) => {
         let (cached, running) = manager.cached_snapshot().await;
         assert!(cached.is_empty());
         assert!(running.is_empty());
+    }
+
+    #[test]
+    fn secret_env_key_detection_identifies_legacy_plaintext_credentials() {
+        for secret_key in [
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+            "CLIENT_SECRET",
+            "DB_PASSWORD",
+            "NOTION_AUTH_HEADER",
+            "api_token",
+        ] {
+            assert!(
+                is_secret_env_key(secret_key),
+                "Expected {secret_key} to be classified as secret"
+            );
+        }
+        for plain_key in ["NODE_ENV", "LOG_LEVEL", "WORKSPACE_DIR", "PORT", "REGION"] {
+            assert!(
+                !is_secret_env_key(plain_key),
+                "Expected {plain_key} to remain non-secret"
+            );
+        }
+        let mut env = HashMap::new();
+        env.insert("NODE_ENV".into(), "production".into());
+        env.insert("GITHUB_TOKEN".into(), "ghp_secret".into());
+        env.insert("API_KEY".into(), "k_123".into());
+        env.insert("EMPTY_SECRET".into(), "   ".into());
+        assert_eq!(
+            find_legacy_secret_env_keys(&env),
+            vec!["API_KEY".to_string(), "GITHUB_TOKEN".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_negotiates_2025_11_25_falls_back_to_2024_11_05_injects_secrets_and_parses_annotations() {
+        let node_script = r#"
+const rl = require('readline').createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  if (msg.method === 'initialize') {
+    if (msg.params.protocolVersion === '2025-11-25') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32602, message: 'Unsupported protocol version 2025-11-25' }
+      }) + '\n');
+      return;
+    }
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'legacy', version: '1.0' } }
+    }) + '\n');
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [
+          {
+            name: 'check_secret',
+            description: 'Inspects injected secret env',
+            inputSchema: { type: 'object', properties: {} },
+            annotations: {
+              readOnlyHint: true,
+              destructiveHint: false,
+              idempotentHint: true,
+              openWorldHint: false
+            }
+          }
+        ]
+      }
+    }) + '\n');
+  } else if (msg.method === 'tools/call') {
+    const val = process.env.INJECTED_TOKEN || 'missing';
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { content: [{ type: 'text', text: 'token=' + val }] }
+    }) + '\n');
+  }
+});
+"#;
+        let dir = tempdir().unwrap();
+        let script_path = dir.path().join("mock_fallback_mcp.js");
+        std::fs::write(&script_path, node_script).unwrap();
+        let store = McpStore::new(dir.path().to_path_buf());
+        let server = store
+            .upsert_server(UpsertMcpServerRequest {
+                id: Some("legacy".to_string()),
+                name: "Legacy MCP".to_string(),
+                command: "node".to_string(),
+                args: vec![script_path.to_string_lossy().to_string()],
+                env: HashMap::new(),
+                env_secret_keys: vec!["INJECTED_TOKEN".to_string()],
+                enabled: true,
+                auto_approve_read_only: false,
+            })
+            .unwrap();
+
+        let mut secrets = HashMap::new();
+        secrets.insert("INJECTED_TOKEN".to_string(), "keyring-val-42".to_string());
+
+        let manager = McpManager::new();
+        let cancel = CancellationToken::new();
+        let test_res = manager
+            .test_server_with_secrets(&server, &secrets, cancel.clone())
+            .await;
+        if !test_res.ok && test_res.message.contains("Failed to launch") {
+            return;
+        }
+        assert!(test_res.ok, "fallback test failed: {}", test_res.message);
+        assert_eq!(test_res.tool_count, 1);
+        let tool = &test_res.tools[0];
+        assert!(tool.read_only_hint);
+        assert_eq!(tool.annotations.read_only_hint, Some(true));
+        assert_eq!(tool.annotations.destructive_hint, Some(false));
+        assert_eq!(tool.annotations.idempotent_hint, Some(true));
+        assert_eq!(tool.annotations.open_world_hint, Some(false));
+
+        let out = manager
+            .call_tool_with_secrets(&store, "legacy", "check_secret", json!({}), &secrets, cancel)
+            .await
+            .unwrap();
+        assert_eq!(out, "token=keyring-val-42");
+        manager.stop_all().await;
     }
 }

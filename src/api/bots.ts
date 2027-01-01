@@ -25,8 +25,14 @@ import type {
   QueuedApproval,
   Room,
   ResolveQueuedApprovalResponse,
+  ResolveSyncConflictResponse,
+  SandboxExportResponse,
+  SandboxFileListResponse,
+  SandboxFileReadResponse,
   ScheduleValidationResult,
   SendMessageAck,
+  SyncConflictResolution,
+  TavilyKeyStatus,
   TriggerRunResponse,
   UpdateBotConfigRequest,
   UpsertCustomProviderRequest,
@@ -183,6 +189,14 @@ export function createRoom(name: string, members: string[]) {
   return invoke<Room>("create_room", { name, members });
 }
 
+export function updateRoom(roomId: string, name: string, members: string[]) {
+  return invoke<Room>("update_room", { roomId, name, members });
+}
+
+export function deleteRoom(roomId: string) {
+  return invoke<boolean>("delete_room", { roomId });
+}
+
 export function loadRoomHistory(roomId: string) {
   return invoke<ChatMessage[]>("load_room_history", { roomId });
 }
@@ -232,8 +246,14 @@ export async function resolveToolApproval(
   requestId: string,
   botId: string,
   decision: ApprovalDecision,
+  feedback?: string | null,
 ): Promise<boolean> {
-  return invoke<boolean>("resolve_tool_approval", { requestId, botId, decision });
+  return invoke<boolean>("resolve_tool_approval", {
+    requestId,
+    botId,
+    decision,
+    feedback: feedback ?? null,
+  });
 }
 
 export async function verifyDirectoryPath(path: string): Promise<DirectoryCheckResult> {
@@ -259,6 +279,38 @@ export async function sandboxControl(
   action: SandboxAction,
 ): Promise<string> {
   return invoke<string>("sandbox_control", { botId, action });
+}
+
+export async function sandboxListFiles(
+  botId: string,
+  path?: string | null,
+): Promise<SandboxFileListResponse> {
+  return invoke<SandboxFileListResponse>("sandbox_list_files", {
+    botId,
+    path: path ?? null,
+  });
+}
+
+export async function sandboxReadFile(
+  botId: string,
+  path: string,
+  maxBytes?: number | null,
+): Promise<SandboxFileReadResponse> {
+  return invoke<SandboxFileReadResponse>("sandbox_read_file", {
+    botId,
+    path,
+    maxBytes: maxBytes ?? null,
+  });
+}
+
+export async function sandboxExportFile(
+  botId: string,
+  path: string,
+): Promise<SandboxExportResponse> {
+  return invoke<SandboxExportResponse>("sandbox_export_file", {
+    botId,
+    path,
+  });
 }
 
 export async function loadAuditLog(botId: string): Promise<AuditEntry[]> {
@@ -311,6 +363,30 @@ export async function syncRemoteDaemon(botId?: string | null): Promise<SyncRepor
   return invoke<SyncReport>("sync_remote_daemon", {
     botId: botId ?? null,
   });
+}
+
+export async function resolveSyncConflict(
+  botId: string,
+  file: string,
+  resolution: SyncConflictResolution,
+): Promise<ResolveSyncConflictResponse> {
+  return invoke<ResolveSyncConflictResponse>("resolve_sync_conflict", {
+    botId,
+    file,
+    resolution,
+  });
+}
+
+export async function getTavilyKeyStatus(): Promise<TavilyKeyStatus> {
+  return invoke<TavilyKeyStatus>("tavily_key_status");
+}
+
+export async function saveTavilyKey(apiKey: string): Promise<TavilyKeyStatus> {
+  return invoke<TavilyKeyStatus>("tavily_key_save", { apiKey });
+}
+
+export async function clearTavilyKey(): Promise<TavilyKeyStatus> {
+  return invoke<TavilyKeyStatus>("tavily_key_clear");
 }
 
 export function getRoutineStatus() {

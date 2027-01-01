@@ -17,7 +17,8 @@ use wiskbot_core::{
     default_model_for_provider, describe_schedule, detect_local_browser,
     display_name_for_provider, evaluate_tool_policy, evaluate_tool_policy_with_task,
     execute_command_tool, execute_sync_tool, execute_web_browse, execute_web_fetch,
-    execute_web_search, is_builtin_provider, next_run_after, parse_schedule_expr,
+    execute_web_search, find_legacy_secret_env_keys, is_builtin_provider, is_secret_env_key,
+    next_run_after, parse_schedule_expr,
     parse_tool_call_from_response, prepare_chat, provider_requires_api_key,
     resolve_and_validate_provider_url, stream_chat_turn,
     strip_verbatim_prefix, validate_bot_id, validate_model_id, validate_request_id,
@@ -25,7 +26,7 @@ use wiskbot_core::{
     BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
     CreateBotRequest, CustomProviderConfig, DaemonBotStatus, DaemonRoutineStatus,
     DaemonStatusResponse, ErrorPayload, ExecutionTarget, LocalBrowserInfo, McpServerConfig,
-    McpServerTestResult, McpToolInfo, NativeToolCall, PlanStep, PolicyVerdict, ProviderApiFormat,
+    McpServerTestResult, McpStore, McpToolInfo, NativeToolCall, PlanStep, PolicyVerdict, ProviderApiFormat,
     ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, ProviderStore,
     QueuedApproval, ResolveQueuedApprovalResponse, ScheduleValidationResult, StreamDelta, ToolCall,
     ToolCallRecord, ToolRiskLevel, ToolSpec, TriggerRunResponse, UpdateBotConfigRequest,
@@ -33,11 +34,16 @@ use wiskbot_core::{
 };
 
 use crate::daemon_client::{
-    check_managed_daemon_exited, fetch_daemon_approvals, fetch_daemon_status, kill_managed_daemon,
-    request_daemon_shutdown, resolve_daemon_approval, resolve_daemon_port, spawn_local_daemon,
-    trigger_daemon_run, DaemonClientError,
+    check_managed_daemon_exited, fetch_daemon_approvals, fetch_daemon_status,
+    fetch_remote_bot_file, kill_managed_daemon, push_remote_bot_file, request_daemon_shutdown,
+    resolve_daemon_approval, resolve_daemon_port, spawn_local_daemon, trigger_daemon_run,
+    validate_sync_bot_file, DaemonClientError, RemoteBotFileContent,
 };
-use crate::secrets::{delete_keyring_key, resolve_provider_secret, set_keyring_key};
+use crate::secrets::{
+    delete_keyring_key, delete_mcp_env_secret, delete_tavily_keyring_key, get_mcp_env_secret,
+    resolve_provider_secret, resolve_tavily_api_key, set_keyring_key, set_mcp_env_secret,
+    set_tavily_keyring_key,
+};
 use wiskbot_core::rooms::{Room, RoomList, RoomTurn};
 use crate::{ActiveStream, AppState, PendingApproval};
 
@@ -452,9 +458,9 @@ pub async fn save_memory(
 
 #[tauri::command]
 pub async fn delete_bot(app: tauri::AppHandle, bot_id: String, state: State<'_, AppState>) -> Result<(), ErrorPayload> {
-    if crate::github::github_status(state.clone())
+    if crate::github::load_for_bot(&state.data_dir, &bot_id)
         .map_err(CoreError::Validation)?
-        .is_some_and(|watch| watch.watch.bot == bot_id)
+        .is_some()
     {
         return Err(CoreError::Validation(
             "Stop watching GitHub in Routines before deleting this bot.".into(),
@@ -462,7 +468,7 @@ pub async fn delete_bot(app: tauri::AppHandle, bot_id: String, state: State<'_, 
     }
     crate::interactive::close(&app, &bot_id).await;
     let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
-    crate::sandbox::stop_previous(&state, &bot_id, None).await;
+    crate::sandbox::remove_bot_resources(&state, &bot_id).await;
     if let Ok(mut guard) = state.session_allowed_reads.lock() {
         guard.remove(&bot_id);
     }
@@ -485,6 +491,33 @@ pub async fn create_room(
 ) -> Result<Room, ErrorPayload> {
     with_store(state.store.clone(), move |s| {
         Ok(s.create_room(name, members)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_room(
+    room_id: String,
+    name: String,
+    members: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Room, ErrorPayload> {
+    with_store(state.store.clone(), move |s| {
+        Ok(s.update_room(&room_id, name, members)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_room(
+    room_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, ErrorPayload> {
+    let thread = format!("room:{room_id}");
+    let _ = cancel_active_stream(&state.active_streams, &thread, false);
+    with_store(state.store.clone(), move |s| {
+        s.delete_room(&room_id)?;
+        Ok(true)
     })
     .await
 }
@@ -1096,6 +1129,73 @@ pub async fn check_provider_health(
     .map_err(ErrorPayload::from)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct TavilyKeyStatus {
+    pub configured: bool,
+    pub source: String,
+}
+
+#[tauri::command]
+pub async fn tavily_key_status() -> Result<TavilyKeyStatus, ErrorPayload> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (key, source) = resolve_tavily_api_key().map_err(ErrorPayload::from)?;
+        Ok(TavilyKeyStatus {
+            configured: key.is_some(),
+            source,
+        })
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to read Tavily API key status: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn tavily_key_save(api_key: String) -> Result<TavilyKeyStatus, ErrorPayload> {
+    let trimmed = api_key.trim().to_string();
+    validate_raw_api_key(&trimmed)?;
+    if trimmed.is_empty() {
+        return Err(ErrorPayload::from(CoreError::Validation(
+            "Enter a Tavily API key to save.".to_string(),
+        )));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        set_tavily_keyring_key(&trimmed).map_err(ErrorPayload::from)?;
+        let (key, source) = resolve_tavily_api_key().map_err(ErrorPayload::from)?;
+        Ok(TavilyKeyStatus {
+            configured: key.is_some(),
+            source,
+        })
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save Tavily API key: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn tavily_key_clear() -> Result<TavilyKeyStatus, ErrorPayload> {
+    tauri::async_runtime::spawn_blocking(move || {
+        delete_tavily_keyring_key().map_err(ErrorPayload::from)?;
+        let _ = delete_keyring_key("tavily");
+        let (key, source) = resolve_tavily_api_key().map_err(ErrorPayload::from)?;
+        Ok(TavilyKeyStatus {
+            configured: key.is_some(),
+            source,
+        })
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to clear Tavily API key: {e}"),
+        details: None,
+    })?
+}
+
 #[tauri::command]
 pub async fn stop_generation(
     bot_id: String,
@@ -1104,11 +1204,34 @@ pub async fn stop_generation(
     cancel_active_stream(&state.active_streams, &bot_id, true)
 }
 
+fn sanitize_approval_feedback(raw: Option<String>) -> Option<String> {
+    let cleaned: String = raw?
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .take(500)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn format_tool_denial_message(call: &ToolCall, feedback: Option<&str>) -> String {
+    let mut msg = if matches!(call, ToolCall::WriteFile { .. } | ToolCall::EditFile { .. }) {
+        "[Tool Denied] The user denied this edit. The file was NOT modified and still contains its original content.".to_string()
+    } else {
+        "[Tool Denied] The user denied permission. Respect their decision and continue without executing this action.".to_string()
+    };
+    if let Some(fb) = feedback.map(str::trim).filter(|s| !s.is_empty()) {
+        msg.push_str(&format!(" User feedback: {fb}"));
+    }
+    msg
+}
+
 #[tauri::command]
 pub async fn resolve_tool_approval(
     request_id: String,
     bot_id: String,
     decision: ApprovalDecision,
+    feedback: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<bool, ErrorPayload> {
     let mut guard = state
@@ -1126,7 +1249,7 @@ pub async fn resolve_tool_approval(
     }
 
     if let Some(entry) = guard.remove(&request_id) {
-        let _ = entry.tx.send(decision);
+        let _ = entry.tx.send((decision, sanitize_approval_feedback(feedback)));
         Ok(true)
     } else {
         Ok(false)
@@ -1288,18 +1411,13 @@ pub async fn send_chat_message(
         }));
     }
 
-    if workflow_key.is_some()
-        && (room_id.is_none()
-            || handoff_from.is_some()
-            || !matches!(cfg.model.provider.as_str(), "ollama" | "lmstudio")
-            || cfg.model.model_id.to_ascii_lowercase().contains("cloud")
-            || !tauri::Url::parse(&validated_base_url).is_ok_and(|url| {
-                matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-            }))
-    {
+    // WB-09: Allow cloud/BYOK bots in RoomWorkflow while preserving strict room isolation
+    // (`begin_workflow_turn` clears `memory_md`, `in_room` disables personal connectors, and
+    // `room_policy` enforces per-tool approval).
+    if workflow_key.is_some() && (room_id.is_none() || handoff_from.is_some()) {
         return Err(
             CoreError::Validation(
-                "Workflows require room members using local Ollama or LM Studio.".into(),
+                "Workflow steps require a room without manual handoff.".into(),
             )
             .into(),
         );
@@ -1492,7 +1610,13 @@ pub async fn send_chat_message(
             let mcp_tools = if sandbox_enabled {
                 Vec::new()
             } else {
-                mcp_manager_bg.active_tool_specs(&mcp_store_bg, cancel_token.clone()).await
+                mcp_manager_bg
+                    .active_tool_specs_with_secrets(
+                        &mcp_store_bg,
+                        load_mcp_secrets_for_server,
+                        cancel_token.clone(),
+                    )
+                    .await
             };
             let mut mcp_added = 0usize;
             for mt in mcp_tools {
@@ -1928,6 +2052,7 @@ pub async fn send_chat_message(
                             room_policy(&call, verdict)
                         };
 
+                        let mut denial_feedback: Option<String> = None;
                         let outcome = match verdict {
                             PolicyVerdict::AutoAllow => {
                                 if call.is_workspace_edit()
@@ -1990,7 +2115,8 @@ pub async fn send_chat_message(
                                     aborted = true;
                                     break;
                                 }
-                                let (tx, rx) = oneshot::channel::<ApprovalDecision>();
+                                let (tx, rx) =
+                                    oneshot::channel::<(ApprovalDecision, Option<String>)>();
                                 if let Ok(mut guard) = approvals_bg.lock() {
                                     guard.insert(
                                         req_id.clone(),
@@ -2076,7 +2202,7 @@ pub async fn send_chat_message(
                                         if let Ok(mut guard) = approvals_bg.lock() {
                                             guard.remove(&req_id);
                                         }
-                                        Ok(ApprovalDecision::Deny)
+                                        Ok((ApprovalDecision::Deny, None))
                                     }
                                     res = rx => res,
                                 };
@@ -2096,12 +2222,18 @@ pub async fn send_chat_message(
                                     break;
                                 }
 
-                                if let Err(err) = checkpoint_approval(&room_turn, &store_bg, Some(matches!(&decision_res, Ok(ApprovalDecision::ApproveOnce)))) {
+                                let (decision_val, fb) = match decision_res {
+                                    Ok((d, fb)) => (Ok(d), fb),
+                                    Err(e) => (Err(e), None),
+                                };
+                                denial_feedback = fb;
+
+                                if let Err(err) = checkpoint_approval(&room_turn, &store_bg, Some(matches!(&decision_val, Ok(ApprovalDecision::ApproveOnce)))) {
                                     loop_error = Some(err);
                                     aborted = true;
                                     break;
                                 }
-                                match decision_res {
+                                match decision_val {
                                     Ok(ApprovalDecision::ApproveOnce) => {
                                         ApprovalOutcome::ApprovedOnce
                                     }
@@ -2140,6 +2272,10 @@ pub async fn send_chat_message(
                         };
 
                         if outcome == ApprovalOutcome::Denied {
+                            let denial_msg = format_tool_denial_message(
+                                &call,
+                                denial_feedback.as_deref(),
+                            );
                             let record = ToolCallRecord {
                                 id: format!(
                                     "tool_{}",
@@ -2150,8 +2286,7 @@ pub async fn send_chat_message(
                                 risk_level,
                                 decision: ApprovalOutcome::Denied,
                                 ok: false,
-                                output: "User denied this action (or approval timed out)."
-                                    .to_string(),
+                                output: denial_msg.clone(),
                             };
                             let _ = log_audit_async(
                                 Arc::clone(&store_bg),
@@ -2172,7 +2307,7 @@ pub async fn send_chat_message(
                             conversation_messages.push(ProviderMessage::tool_result(
                                 native.id,
                                 result_tool_name.clone(),
-                                "[Tool Denied] The user denied permission. Respect their decision and continue without executing this action.".to_string(),
+                                denial_msg,
                             ));
                             continue;
                         }
@@ -2340,12 +2475,9 @@ pub async fn send_chat_message(
                                 .await
                             }
                             ToolCall::WebSearch { query, max_results } => {
-                                let tavily_key = std::env::var("TAVILY_API_KEY")
+                                let tavily_key = resolve_tavily_api_key()
                                     .ok()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .or_else(|| {
-                                        resolve_provider_secret("tavily").ok().and_then(|(k, _)| k)
-                                    });
+                                    .and_then(|(k, _)| k);
                                 execute_web_search(
                                     query,
                                     *max_results,
@@ -2370,12 +2502,19 @@ pub async fn send_chat_message(
                                 tool_name: mcp_tool_key,
                                 arguments,
                             } => {
+                                let secret_env = mcp_store_bg
+                                    .get_server(server_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|srv| load_mcp_secrets_for_server(&srv))
+                                    .unwrap_or_default();
                                 mcp_manager_bg
-                                    .call_tool(
+                                    .call_tool_with_secrets(
                                         &mcp_store_bg,
                                         server_id,
                                         mcp_tool_key,
                                         arguments.clone(),
+                                        &secret_env,
                                         cancel_token.clone(),
                                     )
                                     .await
@@ -2621,6 +2760,7 @@ pub async fn send_chat_message(
                     } else {
                         room_policy(&parsed.call, verdict)
                     };
+                    let mut denial_feedback: Option<String> = None;
                     let outcome = match verdict {
                         PolicyVerdict::AutoAllow => {
                             if parsed.call.is_workspace_edit()
@@ -2683,7 +2823,8 @@ pub async fn send_chat_message(
                                 loop_error = Some(err);
                                 break;
                             }
-                            let (tx, rx) = oneshot::channel::<ApprovalDecision>();
+                            let (tx, rx) =
+                                oneshot::channel::<(ApprovalDecision, Option<String>)>();
                             if let Ok(mut guard) = approvals_bg.lock() {
                                 guard.insert(
                                     req_id.clone(),
@@ -2768,7 +2909,7 @@ pub async fn send_chat_message(
                                     if let Ok(mut guard) = approvals_bg.lock() {
                                         guard.remove(&req_id);
                                     }
-                                    Ok(ApprovalDecision::Deny)
+                                    Ok((ApprovalDecision::Deny, None))
                                 }
                                 res = rx => res,
                             };
@@ -2787,11 +2928,17 @@ pub async fn send_chat_message(
                                 break;
                             }
 
-                            if let Err(err) = checkpoint_approval(&room_turn, &store_bg, Some(matches!(&decision_res, Ok(ApprovalDecision::ApproveOnce)))) {
+                            let (decision_val, fb) = match decision_res {
+                                Ok((d, fb)) => (Ok(d), fb),
+                                Err(e) => (Err(e), None),
+                            };
+                            denial_feedback = fb;
+
+                            if let Err(err) = checkpoint_approval(&room_turn, &store_bg, Some(matches!(&decision_val, Ok(ApprovalDecision::ApproveOnce)))) {
                                 loop_error = Some(err);
                                 break;
                             }
-                            match decision_res {
+                            match decision_val {
                                 Ok(ApprovalDecision::ApproveOnce) => ApprovalOutcome::ApprovedOnce,
                                 Ok(ApprovalDecision::AllowSession) if room_turn.is_some() || ticket.is_some() || !allow_session_option => {
                                     ApprovalOutcome::Denied
@@ -2825,6 +2972,10 @@ pub async fn send_chat_message(
                     };
 
                     if outcome == ApprovalOutcome::Denied {
+                        let denial_msg = format_tool_denial_message(
+                            &parsed.call,
+                            denial_feedback.as_deref(),
+                        );
                         let record = ToolCallRecord {
                             id: format!(
                                 "tool_{}",
@@ -2835,7 +2986,7 @@ pub async fn send_chat_message(
                             risk_level,
                             decision: ApprovalOutcome::Denied,
                             ok: false,
-                            output: "User denied this action (or approval timed out).".to_string(),
+                            output: denial_msg.clone(),
                         };
                         let _ = log_audit_async(
                             Arc::clone(&store_bg),
@@ -2857,9 +3008,7 @@ pub async fn send_chat_message(
                             .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
                         conversation_messages.push(ProviderMessage::text(
                             ChatRole::User,
-                            format!(
-                                "[Tool Denied: {tool_name}] The user denied permission. Respect their decision and continue without executing this action."
-                            ),
+                            format!("[Tool Denied: {tool_name}] {denial_msg}"),
                         ));
                         continue;
                     }
@@ -3025,12 +3174,9 @@ pub async fn send_chat_message(
                             .await
                         }
                         ToolCall::WebSearch { query, max_results } => {
-                            let tavily_key = std::env::var("TAVILY_API_KEY")
+                            let tavily_key = resolve_tavily_api_key()
                                 .ok()
-                                .filter(|s| !s.trim().is_empty())
-                                .or_else(|| {
-                                    resolve_provider_secret("tavily").ok().and_then(|(k, _)| k)
-                                });
+                                .and_then(|(k, _)| k);
                             execute_web_search(
                                 query,
                                 *max_results,
@@ -3055,12 +3201,19 @@ pub async fn send_chat_message(
                             tool_name: mcp_tool_key,
                             arguments,
                         } => {
+                            let secret_env = mcp_store_bg
+                                .get_server(server_id)
+                                .ok()
+                                .flatten()
+                                .map(|srv| load_mcp_secrets_for_server(&srv))
+                                .unwrap_or_default();
                             mcp_manager_bg
-                                .call_tool(
+                                .call_tool_with_secrets(
                                     &mcp_store_bg,
                                     server_id,
                                     mcp_tool_key,
                                     arguments.clone(),
+                                    &secret_env,
                                     cancel_token.clone(),
                                 )
                                 .await
@@ -4247,10 +4400,193 @@ pub async fn sync_remote_daemon(
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct SyncConflictResolutionResult {
+    pub bot_id: String,
+    pub file: String,
+    pub resolution: String,
+    pub new_sha256: String,
+    pub message: String,
+}
+
+#[tauri::command]
+pub async fn resolve_sync_conflict(
+    bot_id: String,
+    file: String,
+    resolution: String,
+    state: State<'_, AppState>,
+) -> Result<SyncConflictResolutionResult, ErrorPayload> {
+    validate_bot_id(&bot_id).map_err(ErrorPayload::from)?;
+    let canonical_file = validate_sync_bot_file(&file).map_err(ErrorPayload::from)?;
+    let mode = match resolution.trim().to_ascii_lowercase().as_str() {
+        "local" => "local",
+        "remote" => "remote",
+        other => {
+            return Err(ErrorPayload::from(CoreError::Validation(format!(
+                "Unsupported sync resolution '{other}'. Expected 'local' or 'remote'."
+            ))));
+        }
+    };
+
+    let conn = wiskbot_core::read_daemon_connection_config(&state.data_dir);
+    if conn.mode != wiskbot_core::DaemonConnectionMode::Remote {
+        return Err(ErrorPayload {
+            code: "LOCAL_DAEMON_MODE".to_string(),
+            message: "Switch Daemon host to 'Remote host' before resolving sync conflicts."
+                .to_string(),
+            details: None,
+        });
+    }
+
+    let new_sha256 = if mode == "local" {
+        let id_read = bot_id.clone();
+        let details = with_store(Arc::clone(&state.store), move |store| {
+            store.get_bot(&id_read).map_err(ErrorPayload::from)
+        })
+        .await?;
+        let content = match canonical_file {
+            "config.json" => {
+                let cfg = details.config.ok_or_else(|| {
+                    ErrorPayload::from(CoreError::Validation(
+                        "Local config.json is invalid; repair it before pushing local copy.".into(),
+                    ))
+                })?;
+                RemoteBotFileContent::Config(Box::new(cfg))
+            }
+            "SKILL.md" => RemoteBotFileContent::SkillMd(details.skill_md),
+            "MEMORY.md" => RemoteBotFileContent::MemoryMd(details.memory_md),
+            _ => unreachable!("validated by validate_sync_bot_file"),
+        };
+        let pushed = push_remote_bot_file(&state.data_dir, &bot_id, content)
+            .await
+            .map_err(|e| ErrorPayload::from(CoreError::from(e)))?;
+        match canonical_file {
+            "config.json" => pushed.config_sha256,
+            "SKILL.md" => pushed.skill_sha256,
+            "MEMORY.md" => pushed.memory_sha256,
+            _ => unreachable!("validated by validate_sync_bot_file"),
+        }
+    } else {
+        let remote = fetch_remote_bot_file(&state.data_dir, &bot_id, canonical_file)
+            .await
+            .map_err(|e| ErrorPayload::from(CoreError::from(e)))?;
+        let id_apply = bot_id.clone();
+        let remote_content = remote.content;
+        with_store(Arc::clone(&state.store), move |store| {
+            match remote_content {
+                RemoteBotFileContent::Config(cfg) => {
+                    let existing = store.get_bot(&id_apply).map_err(ErrorPayload::from)?;
+                    let req = wiskbot_core::BotSyncPushRequest {
+                        config: *cfg,
+                        skill_md: existing.skill_md,
+                        memory_md: existing.memory_md,
+                    };
+                    store
+                        .apply_remote_sync_push(&id_apply, &req)
+                        .map(|_| ())
+                        .map_err(ErrorPayload::from)?;
+                }
+                RemoteBotFileContent::SkillMd(skill) => {
+                    store
+                        .save_skill(&id_apply, &skill)
+                        .map(|_| ())
+                        .map_err(ErrorPayload::from)?;
+                }
+                RemoteBotFileContent::MemoryMd(mem) => {
+                    store
+                        .save_memory(&id_apply, &mem)
+                        .map(|_| ())
+                        .map_err(ErrorPayload::from)?;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        remote.sha256
+    };
+
+    // Update saved base hash cleanly so subsequent syncs stop looping on this conflict.
+    let mut sync_state = wiskbot_core::read_sync_state(&state.data_dir);
+    let cursor = sync_state.bots.entry(bot_id.clone()).or_default();
+    match canonical_file {
+        "config.json" => cursor.config_sha256 = Some(new_sha256.clone()),
+        "SKILL.md" => cursor.skill_sha256 = Some(new_sha256.clone()),
+        "MEMORY.md" => cursor.memory_sha256 = Some(new_sha256.clone()),
+        _ => {}
+    }
+    sync_state.last_sync_error = None;
+    wiskbot_core::write_sync_state(&state.data_dir, &sync_state).map_err(ErrorPayload::from)?;
+
+    let action_label = if mode == "local" {
+        "Kept local copy and pushed to remote"
+    } else {
+        "Took remote copy and updated local file"
+    };
+    Ok(SyncConflictResolutionResult {
+        bot_id,
+        file: canonical_file.to_string(),
+        resolution: mode.to_string(),
+        new_sha256,
+        message: format!("{action_label} for {canonical_file}."),
+    })
+}
+
+fn load_mcp_secrets_for_server(server: &McpServerConfig) -> HashMap<String, String> {
+    let mut secrets = HashMap::new();
+    for key in &server.env_secret_keys {
+        if let Ok(Some(val)) = get_mcp_env_secret(&server.id, key) {
+            secrets.insert(key.clone(), val);
+        }
+    }
+    secrets
+}
+
+fn migrate_legacy_mcp_secrets(
+    mcp_store: &McpStore,
+    mut server: McpServerConfig,
+) -> (McpServerConfig, Vec<String>, Vec<String>) {
+    let legacy_keys = find_legacy_secret_env_keys(&server.env);
+    let mut migrated_any = false;
+    for key in legacy_keys {
+        if let Some(val) = server.env.get(&key).cloned() {
+            // Only remove plaintext from mcp_servers.json if OS keyring write succeeds!
+            if set_mcp_env_secret(&server.id, &key, &val).is_ok() {
+                server.env.remove(&key);
+                if !server.env_secret_keys.contains(&key) {
+                    server.env_secret_keys.push(key);
+                }
+                migrated_any = true;
+            }
+        }
+    }
+    if migrated_any {
+        server.env_secret_keys.sort();
+        server.env_secret_keys.dedup();
+        let req = UpsertMcpServerRequest {
+            id: Some(server.id.clone()),
+            name: server.name.clone(),
+            command: server.command.clone(),
+            args: server.args.clone(),
+            env: server.env.clone(),
+            env_secret_keys: server.env_secret_keys.clone(),
+            enabled: server.enabled,
+            auto_approve_read_only: server.auto_approve_read_only,
+        };
+        if let Ok(saved) = mcp_store.upsert_server(req) {
+            server = saved;
+        }
+    }
+    let keyring_secret_keys = server.env_secret_keys.clone();
+    let legacy_plaintext_secret_keys = find_legacy_secret_env_keys(&server.env);
+    (server, keyring_secret_keys, legacy_plaintext_secret_keys)
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct McpServerSummary {
     pub config: McpServerConfig,
     pub discovered_tools: Vec<McpToolInfo>,
     pub running: bool,
+    pub keyring_secret_keys: Vec<String>,
+    pub legacy_plaintext_secret_keys: Vec<String>,
 }
 
 #[tauri::command]
@@ -4262,23 +4598,153 @@ pub fn get_browser_status() -> LocalBrowserInfo {
 pub async fn list_mcp_servers(
     state: State<'_, AppState>,
 ) -> Result<Vec<McpServerSummary>, ErrorPayload> {
-    let servers = state
-        .mcp_store
-        .list_servers()
-        .map_err(ErrorPayload::from)?;
+    let mcp_store = Arc::clone(&state.mcp_store);
+    let migrated = tauri::async_runtime::spawn_blocking(move || {
+        let servers = mcp_store.list_servers().map_err(ErrorPayload::from)?;
+        Ok::<_, ErrorPayload>(
+            servers
+                .into_iter()
+                .map(|srv| migrate_legacy_mcp_secrets(&mcp_store, srv))
+                .collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to list MCP servers: {e}"),
+        details: None,
+    })??;
+
     let (cached_tools, running) = state.mcp_manager.cached_snapshot().await;
-    Ok(servers
+    Ok(migrated
         .into_iter()
-        .map(|config| {
+        .map(|(config, keyring_secret_keys, legacy_plaintext_secret_keys)| {
             let discovered_tools = cached_tools.get(&config.id).cloned().unwrap_or_default();
             let is_running = running.contains(&config.id);
             McpServerSummary {
                 config,
                 discovered_tools,
                 running: is_running,
+                keyring_secret_keys,
+                legacy_plaintext_secret_keys,
             }
         })
         .collect())
+}
+
+fn upsert_mcp_server_with_keyring<FSet, FDel>(
+    mcp_store: &McpStore,
+    mut request: UpsertMcpServerRequest,
+    mut set_secret: FSet,
+    mut delete_secret: FDel,
+) -> Result<McpServerConfig, ErrorPayload>
+where
+    FSet: FnMut(&str, &str, &str) -> Result<(), CoreError>,
+    FDel: FnMut(&str, &str) -> Result<(), CoreError>,
+{
+    let existing = request
+        .id
+        .as_deref()
+        .and_then(|id| mcp_store.get_server(id).ok().flatten());
+    let prev_secret_keys = existing
+        .as_ref()
+        .map(|s| s.env_secret_keys.clone())
+        .unwrap_or_default();
+    let prev_legacy_secrets: HashMap<String, String> = existing
+        .as_ref()
+        .map(|s| {
+            s.env
+                .iter()
+                .filter(|(k, v)| is_secret_env_key(k) && !v.trim().is_empty())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Separate secret-looking env values before writing to disk so secrets never touch
+    // mcp_servers.json unless OS keyring storage fails.
+    let mut pending_secrets: HashMap<String, String> = HashMap::new();
+    let mut plain_env: HashMap<String, String> = HashMap::new();
+    let requested_secret_set: std::collections::HashSet<String> =
+        request.env_secret_keys.iter().cloned().collect();
+    for (k, v) in request.env.drain() {
+        if is_secret_env_key(&k) || requested_secret_set.contains(&k) {
+            if !v.trim().is_empty() {
+                pending_secrets.insert(k, v);
+            } else if let Some(existing_val) = prev_legacy_secrets.get(&k) {
+                pending_secrets.insert(k, existing_val.clone());
+            }
+        } else {
+            plain_env.insert(k, v);
+        }
+    }
+
+    // Preserve any existing legacy plaintext fallback secret that the caller kept in
+    // `env_secret_keys` (masked/omitted from `env`) so editing args/toggles never wipes it.
+    for (k, existing_val) in &prev_legacy_secrets {
+        if requested_secret_set.contains(k) && !pending_secrets.contains_key(k) {
+            pending_secrets.insert(k.clone(), existing_val.clone());
+        }
+    }
+
+    let mut kept_secret_keys: Vec<String> = request
+        .env_secret_keys
+        .iter()
+        .filter(|k| {
+            prev_secret_keys.contains(k)
+                || prev_legacy_secrets.contains_key(*k)
+                || pending_secrets.contains_key(*k)
+        })
+        .cloned()
+        .collect();
+    for k in pending_secrets.keys() {
+        if !kept_secret_keys.contains(k) {
+            kept_secret_keys.push(k.clone());
+        }
+    }
+    kept_secret_keys.sort();
+    kept_secret_keys.dedup();
+
+    // First persist config without plaintext secrets to obtain canonical `saved.id`.
+    request.env = plain_env.clone();
+    request.env_secret_keys = kept_secret_keys.clone();
+    let mut saved = mcp_store.upsert_server(request).map_err(ErrorPayload::from)?;
+
+    // Delete any previously stored keyring secrets that the user removed.
+    for old_key in &prev_secret_keys {
+        if !kept_secret_keys.contains(old_key) {
+            let _ = delete_secret(&saved.id, old_key);
+        }
+    }
+
+    // Store new/updated secrets in OS keyring; if keyring fails for any key, keep that
+    // key safely in `saved.env` (never wiping user credentials!).
+    let mut fallback_env = plain_env;
+    let mut stored_secret_keys = kept_secret_keys;
+    let mut needs_fallback_resave = false;
+    for (k, v) in pending_secrets {
+        if set_secret(&saved.id, &k, &v).is_err() {
+            stored_secret_keys.retain(|sk| sk != &k);
+            fallback_env.insert(k, v);
+            needs_fallback_resave = true;
+        }
+    }
+    if needs_fallback_resave {
+        let fallback_req = UpsertMcpServerRequest {
+            id: Some(saved.id.clone()),
+            name: saved.name.clone(),
+            command: saved.command.clone(),
+            args: saved.args.clone(),
+            env: fallback_env,
+            env_secret_keys: stored_secret_keys,
+            enabled: saved.enabled,
+            auto_approve_read_only: saved.auto_approve_read_only,
+        };
+        saved = mcp_store
+            .upsert_server(fallback_req)
+            .map_err(ErrorPayload::from)?;
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -4286,10 +4752,22 @@ pub async fn upsert_mcp_server(
     request: UpsertMcpServerRequest,
     state: State<'_, AppState>,
 ) -> Result<McpServerConfig, ErrorPayload> {
-    let saved = state
-        .mcp_store
-        .upsert_server(request)
-        .map_err(ErrorPayload::from)?;
+    let mcp_store = Arc::clone(&state.mcp_store);
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        upsert_mcp_server_with_keyring(
+            &mcp_store,
+            request,
+            set_mcp_env_secret,
+            delete_mcp_env_secret,
+        )
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save MCP server: {e}"),
+        details: None,
+    })??;
+
     state.mcp_manager.stop_server(&saved.id).await;
     Ok(saved)
 }
@@ -4300,10 +4778,30 @@ pub async fn delete_mcp_server(
     state: State<'_, AppState>,
 ) -> Result<bool, ErrorPayload> {
     state.mcp_manager.stop_server(&server_id).await;
-    state
-        .mcp_store
-        .delete_server(&server_id)
-        .map_err(ErrorPayload::from)
+    let mcp_store = Arc::clone(&state.mcp_store);
+    tauri::async_runtime::spawn_blocking(move || {
+        let existing_keys = mcp_store
+            .get_server(&server_id)
+            .ok()
+            .flatten()
+            .map(|s| s.env_secret_keys)
+            .unwrap_or_default();
+        let removed = mcp_store
+            .delete_server(&server_id)
+            .map_err(ErrorPayload::from)?;
+        if removed {
+            for key in existing_keys {
+                let _ = delete_mcp_env_secret(&server_id, &key);
+            }
+        }
+        Ok(removed)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to delete MCP server: {e}"),
+        details: None,
+    })?
 }
 
 #[tauri::command]
@@ -4327,17 +4825,33 @@ pub async fn test_mcp_server(
     server_id: String,
     state: State<'_, AppState>,
 ) -> Result<McpServerTestResult, ErrorPayload> {
-    let server = state
-        .mcp_store
-        .get_server(&server_id)
-        .map_err(ErrorPayload::from)?
-        .ok_or_else(|| ErrorPayload {
-            code: "NOT_FOUND".to_string(),
-            message: format!("MCP server '{server_id}' not found"),
-            details: None,
-        })?;
+    let mcp_store = Arc::clone(&state.mcp_store);
+    let sid = server_id.clone();
+    let (server, secret_env) = tauri::async_runtime::spawn_blocking(move || {
+        let srv = mcp_store
+            .get_server(&sid)
+            .map_err(ErrorPayload::from)?
+            .ok_or_else(|| ErrorPayload {
+                code: "NOT_FOUND".to_string(),
+                message: format!("MCP server '{sid}' not found"),
+                details: None,
+            })?;
+        let (migrated, _, _) = migrate_legacy_mcp_secrets(&mcp_store, srv);
+        let secrets = load_mcp_secrets_for_server(&migrated);
+        Ok::<_, ErrorPayload>((migrated, secrets))
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to prepare MCP server test: {e}"),
+        details: None,
+    })??;
+
     let cancel = CancellationToken::new();
-    Ok(state.mcp_manager.test_server(&server, cancel).await)
+    Ok(state
+        .mcp_manager
+        .test_server_with_secrets(&server, &secret_env, cancel)
+        .await)
 }
 
 #[tauri::command]
@@ -4561,6 +5075,131 @@ fn is_recoverable_malformed_tool_error(err: &CoreError) -> bool {
             if message.contains("MALFORMED_FUNCTION_CALL")
                 || message.contains("UNEXPECTED_TOOL_CALL")
     )
+}
+
+#[test]
+fn edit_denial_message_prevents_model_drift_and_includes_feedback() {
+    let write = ToolCall::WriteFile {
+        path: "notes.md".into(),
+        content: "hi".into(),
+    };
+    let msg = format_tool_denial_message(&write, None);
+    assert!(msg.contains("The user denied this edit. The file was NOT modified and still contains its original content."));
+
+    let edit = ToolCall::EditFile {
+        path: "notes.md".into(),
+        old_text: "a".into(),
+        new_text: "b".into(),
+        replace_all: false,
+    };
+    let msg_with_fb = format_tool_denial_message(&edit, Some("Keep existing header"));
+    assert!(msg_with_fb.contains("The user denied this edit. The file was NOT modified and still contains its original content."));
+    assert!(msg_with_fb.contains("User feedback: Keep existing header"));
+
+    let cmd = ToolCall::RunCommand {
+        command: "echo hi".into(),
+    };
+    let cmd_msg = format_tool_denial_message(&cmd, None);
+    assert!(!cmd_msg.contains("file was NOT modified"));
+}
+
+#[test]
+fn upsert_mcp_server_preserves_legacy_plaintext_secret_when_keyring_fails() {
+    let root = std::env::temp_dir().join(format!(
+        "wisk_mcp_legacy_{}_{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let store = McpStore::new(root.clone());
+
+    let fail_set = |_id: &str, _k: &str, _v: &str| {
+        Err(CoreError::Validation("keyring offline".into()))
+    };
+    let ok_del = |_id: &str, _k: &str| Ok(());
+
+    // 1. Initial save with keyring failing -> secret stays safely in `config.env` (never wiped).
+    let mut env1 = HashMap::new();
+    env1.insert("API_TOKEN".into(), "super-secret-123".into());
+    env1.insert("LOG_LEVEL".into(), "info".into());
+    let saved1 = upsert_mcp_server_with_keyring(
+        &store,
+        UpsertMcpServerRequest {
+            id: None,
+            name: "Demo MCP".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "demo".into()],
+            env: env1,
+            env_secret_keys: vec![],
+            enabled: true,
+            auto_approve_read_only: false,
+        },
+        fail_set,
+        ok_del,
+    )
+    .unwrap();
+    assert_eq!(
+        saved1.env.get("API_TOKEN").map(String::as_str),
+        Some("super-secret-123")
+    );
+    assert!(saved1.env_secret_keys.is_empty());
+
+    // 2. Subsequent edit of args/toggle keeping `API_TOKEN` in `env_secret_keys` (masked/omitted from `env`)
+    //    must preserve the fallback secret in `config.env` when keyring still fails.
+    let mut env2 = HashMap::new();
+    env2.insert("LOG_LEVEL".into(), "debug".into());
+    let saved2 = upsert_mcp_server_with_keyring(
+        &store,
+        UpsertMcpServerRequest {
+            id: Some(saved1.id.clone()),
+            name: "Demo MCP".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "demo".into(), "--verbose".into()],
+            env: env2,
+            env_secret_keys: vec!["API_TOKEN".into()],
+            enabled: true,
+            auto_approve_read_only: true,
+        },
+        fail_set,
+        ok_del,
+    )
+    .unwrap();
+    assert_eq!(
+        saved2.env.get("API_TOKEN").map(String::as_str),
+        Some("super-secret-123"),
+        "editing args/toggle must not wipe un-migrated legacy plaintext secret"
+    );
+    assert_eq!(saved2.env.get("LOG_LEVEL").map(String::as_str), Some("debug"));
+
+    // 3. When keyring recovers, saving migrates `API_TOKEN` out of `config.env` into `env_secret_keys`.
+    let mut stored_in_keyring: HashMap<String, String> = HashMap::new();
+    let saved3 = upsert_mcp_server_with_keyring(
+        &store,
+        UpsertMcpServerRequest {
+            id: Some(saved1.id.clone()),
+            name: "Demo MCP".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "demo".into(), "--verbose".into()],
+            env: HashMap::from([("LOG_LEVEL".into(), "debug".into())]),
+            env_secret_keys: vec!["API_TOKEN".into()],
+            enabled: true,
+            auto_approve_read_only: true,
+        },
+        |_id, k, v| {
+            stored_in_keyring.insert(k.to_string(), v.to_string());
+            Ok(())
+        },
+        ok_del,
+    )
+    .unwrap();
+    assert!(!saved3.env.contains_key("API_TOKEN"));
+    assert_eq!(saved3.env_secret_keys, vec!["API_TOKEN".to_string()]);
+    assert_eq!(
+        stored_in_keyring.get("API_TOKEN").map(String::as_str),
+        Some("super-secret-123")
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

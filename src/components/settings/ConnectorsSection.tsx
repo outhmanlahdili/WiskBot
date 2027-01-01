@@ -11,7 +11,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { formatBackendError, isTauriRuntime, openExternalUrl } from "@/api/bots";
+import {
+  clearTavilyKey,
+  formatBackendError,
+  getTavilyKeyStatus,
+  isTauriRuntime,
+  openExternalUrl,
+  saveTavilyKey,
+} from "@/api/bots";
+import type { TavilyKeyStatus } from "@/types/bot";
 import { ConnectorLogo, type ConnectorId } from "../ConnectorLogo";
 import {
   AlertTriangle,
@@ -19,6 +27,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  KeyRound,
   Trash2,
   X,
 } from "../icons";
@@ -125,20 +134,26 @@ function FeedbackBanner({ feedback }: { feedback: FeedbackState | null }) {
 
 export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSectionProps) {
   const [github, setGithub] = useState<GitHubWatchStatus | null>(null);
+  const [githubWatches, setGithubWatches] = useState<GitHubWatchStatus[]>([]);
   const [notion, setNotion] = useState<NotionStatus | null>(null);
   const [calendar, setCalendar] = useState<GoogleStatus | null>(null);
   const [gmail, setGmail] = useState<GoogleStatus | null>(null);
   const [oauthApp, setOauthApp] = useState<GoogleOAuthAppStatus | null>(null);
   const [settings, setSettings] = useState<ConnectorsSettings>({ allow_cloud_models: false });
+  const [tavilyStatus, setTavilyStatus] = useState<TavilyKeyStatus | null>(null);
+  const [tavilyDraft, setTavilyDraft] = useState("");
   const [loaded, setLoaded] = useState(false);
 
   const [expanded, setExpanded] = useState<ConnectorId | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [feedbackById, setFeedbackById] = useState<Partial<Record<ConnectorId | "global", FeedbackState>>>({});
+  const [feedbackById, setFeedbackById] = useState<
+    Partial<Record<ConnectorId | "global" | "tavily", FeedbackState>>
+  >({});
 
   // GitHub form state
   const [ghRepo, setGhRepo] = useState("");
   const [ghBot, setGhBot] = useState("");
+  const [ghSelectedWatchBot, setGhSelectedWatchBot] = useState("");
   const [ghToken, setGhToken] = useState("");
   const [ghOAuth, setGhOAuth] = useState<GitHubOAuthAppStatus | null>(null);
   const [ghClientId, setGhClientId] = useState("");
@@ -163,7 +178,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
 
   const setFeedback = useCallback(
-    (key: ConnectorId | "global", next: FeedbackState | null) => {
+    (key: ConnectorId | "global" | "tavily", next: FeedbackState | null) => {
       setFeedbackById((prev) => {
         if (!next) {
           const copy = { ...prev };
@@ -179,18 +194,23 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
   const refreshAll = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      const [ghRes, ghOAuthRes, ntRes, calRes, gmRes, appRes, setRes] = await Promise.all([
-        invoke<GitHubWatchStatus | null>("github_status").catch(() => null),
-        invoke<GitHubOAuthAppStatus>("github_oauth_app_status").catch(() => null),
-        invoke<NotionStatus>("notion_status", { bot: null }).catch(() => null),
-        invoke<GoogleStatus>("google_status", { service: "calendar", bot: null }).catch(() => null),
-        invoke<GoogleStatus>("google_status", { service: "gmail", bot: null }).catch(() => null),
-        invoke<GoogleOAuthAppStatus>("google_oauth_app_status").catch(() => null),
-        invoke<ConnectorsSettings>("connectors_settings_get").catch(() => ({
-          allow_cloud_models: false,
-        })),
-      ]);
-      setGithub(ghRes);
+      const [ghRes, ghAllRes, ghOAuthRes, ntRes, calRes, gmRes, appRes, setRes, tavRes] =
+        await Promise.all([
+          invoke<GitHubWatchStatus | null>("github_status", { bot: null }).catch(() => null),
+          invoke<GitHubWatchStatus[]>("github_status_all").catch(() => []),
+          invoke<GitHubOAuthAppStatus>("github_oauth_app_status").catch(() => null),
+          invoke<NotionStatus>("notion_status", { bot: null }).catch(() => null),
+          invoke<GoogleStatus>("google_status", { service: "calendar", bot: null }).catch(() => null),
+          invoke<GoogleStatus>("google_status", { service: "gmail", bot: null }).catch(() => null),
+          invoke<GoogleOAuthAppStatus>("google_oauth_app_status").catch(() => null),
+          invoke<ConnectorsSettings>("connectors_settings_get").catch(() => ({
+            allow_cloud_models: false,
+          })),
+          getTavilyKeyStatus().catch(() => null),
+        ]);
+      const watches = ghAllRes.length > 0 ? ghAllRes : ghRes ? [ghRes] : [];
+      setGithubWatches(watches);
+      setGithub(ghRes ?? watches[0] ?? null);
       if (ghOAuthRes) setGhOAuth(ghOAuthRes);
       if (ntRes) {
         setNotion(ntRes);
@@ -204,6 +224,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       if (gmRes) setGmail(gmRes);
       if (appRes) setOauthApp(appRes);
       setSettings(setRes);
+      if (tavRes) setTavilyStatus(tavRes);
       setLoaded(true);
     } catch (error) {
       setFeedback("global", { tone: "error", text: formatBackendError(error) });
@@ -260,7 +281,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
 
   async function runAction(
     key: string,
-    target: ConnectorId | "global",
+    target: ConnectorId | "global" | "tavily",
     fn: () => Promise<FeedbackState | void>,
     eventToBroadcast?: string,
   ) {
@@ -294,8 +315,9 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     });
   }
 
-  const ghBotName = bots.find((b) => b.id === github?.bot)?.name ?? github?.bot ?? "";
-  const ghConnected = Boolean(github);
+  const botLabel = (id: string) => bots.find((b) => b.id === id)?.name ?? id;
+  const ghBotName = github ? botLabel(github.bot) : "";
+  const ghConnected = githubWatches.length > 0 || Boolean(github);
   const ntConnected = Boolean(notion?.connected);
   const calConnected = Boolean(calendar?.connected);
   const gmConnected = Boolean(gmail?.connected);
@@ -312,15 +334,24 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       id: "github",
       name: "GitHub",
       connected: ghConnected,
-      subtitle: github
-        ? `${github.repo}${ghBotName ? ` · ${ghBotName}` : ""}`
-        : "Watch public issues and draft replies",
-      statusText: github
-        ? !github.has_token && !ghOAuth?.has_account_token
-          ? "No token"
-          : accessLabel(github.access)
-        : "Set up",
-      statusKind: (github?.has_token || ghOAuth?.has_account_token) && github?.access !== "off" ? "ok" : "muted",
+      subtitle:
+        githubWatches.length > 1
+          ? `${githubWatches.length} bot watchers (${githubWatches.map((w) => botLabel(w.bot)).join(", ")})`
+          : github
+            ? `${github.repo}${ghBotName ? ` · ${ghBotName}` : ""}`
+            : "Watch public issues and draft replies",
+      statusText:
+        githubWatches.length > 1
+          ? `${githubWatches.length} watchers`
+          : github
+            ? !github.has_token && !ghOAuth?.has_account_token
+              ? "No token"
+              : accessLabel(github.access)
+            : "Set up",
+      statusKind:
+        githubWatches.some((w) => (w.has_token || ghOAuth?.has_account_token) && w.access !== "off")
+          ? "ok"
+          : "muted",
     },
     {
       id: "notion",
@@ -653,13 +684,37 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
             >
               Sign in with GitHub
             </Button>
-            <button
-              type="button"
-              className="connector-text-link"
-              onClick={() => setGhShowOAuthEdit(true)}
-            >
-              Change OAuth App
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="connector-text-link"
+                onClick={() => setGhShowOAuthEdit(true)}
+              >
+                Change OAuth App
+              </button>
+              {!ghOAuth?.from_env && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={isBusy}
+                  onClick={() =>
+                    void runAction(
+                      "gh-oauth-clear",
+                      "github",
+                      async () => {
+                        await invoke("github_oauth_app_clear");
+                        setGhShowOAuthEdit(false);
+                        return { tone: "info", text: "Saved GitHub OAuth App cleared" };
+                      },
+                      "github-refresh",
+                    )
+                  }
+                >
+                  Clear OAuth App
+                </Button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -671,14 +726,93 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     const fb = feedbackById[id] ?? null;
 
     if (id === "github") {
+      const watchedBotIds = new Set(githubWatches.map((w) => w.bot));
+      const availableBotsForWatch = bots.filter((b) => !watchedBotIds.has(b.id));
+      const activeWatch =
+        githubWatches.find((w) => w.bot === ghSelectedWatchBot) ?? githubWatches[0] ?? github;
       return (
         <div className="provider-acc-body connector-drawer">
-          {github ? (
+          {githubWatches.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="connector-oauth-box__title">Per-bot watchers</span>
+                <span className="field__hint">Public comments always require approval in chat</span>
+              </div>
+              <ul className="space-y-1.5">
+                {githubWatches.map((watch) => (
+                  <li
+                    key={`${watch.bot}:${watch.repo}`}
+                    className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[12.5px]"
+                    style={{ background: "var(--bg-sidebar)" }}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <strong className="truncate">{botLabel(watch.bot)}</strong>
+                        <span style={{ color: "var(--text-secondary)" }}>· {watch.repo}</span>
+                        <span
+                          className="rounded-full px-1.5 py-0.5 text-[10.5px]"
+                          style={{
+                            background: "var(--bg-surface-hover)",
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          {accessLabel(watch.access)}
+                        </span>
+                      </div>
+                      {watch.draft && (
+                        <span className="block text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                          Resolve pending reply draft in chat before disconnecting
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={isBusy}
+                        loading={busyKey === `gh-test-${watch.bot}`}
+                        onClick={() =>
+                          void runAction(`gh-test-${watch.bot}`, "github", async () => {
+                            const msg = await invoke<string>("github_test", { bot: watch.bot });
+                            return { tone: "ok", text: `${botLabel(watch.bot)}: ${msg}` };
+                          })
+                        }
+                      >
+                        Test
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={isBusy || Boolean(watch.draft)}
+                        onClick={() =>
+                          void runAction(
+                            `gh-disconnect-${watch.bot}`,
+                            "github",
+                            async () => {
+                              await invoke("github_watch", {
+                                bot: watch.bot,
+                                repo: watch.repo,
+                                previous: watch,
+                              });
+                              return { tone: "info", text: `Disconnected ${watch.repo} from ${botLabel(watch.bot)}` };
+                            },
+                            "github-refresh",
+                          )
+                        }
+                      >
+                        Disconnect
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {activeWatch ? (
             <>
-              <p className="field__hint">
-                Watching <strong>{github.repo}</strong> with <strong>{ghBotName}</strong>.
-                Public comments always require your approval in chat
-              </p>
               {renderGitHubAuthSection()}
               <div className="connector-drawer__actions">
                 <Button
@@ -689,7 +823,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                   loading={busyKey === "gh-test"}
                   onClick={() =>
                     void runAction("gh-test", "github", async () => {
-                      const msg = await invoke<string>("github_test");
+                      const msg = await invoke<string>("github_test", { bot: activeWatch.bot });
                       return { tone: "ok", text: msg };
                     })
                   }
@@ -703,94 +837,143 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                 >
                   {ghShowPat ? "Hide token option" : "Advanced: personal token"}
                 </button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={isBusy || Boolean(github.draft)}
-                  onClick={() =>
-                    void runAction(
-                      "gh-disconnect",
-                      "github",
-                      async () => {
-                        await invoke("github_watch", {
-                          bot: github.bot,
-                          repo: github.repo,
-                          previous: github,
-                        });
-                        setExpanded(null);
-                        return { tone: "info", text: "Repository disconnected" };
-                      },
-                      "github-refresh",
-                    )
-                  }
-                >
-                  Disconnect
-                </Button>
               </div>
               {ghShowPat && (
-                <div className="connector-field-row">
-                  <Input
-                    type="password"
-                    autoComplete="off"
-                    aria-label="GitHub token"
-                    placeholder={
-                      github.has_token
-                        ? "Replace fine-grained token (Issues read & write)"
-                        : "Fine-grained token (Issues read & write)"
-                    }
-                    value={ghToken}
-                    onChange={(e) => setGhToken(e.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={isBusy || !ghToken.trim()}
-                    loading={busyKey === "gh-token"}
-                    onClick={() =>
-                      void runAction(
-                        "gh-token",
-                        "github",
-                        async () => {
-                          await invoke("github_token", { repo: github.repo, token: ghToken });
-                          setGhToken("");
-                          return { tone: "ok", text: "GitHub token saved" };
-                        },
-                        "github-refresh",
-                      )
-                    }
-                  >
-                    Save token
-                  </Button>
-                  {github.has_token && (
+                <div className="space-y-2">
+                  {githubWatches.length > 1 && (
+                    <Select
+                      value={activeWatch.bot}
+                      onValueChange={(val) => {
+                        setGhSelectedWatchBot(val);
+                        setGhToken("");
+                      }}
+                    >
+                      <SelectTrigger aria-label="Repository for personal token" className="connector-select-trigger">
+                        <SelectValue placeholder="Choose watched repository" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {githubWatches.map((w) => (
+                          <SelectItem key={w.bot} value={w.bot}>
+                            {botLabel(w.bot)} · {w.repo}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                  <div className="connector-field-row">
+                    <Input
+                      type="password"
+                      autoComplete="off"
+                      aria-label={`GitHub token for ${activeWatch.repo}`}
+                      placeholder={
+                        activeWatch.has_token
+                          ? `Replace token for ${activeWatch.repo} (Issues read & write)`
+                          : `Fine-grained token for ${activeWatch.repo} (Issues read & write)`
+                      }
+                      value={ghToken}
+                      onChange={(e) => setGhToken(e.target.value)}
+                    />
                     <Button
                       type="button"
                       size="sm"
-                      variant="ghost"
-                      disabled={isBusy}
+                      variant="secondary"
+                      disabled={isBusy || !ghToken.trim()}
+                      loading={busyKey === "gh-token"}
                       onClick={() =>
                         void runAction(
-                          "gh-forget",
+                          "gh-token",
                           "github",
                           async () => {
-                            await invoke("github_token", { repo: github.repo, token: "" });
+                            await invoke("github_token", { repo: activeWatch.repo, token: ghToken });
                             setGhToken("");
-                            return { tone: "info", text: "GitHub token removed" };
+                            return { tone: "ok", text: `GitHub token saved for ${activeWatch.repo}` };
                           },
                           "github-refresh",
                         )
                       }
                     >
-                      Forget
+                      Save token
                     </Button>
-                  )}
+                    {activeWatch.has_token && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runAction(
+                            "gh-forget",
+                            "github",
+                            async () => {
+                              await invoke("github_token", { repo: activeWatch.repo, token: "" });
+                              setGhToken("");
+                              return { tone: "info", text: `GitHub token removed for ${activeWatch.repo}` };
+                            },
+                            "github-refresh",
+                          )
+                        }
+                      >
+                        Forget
+                      </Button>
+                    )}
+                  </div>
                 </div>
               )}
-              {github.draft && (
-                <p className="field__hint">
-                  Resolve the pending reply draft in chat before disconnecting
-                </p>
+              {availableBotsForWatch.length > 0 && (
+                <div className="pt-2 space-y-2 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                  <span className="connector-oauth-box__title">Add watcher for another bot</span>
+                  <div className="connector-field-grid">
+                    <Input
+                      aria-label="Public GitHub repository"
+                      placeholder="owner/repo"
+                      value={ghRepo}
+                      onChange={(e) => setGhRepo(e.target.value)}
+                    />
+                    <Select value={ghBot} onValueChange={setGhBot}>
+                      <SelectTrigger aria-label="Local bot" className="connector-select-trigger">
+                        <SelectValue placeholder="Choose a local bot" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {availableBotsForWatch.map((item) => (
+                          <SelectItem key={item.id} value={item.id}>
+                            {item.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="connector-drawer__actions">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={isBusy || !ghRepo.trim() || !ghBot}
+                      loading={busyKey === "gh-connect"}
+                      onClick={() =>
+                        void runAction(
+                          "gh-connect",
+                          "github",
+                          async () => {
+                            await invoke("github_watch", {
+                              bot: ghBot,
+                              repo: ghRepo.trim(),
+                              previous: null,
+                            });
+                            setGhRepo("");
+                            setGhBot("");
+                            return {
+                              tone: "ok",
+                              text: "Repository connected — choose access in the bot's Details",
+                            };
+                          },
+                          "github-refresh",
+                        )
+                      }
+                    >
+                      Connect repository
+                    </Button>
+                  </div>
+                </div>
               )}
             </>
           ) : (
@@ -1332,6 +1515,90 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       <FeedbackBanner feedback={feedbackById.global ?? null} />
       {renderGroup("Connected", connectedItems)}
       {renderGroup("Available", availableItems)}
+
+      <div className="settings-group">
+        <div className="settings-group__head">
+          <h4 className="settings-group__heading">Web search</h4>
+          <span className="settings-group__meta">Tavily API · Optional</span>
+        </div>
+        <div className="settings-card">
+          <div className="settings-row settings-row--stack">
+            <div className="flex items-center justify-between gap-2">
+              <div className="settings-row__info">
+                <span className="settings-row__label">Tavily API key</span>
+                <span className="settings-row__hint">
+                  Optional higher-reliability search for bots with network access (falls back to DuckDuckGo when unset)
+                </span>
+              </div>
+              <span
+                className={`provider-state ${
+                  tavilyStatus?.configured ? "provider-state--ok" : "provider-state--muted"
+                }`}
+              >
+                {tavilyStatus?.configured && <KeyRound size={12} strokeWidth={1.6} aria-hidden="true" />}
+                <span>
+                  {tavilyStatus?.source === "keyring"
+                    ? "Saved in keyring"
+                    : tavilyStatus?.source === "env"
+                      ? "Env key"
+                      : "Not set"}
+                </span>
+              </span>
+            </div>
+            <div className="connector-field-row">
+              <Input
+                type="password"
+                autoComplete="off"
+                aria-label="Tavily API key"
+                placeholder={
+                  tavilyStatus?.configured
+                    ? "Saved · paste a new key to replace"
+                    : "Paste Tavily API key (tvly-…)"
+                }
+                value={tavilyDraft}
+                onChange={(e) => setTavilyDraft(e.target.value)}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={busyKey !== null || !tavilyDraft.trim()}
+                loading={busyKey === "tavily-save"}
+                onClick={() =>
+                  void runAction("tavily-save", "tavily", async () => {
+                    const next = await saveTavilyKey(tavilyDraft.trim());
+                    setTavilyStatus(next);
+                    setTavilyDraft("");
+                    return { tone: "ok", text: "Tavily API key saved in OS Keyring." };
+                  })
+                }
+              >
+                Save key
+              </Button>
+              {tavilyStatus?.source === "keyring" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busyKey !== null}
+                  loading={busyKey === "tavily-clear"}
+                  onClick={() =>
+                    void runAction("tavily-clear", "tavily", async () => {
+                      const next = await clearTavilyKey();
+                      setTavilyStatus(next);
+                      setTavilyDraft("");
+                      return { tone: "info", text: "Tavily API key removed from OS Keyring." };
+                    })
+                  }
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
+            <FeedbackBanner feedback={feedbackById.tavily ?? null} />
+          </div>
+        </div>
+      </div>
 
       <div className="settings-group">
         <h4 className="settings-group__heading">Privacy &amp; Advanced</h4>

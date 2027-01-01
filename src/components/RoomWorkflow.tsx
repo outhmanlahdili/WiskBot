@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatBackendError, roomWorkflow, type RoomRun, type WorkflowControl } from "@/api/bots";
 import type { BotSummary } from "@/types/bot";
-import { Play } from "./icons";
+import { Play, ShieldCheck } from "./icons";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Textarea } from "./ui/textarea";
@@ -63,7 +63,7 @@ export function RoomWorkflow({ roomId, members, streaming, approval, send }: Pro
         if (!mounted.current) return;
         if (!ok) {
           await update(
-            { action: "fail", reason: "Could not start this step. Check the member and local model." },
+            { action: "fail", reason: "Could not start this step. Check the member and its configured model." },
             key,
           );
         }
@@ -117,8 +117,16 @@ export function RoomWorkflow({ roomId, members, streaming, approval, send }: Pro
         <DialogContent className="room-dialog">
           <DialogHeader>
             <DialogTitle>Run a room workflow</DialogTitle>
-            <DialogDescription>Choose 2–8 local bots in order. Each replies once using shared room history. Tool actions need separate approval.</DialogDescription>
+            <DialogDescription>
+              Choose 2–8 bots in order (local or cloud/BYOK). Each replies once using shared room history.
+            </DialogDescription>
           </DialogHeader>
+          <div className="safety-strip" role="note">
+            <ShieldCheck size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span>
+              Room isolation: bots see only this room&apos;s messages — never private MEMORY.md or personal connectors — and every tool action asks for approval separately.
+            </span>
+          </div>
           <form onSubmit={event => {
             event.preventDefault();
             void change({ action: "start", members: order, task: task.trim() });
@@ -128,13 +136,19 @@ export function RoomWorkflow({ roomId, members, streaming, approval, send }: Pro
             </label>
             <fieldset>
               <legend>Members · {order.length}/8 steps</legend>
-              <div className="room-picker">
-                {members.map(({ id, name }) => <label key={id}>
-                  {name} <small>@{id}</small>
-                  <input type="checkbox" checked={order.includes(id)} disabled={order.length === 8 && !order.includes(id)}
-                    onChange={e => setOrder(e.target.checked ? [...order, id] : order.filter(x => x !== id))} />
-                </label>)}
-              </div>
+              {members.length < 2 ? (
+                <p className="field__hint">
+                  At least 2 active bots are required. Edit this room in the sidebar to add or repair members.
+                </p>
+              ) : (
+                <div className="room-picker">
+                  {members.map(({ id, name }) => <label key={id}>
+                    {name} <small>@{id}</small>
+                    <input type="checkbox" checked={order.includes(id)} disabled={order.length === 8 && !order.includes(id)}
+                      onChange={e => setOrder(e.target.checked ? [...order, id] : order.filter(x => x !== id))} />
+                  </label>)}
+                </div>
+              )}
             </fieldset>
             <strong>{order.map(id => "@" + id).join(" → ")}</strong>
             {error && <p role="alert">{error}</p>}

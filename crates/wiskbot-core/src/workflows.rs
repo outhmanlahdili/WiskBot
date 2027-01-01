@@ -123,6 +123,10 @@ fn lock(dir: &Path) -> Result<std::fs::File, CoreError> {
         .ok_or_else(|| invalid("Workflow busy. Try again."))
 }
 
+pub(crate) fn has_active_workflow(dir: &Path) -> Result<bool, CoreError> {
+    Ok(Workflow::read(dir)?.is_some_and(|w| w.active()))
+}
+
 impl BotStore {
     pub fn workflow(
         &self,

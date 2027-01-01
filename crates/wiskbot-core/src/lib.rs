@@ -23,6 +23,7 @@ pub mod sandbox;
 pub mod tools;
 pub mod validation;
 pub mod web;
+pub mod web_proxy;
 
 pub use approvals::{
     validate_request_id, QueuedApproval, QueuedApprovalStatus, PENDING_APPROVALS_FILE,
@@ -52,9 +53,11 @@ pub use daemon::{
 pub use error::{CoreError, ErrorPayload};
 pub use history::{ChatMessage, ChatRole, HISTORY_FILE};
 pub use mcp::{
-    mcp_qualified_tool_name, parse_mcp_qualified_name, validate_mcp_server_id, McpManager,
-    McpServerConfig, McpServerTestResult, McpServersFile, McpStore, McpToolInfo,
-    UpsertMcpServerRequest, MCP_SERVERS_FILE,
+    find_legacy_secret_env_keys, is_secret_env_key, mcp_qualified_tool_name,
+    parse_mcp_qualified_name, validate_mcp_env_key_name, validate_mcp_server_id, McpManager,
+    McpServerConfig, McpServerTestResult, McpServersFile, McpStore, McpToolAnnotations,
+    McpToolInfo, UpsertMcpServerRequest, MCP_PROTOCOL_FALLBACK_VERSION, MCP_PROTOCOL_VERSION,
+    MCP_SERVERS_FILE,
 };
 pub use models::{
     now_rfc3339, BotConfig, BotDetails, BotLoadStatus, BotSummary, CreateBotRequest,
@@ -83,11 +86,15 @@ pub use schedule::{
 pub use storage::BotStore;
 pub use tools::{
     builtin_tool_specs, builtin_tool_specs_for_profile, evaluate_tool_policy,
-    evaluate_tool_policy_with_task, execute_command_tool, execute_sync_tool, execute_tool,
-    parse_bracket_tool_calls, parse_tool_call_from_response, resolve_scoped_path, strip_verbatim_prefix,
+    evaluate_tool_policy_with_task, execute_command_tool, execute_sync_tool,
+    execute_sync_tool_with_guard, execute_tool, execute_tool_with_tavily_key, gc_tool_outputs,
+    parse_bracket_tool_calls, parse_tool_call_from_response, resolve_scoped_path, snapshot_file,
+    strip_verbatim_prefix, truncate_or_spill_tool_output, verify_file_unchanged,
     verify_workspace_root, verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome,
-    NativeToolCall, ParsedToolResponse, PlanStep, PlanStepStatus, PolicyVerdict, ToolCall,
-    ToolCallRecord, ToolRiskLevel, ToolSpec,
+    FileSnapshot, FileStalenessGuard, NativeToolCall, ParsedToolResponse, PlanStep, PlanStepStatus,
+    PolicyVerdict, ToolCall, ToolCallRecord, ToolRiskLevel, ToolSpec, TruncatedToolOutput,
+    TOOL_OUTPUTS_DIR, TOOL_OUTPUT_SPILL_THRESHOLD_BYTES, TOOL_OUTPUT_TTL_SECS,
 };
 pub use validation::{sanitize_bot_id, validate_base_url, validate_bot_id, validate_model_id};
 pub use web::{execute_web_fetch, execute_web_search, validate_public_web_url};
+pub use web_proxy::{is_non_public_ip, is_public_ip, start_connect_proxy, ScopedWebProxy};

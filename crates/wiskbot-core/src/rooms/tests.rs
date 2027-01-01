@@ -358,3 +358,70 @@ fn workflow_rejects_cycles_oversize_and_missing_members() {
     assert!(step(&store, &room, &run).is_err());
     assert_eq!(read(&store, &room).status, Status::Failed);
 }
+
+#[test]
+fn update_and_delete_room_preserve_history_and_clean_broken_rooms() {
+    let (dir, store, room) = setup();
+    let (turn, _) = store
+        .begin_room_turn(&room.id, store.get_bot("wisk").unwrap(), &mut prompt())
+        .unwrap();
+    // Updating or deleting while a turn is active must fail cleanly.
+    assert!(store
+        .update_room(&room.id, "Renamed".into(), vec!["wisk".into(), "code".into()])
+        .is_err());
+    assert!(store.delete_room(&room.id).is_err());
+    let mut reply = ChatMessage::new(ChatRole::Assistant, "Initial".into(), None, None);
+    turn.finish(&store, Some(&mut reply)).unwrap();
+    drop(turn);
+
+    let updated = store
+        .update_room(
+            &room.id,
+            "Build Squad".into(),
+            vec!["wisk".into(), "code".into(), "research".into()],
+        )
+        .unwrap();
+    assert_eq!(updated.id, room.id);
+    assert_eq!(updated.name, "Build Squad");
+    assert_eq!(updated.members, vec!["wisk", "code", "research"]);
+    // Existing room history is preserved across updates.
+    assert_eq!(store.room_history(&room.id).unwrap().len(), 2);
+
+    // Rejects invalid member list (only 1 bot or missing bot).
+    assert!(store
+        .update_room(&room.id, "Bad".into(), vec!["wisk".into()])
+        .is_err());
+    assert!(store
+        .update_room(&room.id, "Bad".into(), vec!["wisk".into(), "ghost".into()])
+        .is_err());
+
+    // Delete works even after a member is deleted or room.json is corrupt.
+    store.delete_bot("research").unwrap();
+    fs::write(dir.path().join("rooms").join(&room.id).join("room.json"), "{corrupt").unwrap();
+    assert!(store.delete_room("../bots/wisk").is_err());
+    store.delete_room(&room.id).unwrap();
+    assert!(store.list_rooms().unwrap().rooms.is_empty());
+}
+
+#[test]
+fn workflow_isolation_keeps_cloud_bot_memory_empty_and_connectors_denied() {
+    let (_dir, store, room) = setup();
+    let mut cfg = store.get_bot("wisk").unwrap().config.unwrap();
+    cfg.model.provider = "openai".into();
+    cfg.model.model_id = "gpt-4o-mini".into();
+    store
+        .save_raw_config("wisk", &serde_json::to_string(&cfg).unwrap())
+        .unwrap();
+    store.save_memory("wisk", "TOP-SECRET-CLOUD-MEM").unwrap();
+
+    let run = start(&store, &room);
+    let (_turn, ctx) = step(&store, &room, &run).unwrap();
+    assert!(ctx
+        .messages
+        .iter()
+        .all(|m| !m.content.contains("TOP-SECRET-CLOUD-MEM")));
+    assert!(matches!(
+        evaluate_tool_policy(&ToolCall::GmailListMessages { query: None, max_results: None }, &cfg.permissions, true),
+        PolicyVerdict::Deny { .. }
+    ));
+}

@@ -2,6 +2,7 @@ use keyring::Entry;
 use wiskbot_core::{env_api_key_for_provider, CoreError};
 
 const KEYRING_SERVICE: &str = "com.wiskbot.desktop";
+const TAVILY_KEYRING_ACCOUNT: &str = "web:tavily_api_key";
 
 fn entry_for_provider(provider: &str) -> Result<Entry, CoreError> {
     let account = format!("provider:{provider}");
@@ -9,6 +10,144 @@ fn entry_for_provider(provider: &str) -> Result<Entry, CoreError> {
         provider: provider.to_string(),
         message: format!("OS keyring unavailable: {e}"),
     })
+}
+
+fn mcp_secret_account(server_id: &str, key: &str) -> Result<String, CoreError> {
+    let sid = server_id.trim();
+    let k = key.trim();
+    if sid.is_empty()
+        || sid.len() > 100
+        || sid.contains(':')
+        || sid.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(CoreError::Validation("Invalid MCP server id for keyring.".into()));
+    }
+    if k.is_empty()
+        || k.len() > 128
+        || k.contains(':')
+        || k.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(CoreError::Validation("Invalid MCP env key for keyring.".into()));
+    }
+    Ok(format!("mcp:{sid}:{k}"))
+}
+
+fn entry_for_mcp_env(server_id: &str, key: &str) -> Result<Entry, CoreError> {
+    let account = mcp_secret_account(server_id, key)?;
+    Entry::new(KEYRING_SERVICE, &account).map_err(|e| CoreError::Provider {
+        provider: format!("mcp:{server_id}"),
+        message: format!("OS keyring unavailable: {e}"),
+    })
+}
+
+pub fn get_mcp_env_secret(server_id: &str, key: &str) -> Result<Option<String>, CoreError> {
+    let entry = entry_for_mcp_env(server_id, key)?;
+    match entry.get_password() {
+        Ok(val) => {
+            if val.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(val))
+            }
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(CoreError::Provider {
+            provider: format!("mcp:{server_id}"),
+            message: format!("Failed to read MCP secret '{key}' from OS keyring: {e}"),
+        }),
+    }
+}
+
+pub fn set_mcp_env_secret(server_id: &str, key: &str, secret: &str) -> Result<(), CoreError> {
+    let entry = entry_for_mcp_env(server_id, key)?;
+    entry
+        .set_password(secret)
+        .map_err(|e| CoreError::Provider {
+            provider: format!("mcp:{server_id}"),
+            message: format!("Failed to store MCP secret '{key}' in OS keyring: {e}"),
+        })
+}
+
+pub fn delete_mcp_env_secret(server_id: &str, key: &str) -> Result<(), CoreError> {
+    let entry = entry_for_mcp_env(server_id, key)?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(CoreError::Provider {
+            provider: format!("mcp:{server_id}"),
+            message: format!("Failed to delete MCP secret '{key}' from OS keyring: {e}"),
+        }),
+    }
+}
+
+fn entry_for_tavily() -> Result<Entry, CoreError> {
+    Entry::new(KEYRING_SERVICE, TAVILY_KEYRING_ACCOUNT).map_err(|e| CoreError::Provider {
+        provider: "tavily".to_string(),
+        message: format!("OS keyring unavailable: {e}"),
+    })
+}
+
+pub fn get_tavily_keyring_key() -> Result<Option<String>, CoreError> {
+    let entry = entry_for_tavily()?;
+    match entry.get_password() {
+        Ok(val) => {
+            let trimmed = val.trim().to_string();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(CoreError::Provider {
+            provider: "tavily".to_string(),
+            message: format!("Failed to read Tavily API key from OS keyring: {e}"),
+        }),
+    }
+}
+
+pub fn set_tavily_keyring_key(secret: &str) -> Result<(), CoreError> {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.chars().any(char::is_control) {
+        return Err(CoreError::Validation(
+            "Invalid Tavily API key.".to_string(),
+        ));
+    }
+    let entry = entry_for_tavily()?;
+    entry
+        .set_password(trimmed)
+        .map_err(|e| CoreError::Provider {
+            provider: "tavily".to_string(),
+            message: format!("Failed to store Tavily API key in OS keyring: {e}"),
+        })
+}
+
+pub fn delete_tavily_keyring_key() -> Result<(), CoreError> {
+    let entry = entry_for_tavily()?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(CoreError::Provider {
+            provider: "tavily".to_string(),
+            message: format!("Failed to remove Tavily API key from OS keyring: {e}"),
+        }),
+    }
+}
+
+/// Resolves the Tavily web search API key from OS keyring (`web:tavily_api_key`),
+/// then legacy `provider:tavily` keyring entry if present, then `TAVILY_API_KEY` env var.
+pub fn resolve_tavily_api_key() -> Result<(Option<String>, String), CoreError> {
+    if let Some(secret) = get_tavily_keyring_key()? {
+        return Ok((Some(secret), "keyring".to_string()));
+    }
+    if let Ok(Some(legacy)) = get_keyring_key("tavily") {
+        return Ok((Some(legacy), "keyring".to_string()));
+    }
+    if let Ok(env_val) = std::env::var("TAVILY_API_KEY") {
+        let trimmed = env_val.trim().to_string();
+        if !trimmed.is_empty() {
+            return Ok((Some(trimmed), "env".to_string()));
+        }
+    }
+    Ok((None, "none".to_string()))
 }
 
 pub fn get_keyring_key(provider: &str) -> Result<Option<String>, CoreError> {

@@ -43,7 +43,7 @@ export function GitHubWorkflow({
     function refresh() {
       if (!mounted) return;
       const id = ++version;
-      void invoke<Watch | null>("github_status")
+      void invoke<Watch | null>("github_status", { bot: bot || null })
         .then(async (value) => {
           if (!mounted || version !== id) return;
           setWatch(value);
@@ -60,7 +60,7 @@ export function GitHubWorkflow({
             if (typeof value.has_token === "boolean") {
               setPostingReady(value.has_token);
             } else {
-              const ready = await invoke<boolean>("github_posting_ready");
+              const ready = await invoke<boolean>("github_posting_ready", { bot: bot || null });
               if (mounted && version === id) setPostingReady(ready);
             }
           } else {
@@ -333,7 +333,9 @@ export function GitHubWorkflow({
           size="sm"
           disabled={busy || Boolean(draft) || assigned.access === "off"}
           loading={busy}
-          onClick={() => void run("github_check", {}, "Checked repository.", "Checking GitHub…", "ok")}
+          onClick={() =>
+            void run("github_check", { bot: bot || null }, "Checked repository.", "Checking GitHub…", "ok")
+          }
         >
           Check now
         </Button>

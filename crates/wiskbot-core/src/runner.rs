@@ -17,6 +17,7 @@ use crate::{
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const MAX_HEADLESS_TOOL_TURNS: usize = 12;
+pub(crate) const MAX_PARALLEL_TOOL_CALLS_PER_TURN: usize = 8;
 const MAX_HISTORY_OUTPUT_CHARS: usize = 16_384;
 
 static DAEMON_TOOL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -27,13 +28,75 @@ fn next_tool_record_id() -> String {
     format!("dtool_{pid}_{seq}")
 }
 
-fn truncate_output(text: &str) -> String {
-    let total = text.chars().count();
+/// Returns `true` if a tool name attempts to schedule or trigger routines (blocked inside
+/// scheduled routine runs to prevent self-scheduling recursion).
+pub(crate) fn is_self_scheduling_tool(raw_name: &str) -> bool {
+    let base = raw_name
+        .trim()
+        .rsplit_once([':', '.'])
+        .map(|(_, s)| s)
+        .unwrap_or(raw_name.trim())
+        .to_ascii_lowercase();
+    let tail = if let Some((_, mcp_tool)) = crate::mcp::parse_mcp_qualified_name(&base) {
+        mcp_tool
+    } else {
+        base.as_str()
+    };
+    matches!(
+        tail,
+        "schedule_routine"
+            | "create_routine"
+            | "update_routine"
+            | "trigger_routine"
+            | "run_routine"
+            | "trigger_run"
+            | "schedule_task"
+            | "schedule_job"
+            | "update_schedule"
+            | "create_schedule"
+            | "add_cron"
+            | "set_cron"
+    ) || tail.starts_with("schedule_")
+        || tail.starts_with("routine_")
+        || tail.starts_with("cron_")
+        || tail.ends_with("_routine")
+        || tail.ends_with("_schedule")
+}
+
+fn truncate_output(data_dir: &Path, tool_name: &str, text: &str) -> String {
+    let effective = if text.len() > crate::tools::TOOL_OUTPUT_SPILL_THRESHOLD_BYTES {
+        crate::tools::truncate_or_spill_tool_output(
+            Some(data_dir),
+            tool_name,
+            text,
+            crate::tools::TOOL_OUTPUT_SPILL_THRESHOLD_BYTES,
+        )
+        .text
+    } else {
+        text.to_string()
+    };
+    let total = effective.chars().count();
     if total <= MAX_HISTORY_OUTPUT_CHARS {
-        return text.to_string();
+        return effective;
     }
-    let prefix: String = text.chars().take(MAX_HISTORY_OUTPUT_CHARS).collect();
+    let prefix: String = effective.chars().take(MAX_HISTORY_OUTPUT_CHARS).collect();
     format!("{prefix}\n\n[Truncated at {MAX_HISTORY_OUTPUT_CHARS} chars]")
+}
+
+fn resolve_tavily_key_with_override(
+    host: Option<&Scheduler>,
+    tavily_api_key: Option<&str>,
+) -> Option<String> {
+    if let Some(explicit) = tavily_api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(explicit.to_string());
+    }
+    if let Some(scheduler) = host {
+        return scheduler.resolve_tavily_secret();
+    }
+    std::env::var("TAVILY_API_KEY")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 async fn log_audit_async(
@@ -250,7 +313,7 @@ pub(crate) async fn execute_headless_run(
         )
         .await?;
         let turn_output = stream_res.text;
-        let native_first = stream_res.tool_calls.into_iter().next();
+        let native_calls = stream_res.tool_calls;
 
         // Persist the routine trigger message once the provider has actually responded.
         if !user_msg_persisted {
@@ -263,243 +326,367 @@ pub(crate) async fn execute_headless_run(
             user_msg_persisted = true;
         }
 
-        let parsed_res = if let Some(native) = native_first {
-            ToolCall::from_native(&native.name, native.arguments).map(|call| {
-                Some(crate::ParsedToolResponse {
-                    preamble: turn_output.clone(),
-                    call,
-                })
-            })
-        } else {
-            parse_tool_call_from_response(&turn_output)
-        };
+        // Build a bounded list of candidate tool calls for this turn (all parallel native calls,
+        // or a single fenced ```wiskbot_tool``` block when the model didn't emit native calls).
+        enum TurnToolItem {
+            Parsed(ToolCall),
+            Invalid { raw_name: String, err: CoreError },
+            SelfScheduleBlocked { raw_name: String },
+        }
 
-        match parsed_res {
-            Ok(None) => {
-                status_label = "completed".into();
-                final_text = turn_output;
-                break;
+        let mut turn_items: Vec<TurnToolItem> = Vec::new();
+        let mut turn_preamble = turn_output.clone();
+        let mut dropped_overflow: usize = 0;
+
+        if !native_calls.is_empty() {
+            if native_calls.len() > MAX_PARALLEL_TOOL_CALLS_PER_TURN {
+                dropped_overflow = native_calls.len() - MAX_PARALLEL_TOOL_CALLS_PER_TURN;
             }
-            Err(validation_err) => {
-                let record = ToolCallRecord {
-                    id: next_tool_record_id(),
-                    tool: "invalid_tool_call".to_string(),
-                    arguments_preview: "Invalid or blocked tool syntax".to_string(),
-                    risk_level: ToolRiskLevel::Low,
-                    decision: ApprovalOutcome::Blocked,
-                    ok: false,
-                    output: validation_err.to_string(),
-                };
-                log_audit_async(&store, &bot_id, &record, "blocked").await?;
-                collected_tools.push(record);
-
-                conversation_messages.push(ProviderMessage::text(ChatRole::Assistant, turn_output));
-                conversation_messages.push(ProviderMessage::text(
-                    ChatRole::User,
-                    format!(
-                        "[Tool Error] {validation_err}. Please fix the tool call or answer directly."
-                    ),
-                ));
-
-                if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
-                    final_text = format!(
-                        "Reached the headless per-run tool limit ({MAX_HEADLESS_TOOL_TURNS}) due to invalid tool syntax."
-                    );
+            for native in native_calls.into_iter().take(MAX_PARALLEL_TOOL_CALLS_PER_TURN) {
+                if routine.is_some() && is_self_scheduling_tool(&native.name) {
+                    turn_items.push(TurnToolItem::SelfScheduleBlocked {
+                        raw_name: native.name,
+                    });
+                    continue;
                 }
-            }
-            Ok(Some(parsed)) => {
-                let tool_name = parsed.call.name().to_string();
-                let args_preview = parsed.call.arguments_preview();
-                let risk_level = parsed.call.risk_level();
-
-                let bot_perm_id = bot_id.clone();
-                let (fresh_perms, target) = with_store(Arc::clone(&store), move |s| {
-                    s.runtime_bot(&bot_perm_id)?
-                        .config
-                        .map(|c| (c.permissions, c.execution_target))
-                        .ok_or_else(|| {
-                            CoreError::Validation("Bot config.json is invalid".to_string())
-                        })
-                })
-                .await?;
-
-                if target != host.target || fresh_perms.sandbox != cfg.permissions.sandbox {
-                    return Err(CoreError::Validation("Execution environment changed. Run again.".into()));
-                }
-                match evaluate_tool_policy(&parsed.call, &fresh_perms, false) {
-                    PolicyVerdict::AutoAllow => {
-                        let allowed_root = fresh_perms
-                            .allowed_root
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(PathBuf::from);
-
-                        let exec_res = match &parsed.call {
-                            call if fresh_perms.sandbox && crate::sandbox::handles(call) => {
-                                crate::sandbox::execute(&data_dir, &bot_id, call, cancel.clone()).await
-                            }
-                            crate::ToolCall::WebSearch { query, max_results } => {
-                                let tavily_key = std::env::var("TAVILY_API_KEY")
-                                    .ok()
-                                    .map(|v| v.trim().to_string())
-                                    .filter(|v| !v.is_empty());
-                                crate::execute_web_search(
-                                    query,
-                                    *max_results,
-                                    tavily_key.as_deref(),
-                                    cancel.clone(),
-                                )
-                                .await
-                            }
-                            crate::ToolCall::WebFetch { url, max_chars } => {
-                                crate::execute_web_fetch(url, *max_chars, cancel.clone()).await
-                            }
-                            crate::ToolCall::WebBrowse {
-                                url,
-                                wait_ms,
-                                max_chars,
-                            } => {
-                                crate::execute_web_browse(url, *wait_ms, *max_chars, cancel.clone())
-                                    .await
-                            }
-                            _ => {
-                                let call_clone = parsed.call.clone();
-                                let bot_exec = bot_id.clone();
-                                let data_dir_exec = data_dir.clone();
-                                let cancel_exec = cancel.clone();
-                                with_store(Arc::clone(&store), move |s| {
-                                    execute_sync_tool(
-                                        &call_clone,
-                                        allowed_root.as_deref(),
-                                        Some(data_dir_exec.as_path()),
-                                        &bot_exec,
-                                        s,
-                                        &cancel_exec,
-                                    )
-                                })
-                                .await
-                            }
-                        };
-
-                        let (ok, raw_output) = match exec_res {
-                            Ok(out) => (true, out),
-                            Err(CoreError::Cancelled) => return Err(CoreError::Cancelled),
-                            Err(err) => (false, err.to_string()),
-                        };
-
-                        let record = ToolCallRecord {
-                            id: next_tool_record_id(),
-                            tool: tool_name.clone(),
-                            arguments_preview: args_preview,
-                            risk_level,
-                            decision: ApprovalOutcome::AutoAllowed,
-                            ok,
-                            output: truncate_output(&raw_output),
-                        };
-                        log_audit_async(
-                            &store,
-                            &bot_id,
-                            &record,
-                            if ok { "success" } else { "error" },
-                        )
-                        .await?;
-                        collected_tools.push(record);
-
-                        conversation_messages
-                            .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
-                        conversation_messages.push(ProviderMessage::text(
-                            ChatRole::User,
-                            format!(
-                                "[Tool Result: {tool_name} ({})]\n{raw_output}",
-                                if ok { "success" } else { "error" }
-                            ),
-                        ));
-
-                        if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
-                            final_text = format!(
-                                "Reached the headless per-run tool limit ({MAX_HEADLESS_TOOL_TURNS})."
-                            );
-                        }
-                    }
-                    PolicyVerdict::Deny { reason } => {
-                        let record = ToolCallRecord {
-                            id: next_tool_record_id(),
-                            tool: tool_name.clone(),
-                            arguments_preview: args_preview,
-                            risk_level,
-                            decision: ApprovalOutcome::Blocked,
-                            ok: false,
-                            output: reason.clone(),
-                        };
-                        log_audit_async(&store, &bot_id, &record, "blocked").await?;
-                        collected_tools.push(record);
-
-                        conversation_messages
-                            .push(ProviderMessage::text(ChatRole::Assistant, turn_output));
-                        conversation_messages.push(ProviderMessage::text(
-                            ChatRole::User,
-                            format!("[Tool Blocked: {tool_name}] {reason}"),
-                        ));
-
-                        if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
-                            final_text = format!(
-                                "Reached the headless per-run tool limit ({MAX_HEADLESS_TOOL_TURNS}) after blocked tool requests."
-                            );
-                        }
-                    }
-                    PolicyVerdict::RequireApproval { .. } => {
-                        // Safety first: NEVER execute gated actions headlessly.
-                        let mut queued = QueuedApproval::new(
-                            bot_id.clone(),
-                            routine_id.clone(),
-                            routine_name.clone(),
-                            parsed.call.clone(),
+                match ToolCall::from_native(&native.name, native.arguments) {
+                    Ok(call) => {
+                        let mcp_self_sched = matches!(
+                            &call,
+                            ToolCall::McpCall { tool_name, .. } if routine.is_some() && is_self_scheduling_tool(tool_name)
                         );
-                        if let Some(r) = routine.as_ref() {
-                            progress.context_tag =
-                                Some(crate::scheduler::context_tag(&bot, r, &parsed.call)?);
-                        }
-                        queued.trigger = Some(progress.trigger);
-                        queued.execution_target = Some(host.target);
-                        queued.sandbox = fresh_perms.sandbox;
-                        queued.run_id = routine_id.as_ref().and(progress.run_id.clone());
-                        progress.pending_approval_id = Some(queued.request_id.clone());
-                        let saved_queued =
-                            with_store(Arc::clone(&store), move |s| s.enqueue_approval(queued))
-                                .await?;
-
-                        let record = ToolCallRecord {
-                            id: next_tool_record_id(),
-                            tool: tool_name.clone(),
-                            arguments_preview: args_preview,
-                            risk_level,
-                            decision: ApprovalOutcome::Queued,
-                            ok: true,
-                            output: format!(
-                                "Queued for desktop approval (request_id: {}). Action was not executed headlessly.",
-                                saved_queued.request_id
-                            ),
-                        };
-                        log_audit_async(&store, &bot_id, &record, "queued_for_approval").await?;
-                        collected_tools.push(record);
-                        queued_approvals.push(saved_queued);
-
-                        status_label = "awaiting_approval".to_string();
-                        final_text = if parsed.preamble.is_empty() {
-                            format!(
-                                "Routine paused: `{tool_name}` requires your explicit approval in WiskBot Desktop."
-                            )
+                        if mcp_self_sched {
+                            turn_items.push(TurnToolItem::SelfScheduleBlocked {
+                                raw_name: native.name,
+                            });
                         } else {
-                            format!(
-                                "{}\n\n_Routine paused: `{tool_name}` is queued for your approval._",
-                                parsed.preamble
+                            turn_items.push(TurnToolItem::Parsed(call));
+                        }
+                    }
+                    Err(err) => turn_items.push(TurnToolItem::Invalid {
+                        raw_name: native.name,
+                        err,
+                    }),
+                }
+            }
+        } else {
+            match parse_tool_call_from_response(&turn_output) {
+                Ok(None) => {
+                    status_label = "completed".into();
+                    final_text = turn_output;
+                    break;
+                }
+                Ok(Some(parsed)) => {
+                    turn_preamble = parsed.preamble;
+                    let mcp_self_sched = matches!(
+                        &parsed.call,
+                        ToolCall::McpCall { tool_name, .. } if routine.is_some() && is_self_scheduling_tool(tool_name)
+                    );
+                    if mcp_self_sched {
+                        turn_items.push(TurnToolItem::SelfScheduleBlocked {
+                            raw_name: parsed.call.name().to_string(),
+                        });
+                    } else {
+                        turn_items.push(TurnToolItem::Parsed(parsed.call));
+                    }
+                }
+                Err(err) => {
+                    turn_items.push(TurnToolItem::Invalid {
+                        raw_name: "invalid_tool_call".to_string(),
+                        err,
+                    });
+                }
+            }
+        }
+
+        let mut turn_feedback: Vec<String> = Vec::new();
+        let mut paused_for_approval = false;
+        let mut paused_tool_names: Vec<String> = Vec::new();
+        let mut deferred_calls: Vec<String> = Vec::new();
+
+        if dropped_overflow > 0 {
+            let msg = format!(
+                "Parallel tool call cap reached ({MAX_PARALLEL_TOOL_CALLS_PER_TURN} per turn); {dropped_overflow} excess call(s) were not executed. Continue in the next turn if needed."
+            );
+            let record = ToolCallRecord {
+                id: next_tool_record_id(),
+                tool: "parallel_tool_cap".to_string(),
+                arguments_preview: format!("{dropped_overflow} excess parallel tool call(s)"),
+                risk_level: ToolRiskLevel::Low,
+                decision: ApprovalOutcome::Blocked,
+                ok: false,
+                output: msg.clone(),
+            };
+            log_audit_async(&store, &bot_id, &record, "blocked").await?;
+            collected_tools.push(record);
+            turn_feedback.push(format!("[Tool Notice] {msg}"));
+        }
+
+        let total_items = turn_items.len();
+        for (idx, item) in turn_items.into_iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
+
+            if paused_for_approval && routine.is_some() {
+                let label = match item {
+                    TurnToolItem::Parsed(c) => c.name().to_string(),
+                    TurnToolItem::Invalid { raw_name, .. }
+                    | TurnToolItem::SelfScheduleBlocked { raw_name } => raw_name,
+                };
+                deferred_calls.push(label);
+                continue;
+            }
+
+            match item {
+                TurnToolItem::SelfScheduleBlocked { raw_name } => {
+                    let reason =
+                        "Self-scheduling tools are blocked inside scheduled routine runs to prevent recursion."
+                            .to_string();
+                    let record = ToolCallRecord {
+                        id: next_tool_record_id(),
+                        tool: raw_name.clone(),
+                        arguments_preview: "Self-scheduling blocked inside routine".to_string(),
+                        risk_level: ToolRiskLevel::High,
+                        decision: ApprovalOutcome::Blocked,
+                        ok: false,
+                        output: reason.clone(),
+                    };
+                    log_audit_async(&store, &bot_id, &record, "blocked").await?;
+                    collected_tools.push(record);
+                    turn_feedback.push(format!("[Tool Blocked: {raw_name}] {reason}"));
+                }
+                TurnToolItem::Invalid { raw_name, err } => {
+                    let record = ToolCallRecord {
+                        id: next_tool_record_id(),
+                        tool: raw_name,
+                        arguments_preview: "Invalid or blocked tool syntax".to_string(),
+                        risk_level: ToolRiskLevel::Low,
+                        decision: ApprovalOutcome::Blocked,
+                        ok: false,
+                        output: err.to_string(),
+                    };
+                    log_audit_async(&store, &bot_id, &record, "blocked").await?;
+                    collected_tools.push(record);
+                    turn_feedback.push(format!(
+                        "[Tool Error] {err}. Please fix the tool call or answer directly."
+                    ));
+                }
+                TurnToolItem::Parsed(call) => {
+                    let tool_name = call.name().to_string();
+                    let args_preview = call.arguments_preview();
+                    let risk_level = call.risk_level();
+
+                    let bot_perm_id = bot_id.clone();
+                    let (fresh_perms, target) = with_store(Arc::clone(&store), move |s| {
+                        s.runtime_bot(&bot_perm_id)?
+                            .config
+                            .map(|c| (c.permissions, c.execution_target))
+                            .ok_or_else(|| {
+                                CoreError::Validation("Bot config.json is invalid".to_string())
+                            })
+                    })
+                    .await?;
+
+                    if target != host.target || fresh_perms.sandbox != cfg.permissions.sandbox {
+                        return Err(CoreError::Validation(
+                            "Execution environment changed. Run again.".into(),
+                        ));
+                    }
+
+                    match evaluate_tool_policy(&call, &fresh_perms, false) {
+                        PolicyVerdict::AutoAllow => {
+                            let allowed_root = fresh_perms
+                                .allowed_root
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(PathBuf::from);
+
+                            let exec_res = match &call {
+                                c if fresh_perms.sandbox && crate::sandbox::handles(c) => {
+                                    crate::sandbox::execute(&data_dir, &bot_id, c, cancel.clone())
+                                        .await
+                                }
+                                crate::ToolCall::WebSearch { query, max_results } => {
+                                    let tavily_key = resolve_tavily_key_with_override(Some(host), None);
+                                    crate::execute_web_search(
+                                        query,
+                                        *max_results,
+                                        tavily_key.as_deref(),
+                                        cancel.clone(),
+                                    )
+                                    .await
+                                }
+                                crate::ToolCall::WebFetch { url, max_chars } => {
+                                    crate::execute_web_fetch(url, *max_chars, cancel.clone()).await
+                                }
+                                crate::ToolCall::WebBrowse {
+                                    url,
+                                    wait_ms,
+                                    max_chars,
+                                } => {
+                                    crate::execute_web_browse(
+                                        url,
+                                        *wait_ms,
+                                        *max_chars,
+                                        cancel.clone(),
+                                    )
+                                    .await
+                                }
+                                _ => {
+                                    let call_clone = call.clone();
+                                    let bot_exec = bot_id.clone();
+                                    let data_dir_exec = data_dir.clone();
+                                    let cancel_exec = cancel.clone();
+                                    with_store(Arc::clone(&store), move |s| {
+                                        execute_sync_tool(
+                                            &call_clone,
+                                            allowed_root.as_deref(),
+                                            Some(data_dir_exec.as_path()),
+                                            &bot_exec,
+                                            s,
+                                            &cancel_exec,
+                                        )
+                                    })
+                                    .await
+                                }
+                            };
+
+                            let (ok, raw_output) = match exec_res {
+                                Ok(out) => (true, out),
+                                Err(CoreError::Cancelled) => return Err(CoreError::Cancelled),
+                                Err(err) => (false, err.to_string()),
+                            };
+
+                            let bounded_output = truncate_output(&data_dir, &tool_name, &raw_output);
+                            let record = ToolCallRecord {
+                                id: next_tool_record_id(),
+                                tool: tool_name.clone(),
+                                arguments_preview: args_preview,
+                                risk_level,
+                                decision: ApprovalOutcome::AutoAllowed,
+                                ok,
+                                output: bounded_output.clone(),
+                            };
+                            log_audit_async(
+                                &store,
+                                &bot_id,
+                                &record,
+                                if ok { "success" } else { "error" },
                             )
-                        };
-                        break;
+                            .await?;
+                            collected_tools.push(record);
+                            turn_feedback.push(format!(
+                                "[Tool Result: {tool_name} ({})]\n{bounded_output}",
+                                if ok { "success" } else { "error" }
+                            ));
+                        }
+                        PolicyVerdict::Deny { reason } => {
+                            let record = ToolCallRecord {
+                                id: next_tool_record_id(),
+                                tool: tool_name.clone(),
+                                arguments_preview: args_preview,
+                                risk_level,
+                                decision: ApprovalOutcome::Blocked,
+                                ok: false,
+                                output: reason.clone(),
+                            };
+                            log_audit_async(&store, &bot_id, &record, "blocked").await?;
+                            collected_tools.push(record);
+                            turn_feedback.push(format!("[Tool Blocked: {tool_name}] {reason}"));
+                        }
+                        PolicyVerdict::RequireApproval { .. } => {
+                            // Safety first: NEVER execute gated actions headlessly.
+                            let mut queued = QueuedApproval::new(
+                                bot_id.clone(),
+                                routine_id.clone(),
+                                routine_name.clone(),
+                                call.clone(),
+                            );
+                            if let Some(r) = routine.as_ref() {
+                                progress.context_tag =
+                                    Some(crate::scheduler::context_tag(&bot, r, &call)?);
+                            }
+                            queued.trigger = Some(progress.trigger);
+                            queued.execution_target = Some(host.target);
+                            queued.sandbox = fresh_perms.sandbox;
+                            queued.run_id = routine_id.as_ref().and(progress.run_id.clone());
+                            if progress.pending_approval_id.is_none() {
+                                progress.pending_approval_id = Some(queued.request_id.clone());
+                            }
+                            let saved_queued =
+                                with_store(Arc::clone(&store), move |s| s.enqueue_approval(queued))
+                                    .await?;
+
+                            let record = ToolCallRecord {
+                                id: next_tool_record_id(),
+                                tool: tool_name.clone(),
+                                arguments_preview: args_preview,
+                                risk_level,
+                                decision: ApprovalOutcome::Queued,
+                                ok: true,
+                                output: format!(
+                                    "Queued for desktop approval (request_id: {}). Action was not executed headlessly.",
+                                    saved_queued.request_id
+                                ),
+                            };
+                            log_audit_async(&store, &bot_id, &record, "queued_for_approval")
+                                .await?;
+                            collected_tools.push(record);
+                            queued_approvals.push(saved_queued);
+                            paused_tool_names.push(tool_name);
+                            paused_for_approval = true;
+
+                            if routine.is_some() && idx + 1 < total_items {
+                                // Remaining items in this batch will be captured as `deferred_calls`
+                                // on subsequent iterations so they are explicitly surfaced.
+                                continue;
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        if paused_for_approval {
+            status_label = "awaiting_approval".to_string();
+            let listed = paused_tool_names
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let deferred_note = if deferred_calls.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({} additional parallel call(s) deferred until approval: {})",
+                    deferred_calls.len(),
+                    deferred_calls.join(", ")
+                )
+            };
+            final_text = if turn_preamble.is_empty() {
+                format!(
+                    "Routine paused: {listed} requires your explicit approval in WiskBot Desktop.{deferred_note}"
+                )
+            } else {
+                format!(
+                    "{turn_preamble}\n\n_Routine paused: {listed} is queued for your approval.{deferred_note}_"
+                )
+            };
+            break;
+        }
+
+        conversation_messages.push(ProviderMessage::text(ChatRole::Assistant, turn_output));
+        conversation_messages.push(ProviderMessage::text(
+            ChatRole::User,
+            turn_feedback.join("\n\n"),
+        ));
+
+        if turn == MAX_HEADLESS_TOOL_TURNS - 1 {
+            final_text = format!(
+                "Reached the headless per-run tool limit ({MAX_HEADLESS_TOOL_TURNS})."
+            );
         }
     }
 
@@ -551,6 +738,7 @@ pub(crate) async fn resolve_and_execute_queued_approval(
     decision: ApprovalDecision,
     cancel: CancellationToken,
     expected: QueuedApproval,
+    tavily_api_key: Option<&str>,
 ) -> Result<ResolveQueuedApprovalResponse, CoreError> {
     validate_request_id(request_id)?;
     validate_bot_id(expected_bot_id)?;
@@ -666,10 +854,7 @@ pub(crate) async fn resolve_and_execute_queued_approval(
             execute_command_tool(command, allowed_root.as_deref(), Some(data_dir), cancel).await
         }
         crate::ToolCall::WebSearch { query, max_results } => {
-            let tavily_key = std::env::var("TAVILY_API_KEY")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty());
+            let tavily_key = resolve_tavily_key_with_override(None, tavily_api_key);
             crate::execute_web_search(query, *max_results, tavily_key.as_deref(), cancel.clone())
                 .await
         }
@@ -705,6 +890,7 @@ pub(crate) async fn resolve_and_execute_queued_approval(
         Err(err) => (false, err.to_string()),
     };
 
+    let bounded_output = truncate_output(data_dir, &tool_name, &output_text);
     let record = ToolCallRecord {
         id: next_tool_record_id(),
         tool: tool_name.clone(),
@@ -712,7 +898,7 @@ pub(crate) async fn resolve_and_execute_queued_approval(
         risk_level,
         decision: ApprovalOutcome::ApprovedOnce,
         ok,
-        output: truncate_output(&output_text),
+        output: bounded_output.clone(),
     };
     log_audit_async(
         &store,
@@ -729,7 +915,7 @@ pub(crate) async fn resolve_and_execute_queued_approval(
     };
     let req_id_upd = request_id.to_string();
     let bot_upd = bot_id.clone();
-    let out_for_store = truncate_output(&output_text);
+    let out_for_store = bounded_output;
     let summary = if ok {
         format!("Executed approved routine action `{tool_name}`.")
     } else {

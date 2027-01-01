@@ -8,9 +8,8 @@ use chrono::{DateTime, Duration, Utc};
 use std::{
     collections::HashMap,
     fs::File,
-    hash::{Hash, Hasher},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
@@ -33,6 +32,7 @@ where
 }
 
 type Secret = fn(&str) -> Result<Option<String>, CoreError>;
+type TavilySecretLoader = Arc<dyn Fn() -> Result<Option<String>, CoreError> + Send + Sync>;
 type ClaimEvent = Box<dyn FnOnce(&BotStore) -> Result<(), CoreError> + Send>;
 
 pub struct Scheduler {
@@ -41,6 +41,7 @@ pub struct Scheduler {
     pub target: ExecutionTarget,
     pub shutdown: CancellationToken,
     pub(crate) secret: Secret,
+    tavily_secret: RwLock<Option<TavilySecretLoader>>,
     active: Mutex<HashMap<String, (String, CancellationToken)>>,
     tasks: tokio::sync::Mutex<HashMap<String, JoinHandle<()>>>,
     slots: Semaphore,
@@ -68,6 +69,14 @@ fn invalid(msg: &str) -> CoreError {
     CoreError::Validation(msg.into())
 }
 
+pub(crate) const CONTEXT_TAG_PREFIX: &str = "sha256:";
+
+/// Returns `true` if a persisted approval `context_tag` uses the legacy non-deterministic
+/// `DefaultHasher` format (unprefixed hex) rather than `sha256:<hex>`.
+pub(crate) fn is_legacy_context_tag(tag: Option<&str>) -> bool {
+    tag.is_some_and(|t| !t.starts_with(CONTEXT_TAG_PREFIX))
+}
+
 pub(crate) fn context_tag(
     bot: &BotDetails,
     r: &RoutineConfig,
@@ -77,9 +86,8 @@ pub(crate) fn context_tag(
         .config
         .as_ref()
         .ok_or_else(|| invalid("Invalid bot configuration"))?;
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    // Change detection only. Tool validation and current permission checks remain mandatory.
-    serde_json::to_string(&(
+    // Deterministic cross-process change detection. Tool validation and permission checks remain mandatory.
+    let canonical = serde_json::to_string(&(
         &r.name,
         &r.prompt,
         &r.cron,
@@ -89,9 +97,8 @@ pub(crate) fn context_tag(
         &bot.memory_md,
         call,
     ))
-    .map_err(|e| invalid(&e.to_string()))?
-    .hash(&mut hash);
-    Ok(format!("{:x}", hash.finish()))
+    .map_err(|e| invalid(&e.to_string()))?;
+    Ok(format!("{CONTEXT_TAG_PREFIX}{}", sha256_hex(&canonical)))
 }
 
 fn collect_due(
@@ -174,12 +181,47 @@ impl Scheduler {
             data_dir,
             target,
             secret,
+            tavily_secret: RwLock::new(None),
             shutdown: CancellationToken::new(),
             active: Mutex::default(),
             tasks: tokio::sync::Mutex::default(),
             slots: Semaphore::new(3),
             changed: Box::new(changed),
         })
+    }
+
+    /// Registers an optional Tavily API key lookup callback (e.g. OS keyring) used by headless
+    /// `web_search` runs before falling back to the `TAVILY_API_KEY` environment variable.
+    pub fn set_tavily_secret_loader(
+        &self,
+        loader: impl Fn() -> Result<Option<String>, CoreError> + Send + Sync + 'static,
+    ) {
+        if let Ok(mut guard) = self.tavily_secret.write() {
+            *guard = Some(Arc::new(loader));
+        }
+    }
+
+    pub(crate) fn resolve_tavily_secret(&self) -> Option<String> {
+        if let Ok(guard) = self.tavily_secret.read() {
+            if let Some(loader) = guard.as_ref() {
+                if let Ok(Some(val)) = loader() {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        if let Ok(Some(val)) = (self.secret)("tavily") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        std::env::var("TAVILY_API_KEY")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     }
 
     pub fn cancel(&self, bot: &str, routine: &str) -> Result<(), CoreError> {
@@ -567,6 +609,11 @@ impl Scheduler {
                         return Err(invalid("Run changed. Reject the stale action."));
                     };
                     let history = s.load_messages(&id)?;
+                    if is_legacy_context_tag(p.context_tag.as_deref()) {
+                        return Err(invalid(
+                            "Approval context used a legacy hash format. Reject this stale action and review the routine.",
+                        ));
+                    }
                     if cfg.execution_target != target
                         || p.execution_target != target
                         || p.context_tag.as_ref() != Some(&context_tag(&bot, r, &item.tool_call)?)
@@ -595,6 +642,7 @@ impl Scheduler {
         })
         .await?;
         let mut active = self.track(bot, item.routine_id.as_deref().unwrap_or_default(), lock)?;
+        let tavily_override = self.resolve_tavily_secret();
         let response = resolve_and_execute_queued_approval(
             self.store.clone(),
             &self.data_dir,
@@ -603,6 +651,7 @@ impl Scheduler {
             decision,
             active.cancel.clone(),
             item,
+            tavily_override.as_deref(),
         )
         .await?;
         active.outcome = if let Some((r, mut p)) = continuation {

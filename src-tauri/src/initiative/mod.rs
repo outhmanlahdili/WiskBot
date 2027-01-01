@@ -11,10 +11,12 @@
 //! - Strictly isolated per bot; never reads shared rooms or other bots.
 mod google_signals;
 
+use crate::local_inference::resolve_effective_model;
 use crate::open_loops::{self, OpenLoop};
 use crate::proactive::bot_dir;
 use crate::AppState;
 use chrono::{DateTime, Duration, Utc};
+#[cfg(test)]
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -27,14 +29,15 @@ use wiskbot_core::{
     sha256_hex,
     storage::{read_optional_string_bounded, with_file_lock, write_string_safely},
     validation::reject_symlink_or_reparse,
-    BotConfig, BotStore, ChatRole, CoreError, ErrorPayload, ExecutionTarget, ProviderMessage,
-    ProviderRequestConfig,
+    ApprovalOutcome, AuditEntry, BotConfig, BotStore, ChatRole, CoreError, ErrorPayload,
+    ExecutionTarget, ProviderMessage, ProviderRequestConfig, ToolRiskLevel,
 };
 
 const FILE: &str = "initiative.json";
 const LIMIT: usize = 256 * 1024;
 const PERIODIC_INTERVAL_HOURS: i64 = 2;
 const CHAT_OPEN_LOOP_MIN_AGE_HOURS: i64 = 2;
+const PROPOSAL_TTL_DAYS: i64 = 7;
 const MAX_PROPOSALS: usize = 5;
 const MAX_ACCEPTED: usize = 16;
 const MAX_HANDLED_KEYS: usize = 128;
@@ -44,12 +47,74 @@ const FOLDER_SIGNAL_WINDOW_HOURS: i64 = 24;
 
 static POLL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProposedActionKind {
+    OpenChat,
+    DraftGmailReply,
+    SaveMemoryNote,
+    CreateDeliverable,
+    SandboxCheck,
+}
+
+impl ProposedActionKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenChat => "open_chat",
+            Self::DraftGmailReply => "draft_gmail_reply",
+            Self::SaveMemoryNote => "save_memory_note",
+            Self::CreateDeliverable => "create_deliverable",
+            Self::SandboxCheck => "sandbox_check",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProposedAction {
+    pub kind: ProposedActionKind,
+    pub target: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProposalOutcomeStatus {
+    Executed,
+    Failed,
+    Stale,
+    Dismissed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProposalOutcome {
+    pub status: ProposalOutcomeStatus,
+    pub message: String,
+    pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct InitiativeDecisionResult {
+    pub status: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ProposalOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_chat_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverable_path: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Signal {
     pub key: String,
     pub topic: String,
     pub title: String,
     pub proposal: String,
+    pub action: Option<ProposedAction>,
+    pub signal_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +123,16 @@ pub(crate) struct Proposal {
     pub topic: String,
     pub title: String,
     pub proposal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ProposedAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_digest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ProposalOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +141,123 @@ pub(crate) struct InboxView {
     pub proposals: Vec<Proposal>,
     pub accepted: Vec<Proposal>,
     pub muted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+fn canonicalize_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut sorted = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k.clone(), canonicalize_json(v));
+            }
+            let mut out = serde_json::Map::new();
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonicalize_json).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn compute_proposal_digest(
+    proposal_id: &str,
+    bot_id: &str,
+    action: &ProposedAction,
+) -> String {
+    let canonical_args = canonicalize_json(&action.args).to_string();
+    let payload = serde_json::json!({
+        "proposal_id": proposal_id.trim(),
+        "bot_id": bot_id.trim(),
+        "action_kind": action.kind.as_str(),
+        "target": action.target.trim(),
+        "canonical_args": canonical_args,
+    })
+    .to_string();
+    sha256_hex(&payload)
+}
+
+fn default_action_for_signal(sig: &Signal) -> ProposedAction {
+    if let Some(ref action) = sig.action {
+        return action.clone();
+    }
+    match sig.topic.as_str() {
+        "gmail" => ProposedAction {
+            kind: ProposedActionKind::DraftGmailReply,
+            target: sig.key.clone(),
+            args: serde_json::json!({
+                "subject": sig.title,
+                "text": sig.proposal,
+            }),
+        },
+        "calendar" => {
+            let slug: String = sha256_hex(&sig.key).chars().take(12).collect();
+            ProposedAction {
+                kind: ProposedActionKind::CreateDeliverable,
+                target: format!("prep-{slug}.md"),
+                args: serde_json::json!({
+                    "title": sig.title,
+                    "text": sig.proposal,
+                }),
+            }
+        }
+        "follow_up" => ProposedAction {
+            kind: ProposedActionKind::SaveMemoryNote,
+            target: "Open Loops".into(),
+            args: serde_json::json!({
+                "title": sig.title,
+                "text": sig.proposal,
+            }),
+        },
+        "routines" => ProposedAction {
+            kind: ProposedActionKind::SandboxCheck,
+            target: sig.key.clone(),
+            args: serde_json::json!({
+                "title": sig.title,
+                "text": sig.proposal,
+            }),
+        },
+        _ => ProposedAction {
+            kind: ProposedActionKind::OpenChat,
+            target: sig.topic.clone(),
+            args: serde_json::json!({
+                "title": sig.title,
+                "prompt": format!("Help me review: {} — {}", sig.title, sig.proposal),
+                "text": sig.proposal,
+            }),
+        },
+    }
+}
+
+fn action_with_updated_text(existing: Option<&ProposedAction>, proposal: &Proposal, text: &str) -> ProposedAction {
+    let mut act = existing.cloned().unwrap_or_else(|| {
+        default_action_for_signal(&Signal {
+            key: proposal.key.clone(),
+            topic: proposal.topic.clone(),
+            title: proposal.title.clone(),
+            proposal: text.to_owned(),
+            action: None,
+            signal_revision: proposal.signal_revision.clone(),
+        })
+    });
+    if !act.args.is_object() {
+        act.args = serde_json::json!({});
+    }
+    if let Some(obj) = act.args.as_object_mut() {
+        obj.insert("text".into(), serde_json::Value::String(text.to_owned()));
+        if act.kind == ProposedActionKind::OpenChat {
+            obj.insert(
+                "prompt".into(),
+                serde_json::Value::String(format!("Help me review: {} — {text}", proposal.title)),
+            );
+        }
+    }
+    act
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +310,7 @@ impl InitiativeStore {
             proposals: self.proposals.clone(),
             accepted: self.accepted.clone(),
             muted: self.muted.clone(),
+            updated_at: self.last_checked_at,
         })
     }
 
@@ -238,36 +431,162 @@ impl InitiativeStore {
         }
     }
 
-    fn apply_decision(
+    fn edit_pending_proposal(
         &mut self,
+        bot_id: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<Proposal, CoreError> {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 200 {
+            return Err(CoreError::Validation("Invalid proposal identifier.".into()));
+        }
+        let cleaned = sanitize_proposal_text(text)?;
+        let item = self
+            .proposals
+            .iter_mut()
+            .find(|p| p.key == key)
+            .ok_or_else(|| {
+                CoreError::Validation("This proposal is stale or no longer pending.".into())
+            })?;
+        let next_action = action_with_updated_text(item.action.as_ref(), item, &cleaned);
+        let digest = compute_proposal_digest(&item.key, bot_id, &next_action);
+        item.proposal = cleaned;
+        item.action = Some(next_action);
+        item.payload_digest_sha256 = Some(digest);
+        Ok(item.clone())
+    }
+
+    /// Atomic single-use CAS claim for `approve` / `approve_edited`.
+    /// Validates pending status, expiry, edit-requires-reapproval, and SHA-256 digest binding,
+    /// then removes the item from `proposals` and marks `handled_keys` so replay is impossible.
+    fn claim_for_approval(
+        &mut self,
+        bot_id: &str,
         key: &str,
         action: &str,
         text: &str,
+        expected_digest: Option<&str>,
         now: DateTime<Utc>,
-    ) -> Result<(), CoreError> {
+    ) -> Result<Proposal, CoreError> {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 200 {
+            return Err(CoreError::Validation("Invalid proposal identifier.".into()));
+        }
+        let idx = self
+            .proposals
+            .iter()
+            .position(|p| p.key == key)
+            .ok_or_else(|| {
+                CoreError::Validation("This proposal is stale or no longer pending.".into())
+            })?;
+
+        // Check TTL expiry before approving.
+        if let Some(created_at) = self.proposals[idx].created_at {
+            if now - created_at > Duration::days(PROPOSAL_TTL_DAYS) {
+                let mut expired = self.proposals.remove(idx);
+                expired.outcome = Some(ProposalOutcome {
+                    status: ProposalOutcomeStatus::Stale,
+                    message: "Proposal expired before approval.".into(),
+                    at: now,
+                    detail: None,
+                });
+                self.record_handled(&expired.key);
+                self.refresh_summary_if_quiet();
+                return Err(CoreError::Validation(
+                    "This proposal has expired and cannot be executed.".into(),
+                ));
+            }
+        }
+
+        let current = &self.proposals[idx];
+        let trimmed_text = text.trim();
+        if action == "approve"
+            && !trimmed_text.is_empty()
+            && trimmed_text != current.proposal.trim()
+        {
+            return Err(CoreError::Validation(
+                "Proposal was edited. Save your edit to recompute its digest and explicitly approve the updated action."
+                    .into(),
+            ));
+        }
+        if action == "approve_edited" {
+            let cleaned = sanitize_proposal_text(text)?;
+            if cleaned != current.proposal.trim() {
+                return Err(CoreError::Validation(
+                    "Edited text does not match the saved proposal. Save your edit first.".into(),
+                ));
+            }
+        }
+
+        let bound_action = current.action.clone().unwrap_or_else(|| {
+            action_with_updated_text(None, current, &current.proposal)
+        });
+        let actual_digest = current
+            .payload_digest_sha256
+            .clone()
+            .unwrap_or_else(|| compute_proposal_digest(&current.key, bot_id, &bound_action));
+
+        if let Some(supplied) = expected_digest.map(str::trim).filter(|s| !s.is_empty()) {
+            if supplied != actual_digest {
+                return Err(CoreError::Validation(
+                    "Proposal digest mismatch. Refresh and re-approve the latest action.".into(),
+                ));
+            }
+        } else if action == "approve_edited" {
+            return Err(CoreError::Validation(
+                "Approving an edited proposal requires its updated SHA-256 digest.".into(),
+            ));
+        }
+
+        let mut item = self.proposals.remove(idx);
+        item.action = Some(bound_action);
+        item.payload_digest_sha256 = Some(actual_digest);
+        self.record_approval(&item.topic, now);
+        self.record_handled(&item.key);
+        self.refresh_summary_if_quiet();
+        Ok(item)
+    }
+
+    fn record_accepted(&mut self, item: Proposal) {
+        self.accepted.retain(|a| a.key != item.key);
+        self.accepted.insert(0, item);
+        self.accepted.truncate(MAX_ACCEPTED);
+        self.refresh_summary_if_quiet();
+    }
+
+    fn apply_decision(
+        &mut self,
+        bot_id: &str,
+        key: &str,
+        action: &str,
+        text: &str,
+        expected_digest: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<InitiativeDecisionResult, CoreError> {
         let key = key.trim();
         if key.is_empty() || key.len() > 200 {
             return Err(CoreError::Validation("Invalid proposal identifier.".into()));
         }
         match action {
-            "approve" => {
-                let cleaned = sanitize_proposal_text(text)?;
-                let idx = self
-                    .proposals
-                    .iter()
-                    .position(|p| p.key == key)
-                    .ok_or_else(|| {
-                        CoreError::Validation("This proposal is no longer pending.".into())
-                    })?;
-                let mut item = self.proposals.remove(idx);
-                item.proposal = cleaned;
-                self.record_approval(&item.topic, now);
-                self.record_handled(&item.key);
-                self.accepted.retain(|a| a.key != item.key);
-                self.accepted.insert(0, item);
-                self.accepted.truncate(MAX_ACCEPTED);
-                self.refresh_summary_if_quiet();
-                Ok(())
+            "approve" | "approve_edited" => {
+                let mut item =
+                    self.claim_for_approval(bot_id, key, action, text, expected_digest, now)?;
+                let outcome = ProposalOutcome {
+                    status: ProposalOutcomeStatus::Executed,
+                    message: "Approved and recorded.".into(),
+                    at: now,
+                    detail: None,
+                };
+                item.outcome = Some(outcome.clone());
+                self.record_accepted(item);
+                Ok(InitiativeDecisionResult {
+                    status: "executed".into(),
+                    message: outcome.message.clone(),
+                    outcome: Some(outcome),
+                    open_chat_prompt: None,
+                    deliverable_path: None,
+                })
             }
             "dismiss" => {
                 let idx = self
@@ -282,20 +601,53 @@ impl InitiativeStore {
                 self.record_dismissal(&item.topic, now);
                 open_loops::dismiss(&mut self.open_loops, &item.key, now);
                 self.refresh_summary_if_quiet();
-                Ok(())
+                let outcome = ProposalOutcome {
+                    status: ProposalOutcomeStatus::Dismissed,
+                    message: "Proposal dismissed.".into(),
+                    at: now,
+                    detail: None,
+                };
+                Ok(InitiativeDecisionResult {
+                    status: "dismissed".into(),
+                    message: outcome.message.clone(),
+                    outcome: Some(outcome),
+                    open_chat_prompt: None,
+                    deliverable_path: None,
+                })
             }
             "mute" => {
+                // Reject stale or unknown proposal keys instead of polluting `muted` with raw keys.
                 let topic = self
                     .proposals
                     .iter()
                     .find(|p| p.key == key)
                     .map(|p| p.topic.clone())
-                    .unwrap_or_else(|| key.to_owned());
+                    .ok_or_else(|| {
+                        CoreError::Validation(
+                            "Cannot mute topic: this proposal is stale or no longer pending."
+                                .into(),
+                        )
+                    })?;
                 self.mute_topic(&topic, now)?;
                 self.refresh_summary_if_quiet();
-                Ok(())
+                Ok(InitiativeDecisionResult {
+                    status: "muted".into(),
+                    message: format!("Muted '{topic}' proposals."),
+                    outcome: None,
+                    open_chat_prompt: None,
+                    deliverable_path: None,
+                })
             }
-            "unmute" => self.unmute_topic(key),
+            "unmute" => {
+                self.unmute_topic(key)?;
+                Ok(InitiativeDecisionResult {
+                    status: "unmuted".into(),
+                    message: format!("Unmuted '{key}'."),
+                    outcome: None,
+                    open_chat_prompt: None,
+                    deliverable_path: None,
+                })
+            }
             "done" => {
                 let before = self.accepted.len();
                 self.accepted.retain(|a| a.key != key);
@@ -306,7 +658,13 @@ impl InitiativeStore {
                 }
                 open_loops::resolve(&mut self.open_loops, key, now);
                 self.refresh_summary_if_quiet();
-                Ok(())
+                Ok(InitiativeDecisionResult {
+                    status: "done".into(),
+                    message: "Marked done.".into(),
+                    outcome: None,
+                    open_chat_prompt: None,
+                    deliverable_path: None,
+                })
             }
             _ => Err(CoreError::Validation(format!(
                 "Unsupported initiative action '{action}'."
@@ -344,6 +702,7 @@ pub(crate) fn inbox_view(dir: &Path) -> Result<Option<InboxView>, CoreError> {
 /// Pure policy check for Guardrail 1: private connectors (Gmail, Google Calendar, Notion) may
 /// only be accessed when `allow_cloud_models` is enabled OR when the bot runs a local Ollama /
 /// LM Studio model on localhost (non-cloud).
+#[cfg(test)]
 pub(crate) fn private_model_policy_allows(
     allow_cloud_models: bool,
     provider: &str,
@@ -369,49 +728,282 @@ pub(crate) fn private_model_policy_allows(
 }
 
 async fn can_read_private_connectors(state: &AppState, cfg: &BotConfig) -> bool {
-    let Ok(meta) = crate::connectors::load_meta(&state.data_dir) else {
-        return false;
-    };
-    if meta.allow_cloud_models {
-        return true;
+    resolve_effective_model(state, cfg, true).await.is_ok()
+}
+
+fn sanitize_deliverable_filename(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("initiative-note.md");
+    let clean: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect();
+    let trimmed = clean.trim_matches('.');
+    if trimmed.is_empty() {
+        "initiative-note.md".into()
+    } else if trimmed.ends_with(".md") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.md")
     }
-    let configured = cfg
-        .model
-        .base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            state
-                .provider_store
-                .local_base_url(&cfg.model.provider)
-                .ok()
-                .flatten()
-        });
-    if !private_model_policy_allows(
-        false,
-        &cfg.model.provider,
-        &cfg.model.model_id,
-        configured.as_deref(),
-    ) {
-        return false;
+}
+
+async fn execute_proposed_action(
+    state: &AppState,
+    bot_id: &str,
+    item: &Proposal,
+) -> (ProposalOutcome, Option<String>, Option<String>) {
+    let now = Utc::now();
+    let action = item.action.clone().unwrap_or_else(|| {
+        action_with_updated_text(None, item, &item.proposal)
+    });
+    match action.kind {
+        ProposedActionKind::OpenChat => {
+            let prompt = action
+                .args
+                .get("prompt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Help me act on: {} — {}", item.title, item.proposal));
+            (
+                ProposalOutcome {
+                    status: ProposalOutcomeStatus::Executed,
+                    message: "Prepared prompt for chat.".into(),
+                    at: now,
+                    detail: Some(prompt.clone()),
+                },
+                Some(prompt),
+                None,
+            )
+        }
+        ProposedActionKind::DraftGmailReply => {
+            let subject = action
+                .args
+                .get("subject")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&item.title)
+                .to_string();
+            let from = action
+                .args
+                .get("from")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let thread_id = action
+                .args
+                .get("thread_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            match crate::gmail_watch::queue_initiative_draft(
+                state,
+                bot_id,
+                subject,
+                from,
+                thread_id,
+                item.proposal.clone(),
+            )
+            .await
+            {
+                Ok(draft_id) => (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Executed,
+                        message: "Saved local Gmail reply draft for review (not sent).".into(),
+                        at: now,
+                        detail: Some(draft_id),
+                    },
+                    None,
+                    None,
+                ),
+                Err(err) => (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Failed,
+                        message: format!("Could not save local Gmail draft: {err}"),
+                        at: now,
+                        detail: None,
+                    },
+                    None,
+                    None,
+                ),
+            }
+        }
+        ProposedActionKind::SaveMemoryNote => {
+            let bot_owned = bot_id.to_owned();
+            let title = item.title.clone();
+            let text = item.proposal.clone();
+            let date_str = now.format("%Y-%m-%d").to_string();
+            let res = with_store(state.store.clone(), move |store| {
+                let existing = store.get_bot(&bot_owned)?.memory_md;
+                let note_line = format!("- [{date_str}] {title}: {text}");
+                let next_memory = if existing.contains("## Initiative Notes") {
+                    format!("{}\n{note_line}\n", existing.trim_end())
+                } else if existing.trim().is_empty() {
+                    format!("## Initiative Notes\n{note_line}\n")
+                } else {
+                    format!("{}\n\n## Initiative Notes\n{note_line}\n", existing.trim_end())
+                };
+                store.save_memory(&bot_owned, &next_memory)?;
+                Ok(())
+            })
+            .await;
+            match res {
+                Ok(()) => (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Executed,
+                        message: "Saved note to MEMORY.md.".into(),
+                        at: now,
+                        detail: Some("MEMORY.md".into()),
+                    },
+                    None,
+                    None,
+                ),
+                Err(err) => (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Failed,
+                        message: format!("Could not update MEMORY.md: {err}"),
+                        at: now,
+                        detail: None,
+                    },
+                    None,
+                    None,
+                ),
+            }
+        }
+        ProposedActionKind::CreateDeliverable => {
+            let outputs_dir = state.data_dir.join("outputs").join(bot_id);
+            let filename = sanitize_deliverable_filename(&action.target);
+            let content = format!(
+                "# {}\n\n_Created from approved WiskBot initiative proposal on {}_\n\n{}\n",
+                item.title,
+                now.format("%Y-%m-%d %H:%M UTC"),
+                item.proposal
+            );
+            let write_res = tauri::async_runtime::spawn_blocking(move || -> Result<String, CoreError> {
+                std::fs::create_dir_all(&outputs_dir).map_err(|source| CoreError::Io {
+                    path: outputs_dir.to_string_lossy().to_string(),
+                    source,
+                })?;
+                let mut chosen = filename.clone();
+                let mut path = outputs_dir.join(&chosen);
+                if path.exists() {
+                    let stem = chosen.trim_end_matches(".md");
+                    chosen = format!("{stem}-{}.md", now.timestamp());
+                    path = outputs_dir.join(&chosen);
+                }
+                write_string_safely(&path, &content)?;
+                Ok(chosen)
+            })
+            .await
+            .map_err(|e| CoreError::Validation(e.to_string()))
+            .and_then(|r| r);
+            match write_res {
+                Ok(rel_path) => (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Executed,
+                        message: format!("Created deliverable '{rel_path}'."),
+                        at: now,
+                        detail: Some(rel_path.clone()),
+                    },
+                    None,
+                    Some(rel_path),
+                ),
+                Err(err) => (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Failed,
+                        message: format!("Could not create deliverable: {err}"),
+                        at: now,
+                        detail: None,
+                    },
+                    None,
+                    None,
+                ),
+            }
+        }
+        ProposedActionKind::SandboxCheck => {
+            let bot_owned = bot_id.to_owned();
+            let cfg_res = with_store(state.store.clone(), move |store| {
+                store
+                    .get_bot(&bot_owned)?
+                    .config
+                    .ok_or_else(|| CoreError::Validation("Invalid bot config.json".into()))
+            })
+            .await;
+            match cfg_res {
+                Ok(cfg) if cfg.permissions.sandbox => {
+                    let status_res = match cfg.execution_target {
+                        ExecutionTarget::Local => {
+                            wiskbot_core::sandbox::control(&state.data_dir, bot_id, "status").await
+                        }
+                        ExecutionTarget::Remote => {
+                            crate::daemon_client::control_daemon_sandbox(
+                                &state.data_dir,
+                                bot_id,
+                                "status",
+                            )
+                            .await
+                        }
+                    };
+                    match status_res {
+                        Ok(st) => (
+                            ProposalOutcome {
+                                status: ProposalOutcomeStatus::Executed,
+                                message: format!("Sandbox status checked: {st}."),
+                                at: now,
+                                detail: Some(st),
+                            },
+                            None,
+                            None,
+                        ),
+                        Err(err) => (
+                            ProposalOutcome {
+                                status: ProposalOutcomeStatus::Failed,
+                                message: format!("Sandbox check failed: {err}"),
+                                at: now,
+                                detail: None,
+                            },
+                            None,
+                            None,
+                        ),
+                    }
+                }
+                Ok(_) => (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Executed,
+                        message: "Checked routine status (Docker sandbox disabled).".into(),
+                        at: now,
+                        detail: Some("host".into()),
+                    },
+                    None,
+                    None,
+                ),
+                Err(err) => (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Failed,
+                        message: format!("Could not read bot config: {err}"),
+                        at: now,
+                        detail: None,
+                    },
+                    None,
+                    None,
+                ),
+            }
+        }
     }
-    crate::local_inference::local_model(state, cfg.clone())
-        .await
-        .is_ok()
 }
 
 #[tauri::command]
-pub async fn initiative_decide(
+pub async fn initiative_edit_proposal(
     bot: String,
     key: String,
-    action: String,
     text: String,
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<(), ErrorPayload> {
-    with_store(state.store.clone(), move |store| {
+) -> Result<Proposal, ErrorPayload> {
+    let updated = with_store(state.store.clone(), move |store| {
         let dir = bot_dir(store, &bot)?;
         with_file_lock(&dir.join(".wiskbot.lock"), || {
             let valid_local = store
@@ -424,13 +1016,145 @@ pub async fn initiative_decide(
                 ));
             }
             let mut data = load(&dir)?;
-            data.apply_decision(&key, &action, &text, Utc::now())?;
-            save(&dir, &data)
+            let updated = data.edit_pending_proposal(&bot, &key, &text)?;
+            save(&dir, &data)?;
+            Ok(updated)
         })
     })
     .await?;
     let _ = app.emit("proactive-inbox-changed", ());
-    Ok(())
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn initiative_decide(
+    bot: String,
+    key: String,
+    action: String,
+    text: String,
+    expected_digest: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<InitiativeDecisionResult, ErrorPayload> {
+    if matches!(action.as_str(), "approve" | "approve_edited") {
+        let bot_claim = bot.clone();
+        let key_claim = key.clone();
+        let action_claim = action.clone();
+        let text_claim = text.clone();
+        let digest_claim = expected_digest.clone();
+        // Phase 1: atomic single-use CAS claim under per-bot file lock (rejects replay/stale/mismatch).
+        let mut claimed = with_store(state.store.clone(), move |store| {
+            let dir = bot_dir(store, &bot_claim)?;
+            with_file_lock(&dir.join(".wiskbot.lock"), || {
+                let valid_local = store
+                    .get_bot(&bot_claim)?
+                    .config
+                    .is_some_and(|c| c.execution_target == ExecutionTarget::Local);
+                if !valid_local {
+                    return Err(CoreError::Validation(
+                        "Initiative requires a local bot with a valid config.".into(),
+                    ));
+                }
+                let mut data = load(&dir)?;
+                let item = data.claim_for_approval(
+                    &bot_claim,
+                    &key_claim,
+                    &action_claim,
+                    &text_claim,
+                    digest_claim.as_deref(),
+                    Utc::now(),
+                )?;
+                save(&dir, &data)?;
+                Ok(item)
+            })
+        })
+        .await?;
+
+        // Phase 2: execute real bound action outside the store lock.
+        let (outcome, open_chat_prompt, deliverable_path) =
+            execute_proposed_action(&state, &bot, &claimed).await;
+        let action_kind = claimed
+            .action
+            .as_ref()
+            .map(|a| a.kind.as_str())
+            .unwrap_or("open_chat");
+        let action_target = claimed
+            .action
+            .as_ref()
+            .map(|a| a.target.as_str())
+            .unwrap_or(&claimed.key);
+        let audit_status = match outcome.status {
+            ProposalOutcomeStatus::Executed => "executed",
+            ProposalOutcomeStatus::Failed => "failed",
+            ProposalOutcomeStatus::Stale => "stale",
+            ProposalOutcomeStatus::Dismissed => "dismissed",
+        };
+        let audit_entry = AuditEntry::new(
+            bot.clone(),
+            format!("initiative:{action_kind}"),
+            format!(
+                "{action_target} (digest:{})",
+                claimed.payload_digest_sha256.as_deref().unwrap_or("")
+            ),
+            ToolRiskLevel::Medium,
+            ApprovalOutcome::ApprovedOnce,
+            audit_status.to_string(),
+            outcome.message.clone(),
+        );
+        claimed.outcome = Some(outcome.clone());
+
+        // Phase 3: persist outcome + append audit entry under lock.
+        let bot_commit = bot.clone();
+        let accepted_item = claimed.clone();
+        let _ = with_store(state.store.clone(), move |store| {
+            let _ = store.append_audit_entry(&bot_commit, &audit_entry);
+            let dir = bot_dir(store, &bot_commit)?;
+            with_file_lock(&dir.join(".wiskbot.lock"), || {
+                let mut data = load(&dir)?;
+                data.record_accepted(accepted_item);
+                save(&dir, &data)
+            })
+        })
+        .await;
+
+        let _ = app.emit("proactive-inbox-changed", ());
+        return Ok(InitiativeDecisionResult {
+            status: audit_status.to_string(),
+            message: outcome.message.clone(),
+            outcome: Some(outcome),
+            open_chat_prompt,
+            deliverable_path,
+        });
+    }
+
+    let result = with_store(state.store.clone(), move |store| {
+        let dir = bot_dir(store, &bot)?;
+        with_file_lock(&dir.join(".wiskbot.lock"), || {
+            let valid_local = store
+                .get_bot(&bot)?
+                .config
+                .is_some_and(|c| c.execution_target == ExecutionTarget::Local);
+            if !valid_local {
+                return Err(CoreError::Validation(
+                    "Initiative requires a local bot with a valid config.".into(),
+                ));
+            }
+            let mut data = load(&dir)?;
+            let res = data.apply_decision(
+                &bot,
+                &key,
+                &action,
+                &text,
+                expected_digest.as_deref(),
+                Utc::now(),
+            )?;
+            save(&dir, &data)?;
+            Ok(res)
+        })
+    })
+    .await?;
+    let _ = app.emit("proactive-inbox-changed", ());
+    Ok(result)
 }
 
 struct LocalBotSnapshot {
@@ -523,12 +1247,15 @@ pub(crate) async fn poll(app: &AppHandle, forced_bots: &[String]) {
     for mut snap in candidates {
         let private_allowed = can_read_private_connectors(&state, &snap.config).await;
 
-        // Guardrail 1: Private Google Calendar / Gmail signals are only collected when
+        // Guardrail 1: Private Google Calendar, Gmail, and Notion signals are only collected when
         // allow_cloud_models is enabled OR a verified local model is active.
         if private_allowed {
             let google_items =
                 google_signals::collect(&state, &snap.bot_id, &snap.config).await;
             snap.signals.extend(google_items);
+            let notion_items =
+                crate::notion::collect_page_change_signals(&state, &snap.config).await;
+            snap.signals.extend(notion_items);
             if ReadConnector::Gmail.enabled_for(&snap.config) {
                 if let Ok((drafts, _)) = crate::gmail_watch::inbox(&snap.dir) {
                     snap.gmail_drafts = drafts.len();
@@ -542,6 +1269,7 @@ pub(crate) async fn poll(app: &AppHandle, forced_bots: &[String]) {
         let mut preview = snap.existing_store.clone();
         let outcome = merge_signals_and_loops(
             &mut preview,
+            &snap.bot_id,
             &snap.memory_md,
             &snap.messages,
             &snap.signals,
@@ -558,7 +1286,7 @@ pub(crate) async fn poll(app: &AppHandle, forced_bots: &[String]) {
             let has_private_signals = preview
                 .proposals
                 .iter()
-                .any(|p| matches!(p.topic.as_str(), "gmail" | "calendar"));
+                .any(|p| matches!(p.topic.as_str(), "gmail" | "calendar" | "notion"));
             if !has_private_signals || private_allowed {
                 if let Some(req) =
                     resolve_brief_model(&state, &snap.config, has_private_signals).await
@@ -600,6 +1328,7 @@ pub(crate) async fn poll(app: &AppHandle, forced_bots: &[String]) {
                 let mut current = load(&dir)?;
                 let res = merge_signals_and_loops(
                     &mut current,
+                    &bot_id,
                     &memory_md,
                     &messages,
                     &signals,
@@ -646,6 +1375,7 @@ struct MergeOutcome {
 #[allow(clippy::too_many_arguments)]
 fn merge_signals_and_loops(
     store: &mut InitiativeStore,
+    bot_id: &str,
     memory_md: &str,
     messages: &[wiskbot_core::ChatMessage],
     external_signals: &[Signal],
@@ -680,13 +1410,23 @@ fn merge_signals_and_loops(
             .map(|l| (l.key.clone(), l.title.clone()))
             .collect();
     for (key, title) in &due_loops {
+        let proposal_text = format!(
+            "You left an open task earlier: \"{title}\". Plan: pick the smallest concrete next step, tackle or delegate it when ready, or mark it dismissed so I drop it cleanly."
+        );
         all_signals.push(Signal {
             key: key.clone(),
             topic: "follow_up".into(),
             title: format!("Follow up: {title}"),
-            proposal: format!(
-                "You left an open task earlier: \"{title}\". Plan: pick the smallest concrete next step, tackle or delegate it when ready, or mark it dismissed so I drop it cleanly."
-            ),
+            proposal: proposal_text.clone(),
+            action: Some(ProposedAction {
+                kind: ProposedActionKind::SaveMemoryNote,
+                target: "Open Loops".into(),
+                args: serde_json::json!({
+                    "title": format!("Follow up: {title}"),
+                    "text": proposal_text,
+                }),
+            }),
+            signal_revision: None,
         });
     }
 
@@ -716,6 +1456,8 @@ fn merge_signals_and_loops(
             topic,
             title: sanitize_inline(&sig.title, 100, "Proposal"),
             proposal: sanitize_inline(&sig.proposal, 600, "Review this item before taking action."),
+            action: sig.action,
+            signal_revision: sig.signal_revision,
         });
     }
 
@@ -734,11 +1476,18 @@ fn merge_signals_and_loops(
         if sig.topic == "follow_up" {
             open_loops::mark_nudged(&mut store.open_loops, &sig.key, now);
         }
+        let action = default_action_for_signal(&sig);
+        let digest = compute_proposal_digest(&sig.key, bot_id, &action);
         store.proposals.push(Proposal {
             key: sig.key,
             topic: sig.topic,
             title: sig.title,
             proposal: sig.proposal,
+            action: Some(action),
+            payload_digest_sha256: Some(digest),
+            signal_revision: sig.signal_revision,
+            outcome: None,
+            created_at: Some(now),
         });
         added_count += 1;
     }
@@ -816,6 +1565,12 @@ fn build_deterministic_brief(
             if cal == 1 { "item" } else { "items" }
         ));
     }
+    if let Some(&notion) = counts.get("notion") {
+        parts.push(format!(
+            "{notion} Notion {} updated",
+            if notion == 1 { "page" } else { "pages" }
+        ));
+    }
     let gh = counts.get("github").copied().unwrap_or(0);
     if gh > 0 || has_github_review {
         parts.push("1 GitHub issue draft is ready to review".into());
@@ -873,7 +1628,7 @@ fn build_deterministic_brief(
 }
 
 fn collect_github_signal(data_dir: &Path, bot_id: &str, signals: &mut Vec<Signal>) -> bool {
-    let Ok(Some(review)) = crate::github::pending_review(data_dir) else {
+    let Ok(Some(review)) = crate::github::pending_review_for_bot(data_dir, bot_id) else {
         return false;
     };
     if review.bot_id != bot_id {
@@ -881,14 +1636,26 @@ fn collect_github_signal(data_dir: &Path, bot_id: &str, signals: &mut Vec<Signal
     }
     let repo = sanitize_inline(&review.repo, 64, "repo");
     let title = sanitize_inline(&review.title, 64, "Open issue");
+    let proposal_text = format!(
+        "A draft reply for {repo} #{} is waiting in your review panel. Plan: review the draft carefully, adjust any technical details, and approve or reject before anything is posted publicly.",
+        review.number
+    );
     signals.push(Signal {
         key: format!("github:{repo}:{}", review.number),
         topic: "github".into(),
         title: format!("GitHub #{}: {title}", review.number),
-        proposal: format!(
-            "A draft reply for {repo} #{} is waiting in your review panel. Plan: review the draft carefully, adjust any technical details, and approve or reject before anything is posted publicly.",
-            review.number
-        ),
+        proposal: proposal_text.clone(),
+        action: Some(ProposedAction {
+            kind: ProposedActionKind::OpenChat,
+            target: format!("{repo}#{}", review.number),
+            args: serde_json::json!({
+                "repo": repo,
+                "number": review.number,
+                "prompt": format!("Help me review the pending GitHub draft for {repo} #{} ({title}).", review.number),
+                "text": proposal_text,
+            }),
+        }),
+        signal_revision: Some(review.number.to_string()),
     });
     true
 }
@@ -955,6 +1722,11 @@ fn collect_folder_signal(bot_dir: &Path, now: DateTime<Utc>, signals: &mut Vec<S
         .and_then(|s| s.to_str())
         .map(|s| sanitize_inline(s, 32, "watched folder"))
         .unwrap_or_else(|| "watched folder".into());
+    let folder_proposal = format!(
+        "{count} recent {} arrived in {folder_name}. Plan: inspect the new {} locally, summarize or triage what needs action, and keep any file edits behind explicit approval.",
+        if count == 1 { "file" } else { "files" },
+        if count == 1 { "file" } else { "files" }
+    );
     signals.push(Signal {
         key: format!("folder:{hash}"),
         topic: "folder".into(),
@@ -962,11 +1734,18 @@ fn collect_folder_signal(bot_dir: &Path, now: DateTime<Utc>, signals: &mut Vec<S
             "Folder arrivals ({count} in {folder_name}): {}",
             preview.join(", ")
         ),
-        proposal: format!(
-            "{count} recent {} arrived in {folder_name}. Plan: inspect the new {} locally, summarize or triage what needs action, and keep any file edits behind explicit approval.",
-            if count == 1 { "file" } else { "files" },
-            if count == 1 { "file" } else { "files" }
-        ),
+        proposal: folder_proposal.clone(),
+        action: Some(ProposedAction {
+            kind: ProposedActionKind::OpenChat,
+            target: folder_name.clone(),
+            args: serde_json::json!({
+                "folder": folder_name,
+                "files": preview,
+                "prompt": format!("Help me triage the {count} new file(s) in {folder_name}: {}", preview.join(", ")),
+                "text": folder_proposal,
+            }),
+        }),
+        signal_revision: Some(hash),
     });
 }
 
@@ -1000,13 +1779,24 @@ fn collect_routine_signals(
         } else {
             "failed"
         };
+        let routine_proposal = format!(
+            "Scheduled routine \"{name}\" {state_label} on its last run. Plan: check the Routines tab for the error details, confirm prerequisites, and trigger a manual re-run when ready."
+        );
         signals.push(Signal {
             key: format!("routine:{routine_id}:{stamp}"),
             topic: "routines".into(),
             title: format!("Routine {state_label}: {name}"),
-            proposal: format!(
-                "Scheduled routine \"{name}\" {state_label} on its last run. Plan: check the Routines tab for the error details, confirm prerequisites, and trigger a manual re-run when ready."
-            ),
+            proposal: routine_proposal.clone(),
+            action: Some(ProposedAction {
+                kind: ProposedActionKind::SandboxCheck,
+                target: routine_id.clone(),
+                args: serde_json::json!({
+                    "routine_id": routine_id,
+                    "title": format!("Routine {state_label}: {name}"),
+                    "text": routine_proposal,
+                }),
+            }),
+            signal_revision: Some(stamp.to_string()),
         });
     }
 }
@@ -1016,33 +1806,9 @@ async fn resolve_brief_model(
     cfg: &BotConfig,
     has_private_signals: bool,
 ) -> Option<ProviderRequestConfig> {
-    let meta = crate::connectors::load_meta(&state.data_dir).ok()?;
-    let m = &cfg.model;
-    if matches!(m.provider.as_str(), "ollama" | "lmstudio") {
-        if let Ok(req) = crate::local_inference::local_model(state, cfg.clone()).await {
-            return Some(req);
-        }
-        return None;
-    }
-    if has_private_signals && !meta.allow_cloud_models {
-        return None;
-    }
-    if !meta.allow_cloud_models {
-        return None;
-    }
-    let key = crate::secrets::resolve_provider_secret(&m.provider).ok()?.0;
-    let url = wiskbot_core::resolve_and_validate_provider_url(&m.provider, m.base_url.as_deref())
-        .ok()?;
-    Some(ProviderRequestConfig {
-        provider: m.provider.clone(),
-        api_format: None,
-        requires_api_key: None,
-        model_id: m.model_id.clone(),
-        base_url: Some(url),
-        api_key: key,
-        temperature: 0.2,
-        reasoning_effort: m.reasoning_effort.clone(),
-    })
+    resolve_effective_model(state, cfg, has_private_signals)
+        .await
+        .ok()
 }
 
 async fn synthesize_brief_with_model(
@@ -1175,6 +1941,17 @@ mod tests {
         path
     }
 
+    fn sig(key: &str, topic: &str, title: &str, proposal: &str) -> Signal {
+        Signal {
+            key: key.into(),
+            topic: topic.into(),
+            title: title.into(),
+            proposal: proposal.into(),
+            action: None,
+            signal_revision: None,
+        }
+    }
+
     #[test]
     fn cross_signal_brief_assembly_and_silence_when_empty() {
         let now = Utc.with_ymd_and_hms(2026, 12, 29, 9, 0, 0).unwrap();
@@ -1183,6 +1960,7 @@ mod tests {
         // Silence is better than noise: empty signals produce empty summary and 0 proposals.
         let quiet = merge_signals_and_loops(
             &mut store,
+            "wisk",
             "",
             &[],
             &[],
@@ -1196,30 +1974,37 @@ mod tests {
         assert!(store.summary.is_empty());
         assert!(store.to_inbox_view().is_none());
 
-        // Combine Gmail, Calendar, GitHub, and MEMORY open loop into 1 concise brief.
+        // Combine Gmail, Calendar, Notion, GitHub, and MEMORY open loop into 1 concise brief.
         let signals = vec![
-            Signal {
-                key: "gmail:acct:reply:t1:m1".into(),
-                topic: "gmail".into(),
-                title: "Gmail reply needed: Contract".into(),
-                proposal: "Draft reply for review before sending.".into(),
-            },
-            Signal {
-                key: "calendar:acct:overlap:e1:e2".into(),
-                topic: "calendar".into(),
-                title: "Calendar overlap: Sync & Review".into(),
-                proposal: "Choose which meeting to reschedule.".into(),
-            },
-            Signal {
-                key: "github:org/repo:4".into(),
-                topic: "github".into(),
-                title: "GitHub #4: Crash on launch".into(),
-                proposal: "Review draft reply before posting.".into(),
-            },
+            sig(
+                "gmail:acct:reply:t1:m1",
+                "gmail",
+                "Gmail reply needed: Contract",
+                "Draft reply for review before sending.",
+            ),
+            sig(
+                "calendar:acct:overlap:e1:e2",
+                "calendar",
+                "Calendar overlap: Sync & Review",
+                "Choose which meeting to reschedule.",
+            ),
+            sig(
+                "notion:a1234567890123456789012345678901:1767000000",
+                "notion",
+                "Notion updated: Q1 Roadmap",
+                "Review updated Notion page.",
+            ),
+            sig(
+                "github:org/repo:4",
+                "github",
+                "GitHub #4: Crash on launch",
+                "Review draft reply before posting.",
+            ),
         ];
         let mem = "## Goals\n- [ ] Finish landing page\n";
         let res = merge_signals_and_loops(
             &mut store,
+            "wisk",
             mem,
             &[],
             &signals,
@@ -1229,17 +2014,23 @@ mod tests {
             now,
             Duration::hours(2),
         );
-        assert_eq!(res.added_count, 4);
-        assert_eq!(store.proposals.len(), 4);
+        assert_eq!(res.added_count, 5);
+        assert_eq!(store.proposals.len(), 5);
         assert!(store.summary.contains("2 emails need attention"));
         assert!(store.summary.contains("1 calendar item ahead"));
+        assert!(store.summary.contains("1 Notion page updated"));
         assert!(store.summary.contains("1 GitHub issue draft"));
         assert!(store.summary.contains("1 open loop"));
         assert!(store.summary.contains("1 action waiting for your approval"));
+        assert!(store
+            .proposals
+            .iter()
+            .all(|p| p.action.is_some() && p.payload_digest_sha256.is_some()));
 
         // Re-running with identical signals adds 0 new proposals (skip LLM!).
         let repeat = merge_signals_and_loops(
             &mut store,
+            "wisk",
             mem,
             &[],
             &signals,
@@ -1273,6 +2064,7 @@ mod tests {
 
         merge_signals_and_loops(
             &mut wisk_init,
+            "wisk",
             &wisk_details.memory_md,
             &[],
             &[],
@@ -1284,6 +2076,7 @@ mod tests {
         );
         merge_signals_and_loops(
             &mut code_init,
+            "code",
             &code_details.memory_md,
             &[],
             &[],
@@ -1315,27 +2108,23 @@ mod tests {
         let t0 = Utc.with_ymd_and_hms(2026, 12, 29, 9, 0, 0).unwrap();
         let mut store = InitiativeStore::default();
 
-        let mk = |n: usize| Signal {
-            key: format!("folder:f{n}"),
-            topic: "folder".into(),
-            title: format!("Folder arrival {n}"),
-            proposal: "Review file.".into(),
-        };
+        let mk = |n: usize| sig(&format!("folder:f{n}"), "folder", &format!("Folder arrival {n}"), "Review file.");
 
         // 1st dismissal: no topic backoff yet.
-        merge_signals_and_loops(&mut store, "", &[], &[mk(1)], 0, 0, false, t0, Duration::hours(2));
-        store.apply_decision("folder:f1", "dismiss", "", t0).unwrap();
+        merge_signals_and_loops(&mut store, "wisk", "", &[], &[mk(1)], 0, 0, false, t0, Duration::hours(2));
+        store.apply_decision("wisk", "folder:f1", "dismiss", "", None, t0).unwrap();
         assert!(!store.is_topic_suppressed("folder", t0 + Duration::minutes(1)));
 
         // 2nd consecutive dismissal: backs off for 24h.
-        merge_signals_and_loops(&mut store, "", &[], &[mk(2)], 0, 0, false, t0, Duration::hours(2));
-        store.apply_decision("folder:f2", "dismiss", "", t0).unwrap();
+        merge_signals_and_loops(&mut store, "wisk", "", &[], &[mk(2)], 0, 0, false, t0, Duration::hours(2));
+        store.apply_decision("wisk", "folder:f2", "dismiss", "", None, t0).unwrap();
         assert!(store.is_topic_suppressed("folder", t0 + Duration::hours(12)));
         assert!(!store.is_topic_suppressed("folder", t0 + Duration::hours(25)));
 
         // Signal during backoff is ignored.
         let blocked = merge_signals_and_loops(
             &mut store,
+            "wisk",
             "",
             &[],
             &[mk(3)],
@@ -1349,22 +2138,83 @@ mod tests {
 
         // 3rd consecutive dismissal -> 72h backoff.
         let t3 = t0 + Duration::hours(25);
-        merge_signals_and_loops(&mut store, "", &[], &[mk(3)], 0, 0, false, t3, Duration::hours(2));
-        store.apply_decision("folder:f3", "dismiss", "", t3).unwrap();
+        merge_signals_and_loops(&mut store, "wisk", "", &[], &[mk(3)], 0, 0, false, t3, Duration::hours(2));
+        store.apply_decision("wisk", "folder:f3", "dismiss", "", None, t3).unwrap();
         assert!(store.is_topic_suppressed("folder", t3 + Duration::hours(48)));
         assert!(!store.is_topic_suppressed("folder", t3 + Duration::hours(73)));
 
         // 4th consecutive dismissal -> auto-muted until explicit unmute.
         let t4 = t3 + Duration::hours(73);
-        merge_signals_and_loops(&mut store, "", &[], &[mk(4)], 0, 0, false, t4, Duration::hours(2));
-        store.apply_decision("folder:f4", "dismiss", "", t4).unwrap();
+        merge_signals_and_loops(&mut store, "wisk", "", &[], &[mk(4)], 0, 0, false, t4, Duration::hours(2));
+        store.apply_decision("wisk", "folder:f4", "dismiss", "", None, t4).unwrap();
         assert!(store.muted.contains(&"folder".to_string()));
         assert!(store.is_topic_suppressed("folder", t4 + Duration::days(30)));
 
         // Unmute restores topic cleanly.
-        store.apply_decision("folder", "unmute", "", t4).unwrap();
+        store.apply_decision("wisk", "folder", "unmute", "", None, t4).unwrap();
         assert!(!store.muted.contains(&"folder".to_string()));
         assert!(!store.is_topic_suppressed("folder", t4));
+    }
+
+    #[test]
+    fn stale_mute_key_is_rejected_without_polluting_muted() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 29, 10, 0, 0).unwrap();
+        let mut store = InitiativeStore::default();
+        let res = store.apply_decision("wisk", "gmail:stale:key:999", "mute", "", None, now);
+        assert!(res.is_err(), "stale/unknown mute key must be rejected");
+        assert!(store.muted.is_empty(), "muted list must not be polluted by raw proposal keys");
+    }
+
+    #[test]
+    fn sha256_digest_binding_edit_reapproval_and_replay_rejection() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 29, 11, 0, 0).unwrap();
+        let mut store = InitiativeStore::default();
+        let s = sig(
+            "gmail:a:reply:t1:m1",
+            "gmail",
+            "Gmail reply needed: Invoice",
+            "Initial draft plan",
+        );
+        merge_signals_and_loops(&mut store, "wisk", "", &[], &[s], 0, 0, false, now, Duration::hours(2));
+        assert_eq!(store.proposals.len(), 1);
+        let original_digest = store.proposals[0]
+            .payload_digest_sha256
+            .clone()
+            .expect("digest generated");
+
+        // 1. Wrong digest rejected.
+        assert!(store
+            .claim_for_approval("wisk", "gmail:a:reply:t1:m1", "approve", "Initial draft plan", Some("bad_digest"), now)
+            .is_err());
+
+        // 2. Edited text on plain `approve` rejected until saved & re-approved.
+        assert!(store
+            .claim_for_approval("wisk", "gmail:a:reply:t1:m1", "approve", "Edited local draft", Some(&original_digest), now)
+            .is_err());
+
+        // 3. Explicit edit recomputes SHA-256 digest.
+        let edited = store
+            .edit_pending_proposal("wisk", "gmail:a:reply:t1:m1", "Edited local draft")
+            .unwrap();
+        let new_digest = edited.payload_digest_sha256.clone().unwrap();
+        assert_ne!(original_digest, new_digest);
+
+        // 4. Old digest rejected on `approve_edited`.
+        assert!(store
+            .claim_for_approval("wisk", "gmail:a:reply:t1:m1", "approve_edited", "Edited local draft", Some(&original_digest), now)
+            .is_err());
+
+        // 5. Updated digest succeeds via single-use CAS.
+        let claimed = store
+            .claim_for_approval("wisk", "gmail:a:reply:t1:m1", "approve_edited", "Edited local draft", Some(&new_digest), now)
+            .unwrap();
+        assert_eq!(claimed.proposal, "Edited local draft");
+        assert!(store.proposals.is_empty());
+
+        // 6. Replay of same proposal immediately rejected.
+        assert!(store
+            .claim_for_approval("wisk", "gmail:a:reply:t1:m1", "approve_edited", "Edited local draft", Some(&new_digest), now)
+            .is_err());
     }
 
     #[test]
@@ -1392,18 +2242,29 @@ mod tests {
         // Approve once saves edited proposal locally in `accepted` only and drops from `proposals`.
         let now = Utc.with_ymd_and_hms(2026, 12, 29, 11, 0, 0).unwrap();
         let mut store = InitiativeStore::default();
-        let sig = Signal {
-            key: "gmail:a:reply:t1:m1".into(),
-            topic: "gmail".into(),
-            title: "Gmail reply needed: Invoice".into(),
-            proposal: "Initial draft plan".into(),
-        };
-        merge_signals_and_loops(&mut store, "", &[], &[sig], 0, 0, false, now, Duration::hours(2));
+        let s = sig(
+            "gmail:a:reply:t1:m1",
+            "gmail",
+            "Gmail reply needed: Invoice",
+            "Initial draft plan",
+        );
+        merge_signals_and_loops(&mut store, "wisk", "", &[], &[s], 0, 0, false, now, Duration::hours(2));
         assert_eq!(store.proposals.len(), 1);
         assert!(store.accepted.is_empty());
 
+        let edited = store
+            .edit_pending_proposal("wisk", "gmail:a:reply:t1:m1", "Edited local draft")
+            .unwrap();
+        let digest = edited.payload_digest_sha256.unwrap();
         store
-            .apply_decision("gmail:a:reply:t1:m1", "approve", "Edited local draft", now)
+            .apply_decision(
+                "wisk",
+                "gmail:a:reply:t1:m1",
+                "approve_edited",
+                "Edited local draft",
+                Some(&digest),
+                now,
+            )
             .unwrap();
         assert!(store.proposals.is_empty());
         assert_eq!(store.accepted.len(), 1);
@@ -1412,7 +2273,7 @@ mod tests {
 
         // Done clears accepted item cleanly.
         store
-            .apply_decision("gmail:a:reply:t1:m1", "done", "", now)
+            .apply_decision("wisk", "gmail:a:reply:t1:m1", "done", "", None, now)
             .unwrap();
         assert!(store.accepted.is_empty());
 
@@ -1426,6 +2287,7 @@ mod tests {
         injected.created_at = (now - Duration::hours(4)).to_rfc3339();
         let out = merge_signals_and_loops(
             &mut store,
+            "wisk",
             "",
             &[injected],
             &[],

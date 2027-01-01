@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
@@ -26,6 +26,271 @@ const COMMAND_TIMEOUT_SECS: u64 = 120;
 const MAX_COMMAND_LEN: usize = 2000;
 const MAX_PATH_DEPTH: usize = 24;
 const WRITE_PREVIEW_CHARS: usize = 2000;
+pub const TOOL_OUTPUTS_DIR: &str = "tool-outputs";
+pub const TOOL_OUTPUT_SPILL_THRESHOLD_BYTES: usize = 50 * 1024; // 50 KiB
+pub const TOOL_OUTPUT_TTL_SECS: u64 = 24 * 60 * 60; // 24 hours
+
+/// Result of head+tail tool output truncation with optional spill-to-disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TruncatedToolOutput {
+    pub text: String,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spilled_path: Option<PathBuf>,
+    pub original_bytes: usize,
+}
+
+/// Snapshot of a workspace file taken on read to detect concurrent external edits before write/edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSnapshot {
+    pub mtime_ms: u64,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// Optional optimistic-concurrency guard passed before `WriteFile` or `EditFile`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStalenessGuard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_mtime_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+}
+
+fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
+    if max_bytes >= s.len() {
+        return s.len();
+    }
+    let mut idx = max_bytes;
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, min_bytes: usize) -> usize {
+    if min_bytes >= s.len() {
+        return s.len();
+    }
+    let mut idx = min_bytes;
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn sanitize_spill_tool_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    if cleaned.is_empty() {
+        "tool".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Truncates tool output using a UTF-8-safe head+tail slice when it exceeds `max_bytes`,
+/// spilling the full payload to `<data_dir>/tool-outputs/<tool>_<sha256_16>.txt` when `data_dir` is given.
+pub fn truncate_or_spill_tool_output(
+    data_dir: Option<&Path>,
+    tool_name: &str,
+    output: &str,
+    max_bytes: usize,
+) -> TruncatedToolOutput {
+    let original_bytes = output.len();
+    if original_bytes <= max_bytes {
+        return TruncatedToolOutput {
+            text: output.to_string(),
+            truncated: false,
+            spilled_path: None,
+            original_bytes,
+        };
+    }
+
+    let spilled_path = data_dir.and_then(|base| {
+        let dir = base.join(TOOL_OUTPUTS_DIR);
+        if reject_symlink_or_reparse(&dir).is_err() {
+            return None;
+        }
+        fs::create_dir_all(&dir).ok()?;
+        let hash = crate::daemon::sha256_hex(output);
+        let file_name = format!("{}_{}.txt", sanitize_spill_tool_name(tool_name), &hash[..16]);
+        let path = dir.join(file_name);
+        if reject_symlink_or_reparse(&path).is_err() {
+            return None;
+        }
+        if !path.exists() {
+            let seq = WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".spill_{}_{seq}.tmp", std::process::id()));
+            if fs::write(&tmp, output.as_bytes()).is_ok() {
+                if fs::rename(&tmp, &path).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                    if !path.exists() {
+                        return None;
+                    }
+                }
+            } else {
+                let _ = fs::remove_file(&tmp);
+                return None;
+            }
+        }
+        Some(path)
+    });
+
+    let banner = match &spilled_path {
+        Some(p) => format!(
+            "\n\n... [Output truncated: {original_bytes} bytes exceeded {max_bytes} byte limit. Full output saved to: {}] ...\n\n",
+            p.display()
+        ),
+        None => format!(
+            "\n\n... [Output truncated: {original_bytes} bytes exceeded {max_bytes} byte limit] ...\n\n"
+        ),
+    };
+
+    let budget = max_bytes.saturating_sub(banner.len()).max(256);
+    let head_budget = (budget * 60) / 100;
+    let tail_budget = budget.saturating_sub(head_budget);
+    let head_end = floor_char_boundary(output, head_budget);
+    let tail_start = ceil_char_boundary(output, original_bytes.saturating_sub(tail_budget));
+
+    let text = if head_end < tail_start {
+        format!("{}{}{}", &output[..head_end], banner, &output[tail_start..])
+    } else {
+        let cut = floor_char_boundary(output, max_bytes);
+        format!("{}{}", &output[..cut], banner)
+    };
+
+    TruncatedToolOutput {
+        text,
+        truncated: true,
+        spilled_path,
+        original_bytes,
+    }
+}
+
+/// Deletes spilled tool output files in `<data_dir>/tool-outputs/` older than `max_age`.
+pub fn gc_tool_outputs(data_dir: &Path, max_age: Duration) -> Result<usize, CoreError> {
+    let dir = data_dir.join(TOOL_OUTPUTS_DIR);
+    reject_symlink_or_reparse(&dir)?;
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+    for entry in fs::read_dir(&dir).map_err(|source| CoreError::Io {
+        path: dir.display().to_string(),
+        source,
+    })? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_symlink_or_reparse_path(&path, &meta) || !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let expired = now
+            .duration_since(modified)
+            .map(|age| age >= max_age)
+            .unwrap_or(false);
+        if expired && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// Captures a file's modified timestamp (ms since Unix epoch), SHA-256 hex digest, and byte size.
+pub fn snapshot_file(path: &Path) -> Result<FileSnapshot, CoreError> {
+    reject_symlink_or_reparse(path)?;
+    let meta = fs::symlink_metadata(path).map_err(|source| CoreError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(CoreError::Validation(format!(
+            "'{}' is not a regular file",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_WRITE_TOOL_BYTES as u64 {
+        return Err(CoreError::Validation(format!(
+            "File exceeds {} KiB snapshot limit",
+            MAX_WRITE_TOOL_BYTES / 1024
+        )));
+    }
+    let bytes = fs::read(path).map_err(|source| CoreError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let sha256 = match std::str::from_utf8(&bytes) {
+        Ok(text) => crate::daemon::sha256_hex(text),
+        Err(_) => {
+            use std::fmt::Write as _;
+            let mut hex = String::with_capacity(4 + bytes.len() * 2);
+            hex.push_str("bin:");
+            for b in &bytes {
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            crate::daemon::sha256_hex(&hex)
+        }
+    };
+    Ok(FileSnapshot {
+        mtime_ms,
+        sha256,
+        size: bytes.len() as u64,
+    })
+}
+
+/// Verifies that an existing file on disk has not been externally modified since the caller's snapshot.
+pub fn verify_file_unchanged(path: &Path, guard: &FileStalenessGuard) -> Result<(), CoreError> {
+    if guard.expected_mtime_ms.is_none() && guard.expected_sha256.is_none() {
+        return Ok(());
+    }
+    let snap = snapshot_file(path)?;
+    if let Some(expected_hash) = guard
+        .expected_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !expected_hash.eq_ignore_ascii_case(&snap.sha256) {
+            return Err(CoreError::Validation(
+                "File changed on disk since it was last read (content hash mismatch). Re-read the file before editing."
+                    .to_string(),
+            ));
+        }
+    }
+    if let Some(expected_mtime) = guard.expected_mtime_ms {
+        if snap.mtime_ms != expected_mtime {
+            return Err(CoreError::Validation(
+                "File changed on disk since it was last read (modified timestamp mismatch). Re-read the file before editing."
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
 
 const SKIP_WALK_DIRS: &[&str] = &[
     ".git",
@@ -1867,6 +2132,20 @@ pub fn execute_sync_tool(
     store: &BotStore,
     cancel: &CancellationToken,
 ) -> Result<String, CoreError> {
+    execute_sync_tool_with_guard(call, allowed_root, data_dir, bot_id, store, None, cancel)
+}
+
+/// Same as [`execute_sync_tool`], enforcing an optional optimistic-concurrency [`FileStalenessGuard`]
+/// before mutating an existing file with `EditFile` or `WriteFile`.
+pub fn execute_sync_tool_with_guard(
+    call: &ToolCall,
+    allowed_root: Option<&Path>,
+    data_dir: Option<&Path>,
+    bot_id: &str,
+    store: &BotStore,
+    staleness_guard: Option<&FileStalenessGuard>,
+    cancel: &CancellationToken,
+) -> Result<String, CoreError> {
     if cancel.is_cancelled() {
         return Err(CoreError::Cancelled);
     }
@@ -2145,6 +2424,9 @@ pub fn execute_sync_tool(
             if !meta.file_type().is_file() {
                 return Err(CoreError::Validation(format!("'{path}' is not a regular file")));
             }
+            if let Some(guard) = staleness_guard {
+                verify_file_unchanged(&target, guard)?;
+            }
             let raw_bytes = fs::read(&target).map_err(|source| CoreError::Io {
                 path: path.clone(),
                 source,
@@ -2246,6 +2528,11 @@ pub fn execute_sync_tool(
                 }
             }
             reject_symlink_or_reparse(&target)?;
+            if let Some(guard) = staleness_guard {
+                if target.exists() {
+                    verify_file_unchanged(&target, guard)?;
+                }
+            }
             atomic_write_target(&verified_root, &target, path, content.as_bytes())?;
             Ok(format!("Wrote {} bytes to {path}", content.len()))
         }
@@ -2478,13 +2765,33 @@ pub async fn execute_tool(
     store: &BotStore,
     cancel: CancellationToken,
 ) -> Result<String, CoreError> {
+    execute_tool_with_tavily_key(call, allowed_root, bot_id, store, None, cancel).await
+}
+
+/// Same as [`execute_tool`], accepting an explicit optional Tavily API key override (e.g. from OS keyring)
+/// before falling back to `TAVILY_API_KEY`.
+pub async fn execute_tool_with_tavily_key(
+    call: &ToolCall,
+    allowed_root: Option<&Path>,
+    bot_id: &str,
+    store: &BotStore,
+    tavily_api_key: Option<&str>,
+    cancel: CancellationToken,
+) -> Result<String, CoreError> {
     match call {
         ToolCall::RunCommand { command } => {
             execute_command_tool(command, allowed_root, None, cancel).await
         }
         ToolCall::WebSearch { query, max_results } => {
-            let tavily = std::env::var("TAVILY_API_KEY").ok();
-            crate::web::execute_web_search(query, *max_results, tavily.as_deref(), cancel).await
+            let env_fallback = std::env::var("TAVILY_API_KEY")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            let effective_key = tavily_api_key
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(env_fallback.as_deref());
+            crate::web::execute_web_search(query, *max_results, effective_key, cancel).await
         }
         ToolCall::WebFetch { url, max_chars } => {
             crate::web::execute_web_fetch(url, *max_chars, cancel).await
@@ -3731,5 +4038,119 @@ mod tests {
             serde_json::json!({ "action": "snapshot", "script": "x" }),
         )
         .is_err());
+    }
+
+    #[test]
+    fn tool_output_spill_truncates_head_tail_deterministically_and_gc_cleans_up() {
+        let data_dir = tempdir().unwrap();
+        let small = "hello world";
+        let kept = truncate_or_spill_tool_output(
+            Some(data_dir.path()),
+            "read_file",
+            small,
+            TOOL_OUTPUT_SPILL_THRESHOLD_BYTES,
+        );
+        assert!(!kept.truncated);
+        assert_eq!(kept.text, small);
+        assert!(kept.spilled_path.is_none());
+
+        let head_marker = "START_MARKER_é_";
+        let tail_marker = "_END_MARKER_🚀";
+        let big = format!(
+            "{head_marker}{}{tail_marker}",
+            "x".repeat(TOOL_OUTPUT_SPILL_THRESHOLD_BYTES + 8_192)
+        );
+        let spilled = truncate_or_spill_tool_output(
+            Some(data_dir.path()),
+            "run_command",
+            &big,
+            TOOL_OUTPUT_SPILL_THRESHOLD_BYTES,
+        );
+        assert!(spilled.truncated);
+        assert_eq!(spilled.original_bytes, big.len());
+        assert!(spilled.text.starts_with(head_marker));
+        assert!(spilled.text.ends_with(tail_marker));
+        let path = spilled.spilled_path.expect("should spill to disk");
+        assert!(path.starts_with(data_dir.path().join(TOOL_OUTPUTS_DIR)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), big);
+
+        // Deterministic filename reuses the same path on identical output.
+        let spilled_again = truncate_or_spill_tool_output(
+            Some(data_dir.path()),
+            "run_command",
+            &big,
+            TOOL_OUTPUT_SPILL_THRESHOLD_BYTES,
+        );
+        assert_eq!(spilled_again.spilled_path.as_ref(), Some(&path));
+
+        // 24h TTL keeps fresh files; 0s TTL removes them.
+        assert_eq!(
+            gc_tool_outputs(data_dir.path(), Duration::from_secs(TOOL_OUTPUT_TTL_SECS)).unwrap(),
+            0
+        );
+        assert!(path.exists());
+        assert_eq!(gc_tool_outputs(data_dir.path(), Duration::ZERO).unwrap(), 1);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn stale_file_guard_blocks_external_modification_before_edit_or_write() {
+        let workspace = tempdir().unwrap();
+        let data_dir = tempdir().unwrap();
+        let store = BotStore::new(data_dir.path().to_path_buf());
+        store.init_and_seed().unwrap();
+
+        let target = workspace.path().join("notes.txt");
+        fs::write(&target, "alpha\nbeta\n").unwrap();
+        let snap = snapshot_file(&target).unwrap();
+
+        let unchanged_guard = FileStalenessGuard {
+            expected_mtime_ms: Some(snap.mtime_ms),
+            expected_sha256: Some(snap.sha256.clone()),
+        };
+        assert!(verify_file_unchanged(&target, &unchanged_guard).is_ok());
+
+        // Simulate an external edit changing the content.
+        fs::write(&target, "alpha\ngamma\n").unwrap();
+        let edit_call = ToolCall::EditFile {
+            path: "notes.txt".into(),
+            old_text: "alpha".into(),
+            new_text: "ALPHA".into(),
+            replace_all: false,
+        };
+        let err = execute_sync_tool_with_guard(
+            &edit_call,
+            Some(workspace.path()),
+            Some(data_dir.path()),
+            "wisk",
+            &store,
+            Some(&unchanged_guard),
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("content hash mismatch"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "alpha\ngamma\n");
+
+        // Fresh snapshot succeeds.
+        let fresh = snapshot_file(&target).unwrap();
+        let fresh_guard = FileStalenessGuard {
+            expected_mtime_ms: Some(fresh.mtime_ms),
+            expected_sha256: Some(fresh.sha256),
+        };
+        let ok = execute_sync_tool_with_guard(
+            &edit_call,
+            Some(workspace.path()),
+            Some(data_dir.path()),
+            "wisk",
+            &store,
+            Some(&fresh_guard),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert!(ok.contains("Edited notes.txt"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "ALPHA\ngamma\n");
     }
 }

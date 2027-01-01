@@ -38,6 +38,8 @@ import type {
   DaemonStatusResponse,
   ProviderHealth,
   ProviderSettingsSummary,
+  SyncConflict,
+  SyncConflictResolution,
   UpsertCustomProviderRequest,
   WorkspaceInfo,
 } from "../types/bot";
@@ -100,6 +102,8 @@ interface SettingsModalProps {
   daemonConnection: DaemonConnectionSummary | null;
   daemonBusy: boolean;
   daemonSyncing: boolean;
+  syncConflicts?: SyncConflict[];
+  resolvingConflictKey?: string | null;
   busy: boolean;
   onClose: () => void;
   onChangeTheme: (theme: ThemePreference) => void;
@@ -131,6 +135,11 @@ interface SettingsModalProps {
     remoteToken: string | null,
   ) => Promise<DaemonHealthResponse>;
   onSyncDaemon: () => void;
+  onResolveSyncConflict?: (
+    botId: string,
+    file: string,
+    resolution: SyncConflictResolution,
+  ) => Promise<void>;
   onRefreshWorkspace: () => void;
   onSelectBot: (botId: string) => void;
 }
@@ -284,6 +293,8 @@ export function SettingsModal({
   daemonConnection,
   daemonBusy,
   daemonSyncing,
+  syncConflicts = [],
+  resolvingConflictKey = null,
   busy,
   onClose,
   onChangeTheme,
@@ -300,6 +311,7 @@ export function SettingsModal({
   onSaveDaemonConnection,
   onTestDaemonConnection,
   onSyncDaemon,
+  onResolveSyncConflict,
   onRefreshWorkspace,
   onSelectBot,
 }: SettingsModalProps) {
@@ -1158,9 +1170,13 @@ export function SettingsModal({
                             <div className="settings-row__info">
                               <span className="settings-row__label">Background daemon</span>
                               <span className="settings-row__hint settings-tabular">
-                                {daemonOnline && daemonStatus
-                                  ? `Running on 127.0.0.1:${daemonStatus.port}`
-                                  : "Stopped"}
+                                {isRemoteModeActive
+                                  ? daemonOnline
+                                    ? `Remote · ${formatHost(daemonConnection?.remote_url ?? "") || "connected"}`
+                                    : `Remote offline · ${formatHost(daemonConnection?.remote_url ?? "") || "unreachable"}`
+                                  : daemonOnline && daemonStatus
+                                    ? `Running on 127.0.0.1:${daemonStatus.port}`
+                                    : "Stopped"}
                               </span>
                             </div>
                           </div>
@@ -1661,6 +1677,63 @@ export function SettingsModal({
                         )}
                       </div>
                     </div>
+
+                    {isRemoteModeActive && syncConflicts.length > 0 && onResolveSyncConflict && (
+                      <div className="settings-group">
+                        <div className="settings-group__head">
+                          <h4 className="settings-group__heading">Sync conflicts</h4>
+                          <span className="settings-group__meta">
+                            {syncConflicts.length} {syncConflicts.length === 1 ? "file" : "files"} need resolution
+                          </span>
+                        </div>
+                        <div className="settings-card">
+                          {syncConflicts.map((conflict) => {
+                            const key = `${conflict.bot_id}:${conflict.file}`;
+                            const isResolving = resolvingConflictKey === key;
+                            const botLabel =
+                              bots.find((b) => b.id === conflict.bot_id)?.name ?? conflict.bot_id;
+                            return (
+                              <div key={key} className="settings-row">
+                                <div className="settings-row__info min-w-0">
+                                  <span className="settings-row__label">
+                                    {botLabel} · <code>{conflict.file}</code>
+                                  </span>
+                                  <span className="settings-row__hint break-words">
+                                    {conflict.message || "Modified both locally and on the remote daemon."}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <ActionButton
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    loading={isResolving}
+                                    disabled={daemonSyncing || (Boolean(resolvingConflictKey) && !isResolving)}
+                                    onClick={() =>
+                                      void onResolveSyncConflict(conflict.bot_id, conflict.file, "local")
+                                    }
+                                  >
+                                    Keep Local
+                                  </ActionButton>
+                                  <ActionButton
+                                    type="button"
+                                    variant="primary"
+                                    size="sm"
+                                    loading={isResolving}
+                                    disabled={daemonSyncing || (Boolean(resolvingConflictKey) && !isResolving)}
+                                    onClick={() =>
+                                      void onResolveSyncConflict(conflict.bot_id, conflict.file, "remote")
+                                    }
+                                  >
+                                    Take Remote
+                                  </ActionButton>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Active 24/7 bots</h4>

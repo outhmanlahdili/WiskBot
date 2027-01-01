@@ -4,11 +4,14 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use wiskbot_core::sandbox::{
+    validate_sandbox_rel_path, SandboxRemovalReport, MAX_SANDBOX_READ_BYTES,
+};
 use wiskbot_core::{
     bot_config_sync_hash, evaluate_tool_policy, sha256_hex, validate_bot_id, validate_request_id,
     ApprovalDecision, ApprovalOutcome, AuditEntry, BotConfig, BotSyncPullResponse,
@@ -34,6 +37,19 @@ struct SandboxExecuteRequest {
     call: ToolCall,
     #[serde(default)]
     decision: Option<ApprovalDecision>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SandboxFilesQuery {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SandboxFileQuery {
+    path: String,
+    #[serde(default)]
+    max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,10 +122,16 @@ pub struct ApprovalsQuery {
     pub bot_id: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SyncPullQuery {
     pub after_message_id: Option<String>,
     pub after_audit_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub include_logs: bool,
 }
 
 fn core_error_response(err: CoreError) -> Response {
@@ -280,11 +302,17 @@ async fn pull_sync_bot(
             CoreError::Validation("Remote bot config.json is missing or invalid".to_string())
         })?;
         let routine_state = store.routine_state(&cfg).ok();
-        let (messages, messages_cursor_found) =
-            store.load_messages_after(&bot_id, query.after_message_id.as_deref())?;
-        let (audit_entries, audit_cursor_found) =
-            store.load_audit_entries_after(&bot_id, query.after_audit_id.as_deref())?;
-        let pending_approvals = store.load_pending_approvals(Some(&bot_id))?;
+        let (messages, messages_cursor_found, audit_entries, audit_cursor_found, pending_approvals) =
+            if query.include_logs {
+                let (msgs, m_found) =
+                    store.load_messages_after(&bot_id, query.after_message_id.as_deref())?;
+                let (audits, a_found) =
+                    store.load_audit_entries_after(&bot_id, query.after_audit_id.as_deref())?;
+                let pending = store.load_pending_approvals(Some(&bot_id))?;
+                (msgs, m_found, audits, a_found, pending)
+            } else {
+                (Vec::new(), true, Vec::new(), true, Vec::new())
+            };
 
         Ok(BotSyncPullResponse {
             bot_id,
@@ -441,6 +469,164 @@ async fn sandbox_execute(
     }
 }
 
+async fn sandbox_list_files(
+    State(state): State<Arc<DaemonState>>,
+    Path(bot_id): Path<String>,
+    Query(query): Query<SandboxFilesQuery>,
+) -> Response {
+    if let Err(err) = validate_bot_id(&bot_id) {
+        return core_error_response(err);
+    }
+    if let Err(resp) = load_remote_sandbox_bot(&state, &bot_id).await {
+        return resp;
+    }
+    let rel_path = match validate_sandbox_rel_path(query.path.as_deref().unwrap_or("."), true) {
+        Ok(p) => p,
+        Err(err) => return core_error_response(err),
+    };
+
+    let cancel = state.shutdown.child_token();
+    let _guard = CancelOnDrop(cancel.clone());
+    let dir = state.data_dir.clone();
+    let id = bot_id.clone();
+    let result = tokio::spawn(async move {
+        wiskbot_core::sandbox::list_dir(&dir, &id, &rel_path, cancel).await
+    })
+    .await
+    .unwrap_or_else(|e| Err(CoreError::Validation(e.to_string())));
+
+    match result {
+        Ok(listing) => (StatusCode::OK, Json(listing)).into_response(),
+        Err(err) => core_error_response(err),
+    }
+}
+
+async fn sandbox_read_file(
+    State(state): State<Arc<DaemonState>>,
+    Path(bot_id): Path<String>,
+    Query(query): Query<SandboxFileQuery>,
+) -> Response {
+    if let Err(err) = validate_bot_id(&bot_id) {
+        return core_error_response(err);
+    }
+    if let Err(resp) = load_remote_sandbox_bot(&state, &bot_id).await {
+        return resp;
+    }
+    let rel_path = match validate_sandbox_rel_path(&query.path, false) {
+        Ok(p) => p,
+        Err(err) => return core_error_response(err),
+    };
+    let max_bytes = match query.max_bytes {
+        Some(0) => {
+            return core_error_response(CoreError::Validation(
+                "max_bytes must be greater than 0.".to_string(),
+            ));
+        }
+        Some(n) if n > MAX_SANDBOX_READ_BYTES => {
+            return core_error_response(CoreError::Validation(format!(
+                "max_bytes exceeds maximum allowed {MAX_SANDBOX_READ_BYTES} bytes."
+            )));
+        }
+        other => other,
+    };
+
+    let cancel = state.shutdown.child_token();
+    let _guard = CancelOnDrop(cancel.clone());
+    let dir = state.data_dir.clone();
+    let id = bot_id.clone();
+    let result = tokio::spawn(async move {
+        wiskbot_core::sandbox::read_file(&dir, &id, &rel_path, max_bytes, cancel).await
+    })
+    .await
+    .unwrap_or_else(|e| Err(CoreError::Validation(e.to_string())));
+
+    match result {
+        Ok(content) => (StatusCode::OK, Json(content)).into_response(),
+        Err(err) => core_error_response(err),
+    }
+}
+
+async fn sandbox_remove(
+    State(state): State<Arc<DaemonState>>,
+    Path(bot_id): Path<String>,
+) -> Response {
+    if let Err(err) = validate_bot_id(&bot_id) {
+        return core_error_response(err);
+    }
+
+    let id = bot_id.clone();
+    let bot_check = with_store(Arc::clone(&state.store), move |store| {
+        match store.get_bot(&id) {
+            Ok(details) => Ok(Some(details.config)),
+            Err(CoreError::BotNotFound(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    })
+    .await;
+
+    match bot_check {
+        Ok(Some(Some(cfg))) => {
+            if cfg.execution_target != ExecutionTarget::Remote {
+                return forbidden_error(
+                    "SANDBOX_TARGET_MISMATCH",
+                    "Sandbox daemon endpoint is only available for remote bots.",
+                );
+            }
+        }
+        Ok(Some(None)) => {
+            return core_error_response(CoreError::Validation(
+                "Bot config.json is missing or invalid".to_string(),
+            ));
+        }
+        Ok(None) => {
+            return (
+                StatusCode::OK,
+                Json(SandboxRemovalReport {
+                    bot_id,
+                    container_name: None,
+                    container_removed: false,
+                    volume_removed: false,
+                }),
+            )
+                .into_response();
+        }
+        Err(err) => return core_error_response(err),
+    }
+
+    let dir = state.data_dir.clone();
+    let id = bot_id.clone();
+    let result = tokio::spawn(async move {
+        wiskbot_core::sandbox::remove_bot_resources(&dir, &id).await
+    })
+    .await
+    .unwrap_or_else(|e| Err(CoreError::Validation(e.to_string())));
+
+    let summary = match &result {
+        Ok(report) => format!(
+            "container_removed={}, volume_removed={}",
+            report.container_removed, report.volume_removed
+        ),
+        Err(e) => e.to_string(),
+    };
+    let entry = AuditEntry::new(
+        bot_id.clone(),
+        "sandbox_remove".into(),
+        bot_id.clone(),
+        ToolRiskLevel::High,
+        ApprovalOutcome::ApprovedOnce,
+        if result.is_ok() { "ok" } else { "error" }.into(),
+        summary,
+    );
+    if let Err(err) = append_sandbox_audit(&state, &bot_id, entry).await {
+        return core_error_response(err);
+    }
+
+    match result {
+        Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Err(err) => core_error_response(err),
+    }
+}
+
 /// Builds the authenticated Axum control & sync router.
 pub fn build_router(state: Arc<DaemonState>) -> Router {
     Router::new()
@@ -450,10 +636,13 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/approvals", get(list_approvals))
         .route("/approvals/{request_id}", post(resolve_approval))
         .route("/bots/{id}/cancel/{routine}", post(cancel_run))
+        .route("/bots/{id}/sandbox", delete(sandbox_remove))
         .route("/bots/{id}/sandbox/control", post(sandbox_control))
         .route("/bots/{id}/sandbox/execute", post(sandbox_execute))
+        .route("/bots/{id}/sandbox/files", get(sandbox_list_files))
+        .route("/bots/{id}/sandbox/file", get(sandbox_read_file))
         .route("/sync/bots", get(list_sync_bots))
-        .route("/sync/sandbox-bots/{id}", axum::routing::put(push_sync_bot))
+        .route("/sync/sandbox-bots/{id}", put(push_sync_bot))
         .route("/sync/bots/{id}", get(pull_sync_bot).put(push_sync_bot))
         .route("/shutdown", post(post_shutdown))
         .layer(DefaultBodyLimit::max(MAX_SYNC_BODY_BYTES))
