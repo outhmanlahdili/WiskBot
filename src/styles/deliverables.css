@@ -2,9 +2,11 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 13px;
-  color: var(--text-secondary);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--sub);
   overflow-wrap: anywhere;
   margin-top: 8px;
   max-width: min(100%, 560px);
@@ -13,7 +15,23 @@
 .output-chip {
   width: 100%;
   min-width: 0;
-  background: var(--bg-bubble);
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  max-width: 100%;
+  cursor: pointer;
+  box-shadow: var(--shadow-stage-item), var(--hairline-inset);
+  transition:
+    background-color 180ms var(--soft),
+    box-shadow 220ms var(--soft),
+    transform 280ms var(--spring);
 }
 
 .output-chip svg, .output-chip__action {
@@ -22,35 +40,55 @@
 
 .output-chip__action {
   margin-left: auto;
-  padding: 5px 10px;
-  border-radius: var(--radius-md);
-  background: var(--bg-control-active);
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--control-gray);
+  color: var(--ink);
   font-size: 12px;
+  font-weight: 550;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 .output-chip small {
   max-width: 35%;
-  color: var(--text-muted);
+  color: var(--sub);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
-.output-chip {
-  border: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  color: var(--text-primary);
-  font-weight: 600;
-  max-width: 100%;
-  cursor: pointer;
+
+.output-chip:hover {
+  background: var(--faint);
+  box-shadow: var(--shadow-card), var(--hairline-inset);
 }
-.output-chip:focus-visible, .output-dialog button:focus-visible {
-  outline: 2px solid var(--border-focus);
-  outline-offset: 2px;
+
+.output-chip:active {
+  transform: scale(0.95, 0.9);
+  transition-duration: 75ms;
 }
-.output-chip:hover { background: var(--bg-surface-hover); }
+
+.output-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-stage-item), var(--hairline-inset), 0 0 0 1.5px var(--action);
+}
+
+.output-dialog button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1.5px var(--action);
+}
+
+@keyframes output-dialog-pop {
+  from {
+    opacity: 0;
+    scale: 0.94;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
 
 .output-dialog[data-slot="dialog-content"] {
   width: min(1200px, 94vw);
@@ -60,46 +98,62 @@
   gap: 0;
   grid-template-rows: auto auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
-  background: var(--bg-surface);
+  background: var(--paper);
   border: 0;
+  border-radius: var(--radius-stage);
+  box-shadow: var(--shadow-modal), var(--hairline-inset);
   overflow: hidden;
   container-type: inline-size;
   transition: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .output-dialog[data-slot="dialog-content"][data-state="open"] {
+    animation: output-dialog-pop 280ms var(--spring);
+  }
 }
 
 .output-dialog:has(.output-expand[aria-pressed="true"]) {
   width: 100vw;
   height: 100vh;
   border-radius: 0;
+  box-shadow: none;
 }
 
 .output-toolbar, .output-actions, .output-title {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
 .output-toolbar {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 12px 16px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
 }
 
 .output-toolbar .output-title {
   min-width: 0;
   flex: 1;
-  gap: 9px;
+  gap: 10px;
   margin: 0 8px 0 4px;
-  font: 600 15px var(--font-display);
+  font: 650 15px var(--font-display);
+  letter-spacing: -0.03em;
+  color: var(--ink);
 }
 
-.output-toolbar svg { flex-shrink: 0; }
+.output-toolbar svg {
+  flex-shrink: 0;
+}
+
 .output-toolbar button, .output-feedback button {
   appearance: none;
   background: transparent;
   border: 0;
   cursor: pointer;
-  color: var(--text-secondary);
-  font: 500 13px var(--font-sans);
+  color: var(--sub);
+  font: 550 13px var(--font-sans);
+  letter-spacing: -0.02em;
 }
 
 .output-toolbar button {
@@ -107,46 +161,83 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 32px;
-  min-height: 32px;
-  border-radius: var(--radius-md);
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: var(--radius-pill);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color 180ms var(--soft),
+    color 180ms var(--soft),
+    box-shadow 220ms var(--soft),
+    filter 180ms var(--soft),
+    transform 280ms var(--spring);
 }
 
-.output-actions button { padding: 0 10px; }
-.output-toolbar button:hover:enabled {
-  color: var(--text-primary);
-  background: var(--bg-surface-hover);
+.output-actions button {
+  padding: 0 12px;
+  border-radius: 12px;
 }
+
+.output-toolbar button:hover:enabled {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.output-toolbar button:active:enabled {
+  transform: scale(0.95, 0.9);
+  transition-duration: 75ms;
+}
+
 .output-toolbar .output-save {
   margin: 0 8px;
-  padding: 0 14px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
   font-weight: 600;
-  color: var(--tactile-primary-fg);
-  background: var(--tactile-primary-bg);
+  letter-spacing: -0.02em;
+  color: var(--text-on-brand);
+  background: var(--action);
+  box-shadow: var(--shadow-stage-item), var(--hairline-inset);
 }
+
 .output-toolbar .output-save:hover:enabled {
-  color: var(--tactile-primary-fg);
-  background: var(--tactile-primary-bg-hover);
+  color: var(--text-on-brand);
+  background: var(--action);
+  filter: brightness(1.06);
 }
+
+.output-toolbar .output-save:focus-visible {
+  box-shadow: var(--shadow-stage-item), var(--hairline-inset), 0 0 0 1.5px var(--paper), 0 0 0 3px var(--action);
+}
+
 .output-toolbar button:disabled {
   cursor: not-allowed;
-  color: var(--text-muted);
-  background: var(--bg-bubble);
+  color: var(--sub);
+  background: var(--faint);
+  opacity: 0.6;
 }
 
 .output-feedback {
-  color: var(--text-secondary);
+  color: var(--sub);
+  background: var(--faint);
   font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   max-height: 20vh;
   overflow: auto;
 }
-.output-feedback p, .output-feedback span:not(:empty) { display: block; margin: 8px 18px; }
+
+.output-feedback p, .output-feedback span:not(:empty) {
+  display: block;
+  margin: 8px 18px;
+}
 
 @container (width < 740px) {
   .output-actions button span { display: none; }
   .output-actions button:not(.output-save) { padding: 0; }
 }
+
 @container (width < 490px) {
   .output-toolbar { flex-wrap: wrap; }
   .output-actions { order: 1; width: 100%; }
@@ -155,19 +246,63 @@
 
 .output-body {
   overflow: auto;
-  background: var(--bg-canvas);
+  background: var(--paper);
+  color: var(--ink);
   min-height: 0;
   font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
-.output-body iframe { display: block; width: 100%; height: 100%; border: 0; background: white; }
-.output-body > p, .output-body .md-content { margin: 32px auto; padding-inline: 24px; max-width: 76ch; }
-.output-body table { width: 100%; border-collapse: collapse; font-size: 13px; }
+
+.output-body iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: white;
+}
+
+.output-body > p, .output-body .md-content {
+  margin: 32px auto;
+  padding-inline: 24px;
+  max-width: 76ch;
+}
+
+.output-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 .output-body :is(td, th) {
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
   text-align: left;
   white-space: pre-wrap;
   min-width: 9ch;
 }
-.output-body th { position: sticky; top: 0; background: var(--bg-sidebar); }
+
+.output-body th {
+  position: sticky;
+  top: 0;
+  background: var(--faint);
+  color: var(--sub);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .output-chip,
+  .output-toolbar button,
+  .output-dialog[data-slot="dialog-content"] {
+    transition: none;
+    animation: none;
+  }
+
+  .output-chip:active,
+  .output-toolbar button:active {
+    transform: none;
+  }
+}

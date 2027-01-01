@@ -1,5 +1,13 @@
 import { useEffect, useRef } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { AlertTriangle, Check, Info, X } from "@/components/icons";
+
+const TOAST_SPRING = {
+  type: "spring" as const,
+  stiffness: 420,
+  damping: 26,
+  mass: 0.75,
+};
 
 export type ToastKind = "success" | "error" | "warning" | "info";
 
@@ -56,7 +64,12 @@ function ToastCard({ toast, onDismiss }: ToastCardProps) {
   const isAlert = toast.kind === "error" || toast.kind === "warning";
 
   return (
-    <div
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: -14, scale: 0.92 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -10, scale: 0.94, transition: { duration: 0.16 } }}
+      transition={TOAST_SPRING}
       className={`toast toast--${toast.kind}`}
       role={isAlert ? "alert" : "status"}
       aria-live={toast.kind === "error" ? "assertive" : "polite"}
@@ -86,11 +99,11 @@ function ToastCard({ toast, onDismiss }: ToastCardProps) {
           <AlertTriangle size={14} strokeWidth={1.5} />
         )}
       </span>
-      <span className="toast__message">{toast.message}</span>
+      <span className="toast__message jx-tabular">{toast.message}</span>
       {toast.action && (
         <button
           type="button"
-          className="toast__action"
+          className="toast__action jelly-pressable"
           onClick={() => {
             toast.action?.onClick();
             onDismiss(toast.id);
@@ -101,13 +114,13 @@ function ToastCard({ toast, onDismiss }: ToastCardProps) {
       )}
       <button
         type="button"
-        className="toast__close"
+        className="toast__close jelly-pressable"
         aria-label="Dismiss notification"
         onClick={() => onDismiss(toast.id)}
       >
         <X size={13} strokeWidth={1.5} aria-hidden="true" />
       </button>
-    </div>
+    </motion.div>
   );
 }
 
@@ -129,13 +142,17 @@ export function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [toasts, onDismiss]);
 
-  if (toasts.length === 0) return null;
-
   return (
-    <div className="toast-viewport" aria-label="Notifications">
-      {toasts.map((item) => (
-        <ToastCard key={item.id} toast={item} onDismiss={onDismiss} />
-      ))}
+    <div
+      className="toast-viewport"
+      aria-label="Notifications"
+      aria-hidden={toasts.length === 0 || undefined}
+    >
+      <AnimatePresence initial={false} mode="popLayout">
+        {toasts.map((item) => (
+          <ToastCard key={item.id} toast={item} onDismiss={onDismiss} />
+        ))}
+      </AnimatePresence>
     </div>
   );
 }

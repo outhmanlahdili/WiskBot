@@ -192,18 +192,18 @@ export function ThinkingStatus({
       {isInteractive ? (
         <button
           type="button"
-          className="thinking-status__trigger"
+          className="thinking-status__trigger jelly-pressable"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
         >
           <Brain size={14} aria-hidden="true" />
-          <span className={active ? "thinking-status__label--shimmer" : undefined}>
+          <span className={active ? "thinking-status__label--shimmer" : "jx-tabular"}>
             {label}
           </span>
           {showElapsed && (
-            <span className="thinking-status__elapsed">· {formatDuration(elapsed)}</span>
+            <span className="thinking-status__elapsed jx-tabular">· {formatDuration(elapsed)}</span>
           )}
-          <span className="thinking-status__chevron" aria-hidden="true">
+          <span className="thinking-status__chevron jelly-spring" aria-hidden="true">
             {expanded ? (
               <ChevronDown size={13} strokeWidth={1.5} />
             ) : (
@@ -216,7 +216,7 @@ export function ThinkingStatus({
           <Brain size={14} aria-hidden="true" />
           <span className="thinking-status__label--shimmer">{label}</span>
           {showElapsed && (
-            <span className="thinking-status__elapsed">· {formatDuration(elapsed)}</span>
+            <span className="thinking-status__elapsed jx-tabular">· {formatDuration(elapsed)}</span>
           )}
         </div>
       )}

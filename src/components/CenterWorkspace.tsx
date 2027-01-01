@@ -9,6 +9,7 @@ import {
   type ReactNode,
   type WheelEvent,
 } from "react";
+import { motion } from "motion/react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -93,6 +94,13 @@ import { deriveWorkingPhase, extractReasoning, ThinkingStatus } from "./Thinking
 import { ToolActivityTicker } from "./ToolActivityTicker";
 import { ToolCallBlock } from "./ToolCallBlock";
 import { useSmoothedStreamText } from "../hooks/useSmoothedStreamText";
+
+const JELLY_SPRING = {
+  type: "spring" as const,
+  stiffness: 420,
+  damping: 26,
+  mass: 0.75,
+};
 
 const COMPOSER_GLASS_OPTICS: GlassOptics = {
   rim: 1.05,
@@ -395,7 +403,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   return (
     <div className={`chat-turn${enterClass}`}>
       {showDivider && (
-        <div className="chat-divider">
+        <div className="chat-divider jx-tabular">
           <span>{formatThreadDivider(msg.created_at)}</span>
         </div>
       )}
@@ -494,7 +502,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
             </div>
           )}
           {msg.reaction && (msg.role === "assistant" ? (
-            <button type="button" className="reaction-pill" aria-label={`Remove your ${msg.reaction} reaction`}
+            <button type="button" className="reaction-pill jelly-pressable" aria-label={`Remove your ${msg.reaction} reaction`}
               onClick={() => void onReact(msg.id, null, msg.room_bot_id)}>
               {msg.reaction}
             </button>
@@ -1070,12 +1078,33 @@ export function CenterWorkspace({
               <div
                 key={tab.id}
                 className={`workspace-tab ${active ? "workspace-tab--active" : ""}`}
+                style={{
+                  position: "relative",
+                  ...(active ? { background: "transparent", boxShadow: "none" } : null),
+                }}
               >
+                {active && (
+                  <motion.span
+                    layoutId="workspace-tab-active"
+                    transition={JELLY_SPRING}
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      borderRadius: "inherit",
+                      background: "var(--paper, var(--bg-surface))",
+                      boxShadow: "var(--shadow-stage-item, none)",
+                      pointerEvents: "none",
+                      zIndex: 0,
+                    }}
+                  />
+                )}
                 <button
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  className="workspace-tab__btn"
+                  className="workspace-tab__btn jelly-pressable"
+                  style={{ position: "relative", zIndex: 1 }}
                   onClick={() => (active ? onToggleInspector() : onSelectBot(tab.id))}
                   title={
                     active
@@ -1096,7 +1125,8 @@ export function CenterWorkspace({
                 {openTabs.length > 1 && (
                   <button
                     type="button"
-                    className="workspace-tab__close"
+                    className="workspace-tab__close jelly-pressable"
+                    style={{ position: "relative", zIndex: 1 }}
                     aria-label={`Close ${tab.name} tab`}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1112,7 +1142,7 @@ export function CenterWorkspace({
 
           <button
             type="button"
-            className="tab-strip__add"
+            className="tab-strip__add jelly-pressable"
             onClick={onOpenNewBot}
             aria-label="New bot"
             title="New bot (Ctrl+N)"
@@ -1132,12 +1162,12 @@ export function CenterWorkspace({
             >
               <Popover.Trigger
                 disabled={hasConfigError}
-                className="topbar-model-btn"
+                className="topbar-model-btn jelly-pressable"
                 title={`${activeProvider} · ${activeModel} (${healthLabel})`}
               >
                 <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
                 <ProviderLogo provider={activeProvider} size={13} />
-                <span className="composer-pill__model-name">{compactModelLabel(activeModel)}</span>
+                <span className="composer-pill__model-name jx-tabular">{compactModelLabel(activeModel)}</span>
                 <span className="topbar-model-btn__provider">
                   {providerLabel(providers, activeProvider)}
                 </span>
@@ -1155,7 +1185,7 @@ export function CenterWorkspace({
                   <div className="model-popover__header">
                     <button
                       type="button"
-                      className="health-pill"
+                      className="health-pill jelly-pressable"
                       onClick={() => void onRefreshProviderHealth()}
                       title={providerHealth?.status_message || "Check provider status"}
                     >
@@ -1164,7 +1194,7 @@ export function CenterWorkspace({
                     </button>
                     <button
                       type="button"
-                      className="quiet-link"
+                      className="quiet-link jelly-pressable"
                       onClick={() => {
                         setModelPopoverOpen(false);
                         onOpenProviderSettings();
@@ -1419,7 +1449,7 @@ export function CenterWorkspace({
                 {members.length > 0 && (
                   <div className="room-welcome__avatars" aria-hidden="true">
                     {members.slice(0, 4).map((m) => (
-                      <span key={m.id} className="room-welcome__avatar-slot">
+                      <span key={m.id} className="room-welcome__avatar-slot jelly-mascot">
                         <BotAvatar
                           avatarId={m.avatar_id}
                           name={m.name}
@@ -1429,7 +1459,7 @@ export function CenterWorkspace({
                       </span>
                     ))}
                     {members.length > 4 && (
-                      <span className="room-welcome__overflow">+{members.length - 4}</span>
+                      <span className="room-welcome__overflow jx-tabular">+{members.length - 4}</span>
                     )}
                   </div>
                 )}
@@ -1487,7 +1517,7 @@ export function CenterWorkspace({
               <div className="empty-stage__hero">
                 <button
                   type="button"
-                  className="empty-stage__avatar-btn"
+                  className="empty-stage__avatar-btn jelly-pressable jelly-mascot"
                   onClick={triggerAvatarGreet}
                   aria-label={`Say hello to ${displayName}`}
                   title={`Say hi to ${displayName}`}
@@ -1537,7 +1567,7 @@ export function CenterWorkspace({
                 <div className="empty-stage__brain-bar" aria-label="Local bot files">
                   <button
                     type="button"
-                    className="brain-chip"
+                    className="brain-chip jelly-pressable"
                     onClick={() => onOpenInspectorTab("skill")}
                   >
                     <FileText size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -1546,7 +1576,7 @@ export function CenterWorkspace({
                   </button>
                   <button
                     type="button"
-                    className="brain-chip"
+                    className="brain-chip jelly-pressable"
                     onClick={() => onOpenInspectorTab("memory")}
                   >
                     <Brain size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -1555,7 +1585,7 @@ export function CenterWorkspace({
                   </button>
                   <button
                     type="button"
-                    className="brain-chip"
+                    className="brain-chip jelly-pressable"
                     onClick={onOpenWorkspaceSettings}
                     title={
                       config?.permissions.sandbox
@@ -1588,7 +1618,7 @@ export function CenterWorkspace({
                       <button
                         key={card.prompt}
                         type="button"
-                        className="starter-card"
+                        className="starter-card jelly-pressable"
                         style={{ animationDelay: `${60 + index * 55}ms` }}
                         disabled={sending || isStreaming}
                         onClick={() => void submitMessage(card.prompt, false)}
@@ -1913,7 +1943,7 @@ export function CenterWorkspace({
                 <button
                   type="button"
                   data-glass-drop="beside"
-                  className={`composer-pill__action ${
+                  className={`composer-pill__action jelly-pressable ${
                     isStreaming
                       ? "composer-pill__action--stop"
                       : canSend

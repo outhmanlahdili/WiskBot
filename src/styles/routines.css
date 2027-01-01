@@ -1,7 +1,7 @@
 .routine-directory {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
+  gap: var(--gap);
   flex: none;
 }
 
@@ -10,24 +10,37 @@
 }
 
 .routine-disclosure {
-  background: var(--bg-surface);
+  background: var(--paper);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-stage-item), var(--hairline-inset);
   overflow-wrap: anywhere;
+  transition:
+    background-color 180ms var(--soft),
+    box-shadow 220ms var(--soft);
+}
+
+.routine-disclosure[open] {
+  box-shadow: var(--shadow-card), var(--hairline-inset);
 }
 
 .routine-disclosure > summary {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto 15px;
   align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 8px 12px;
+  gap: 10px;
+  min-height: 46px;
+  padding: 10px 14px;
   border-radius: inherit;
   list-style: none;
   cursor: pointer;
-  color: var(--text-primary);
+  color: var(--ink);
   font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.02em;
+  transition:
+    background-color 180ms var(--soft),
+    box-shadow 220ms var(--soft),
+    transform 280ms var(--spring);
 }
 
 .routine-disclosure > summary::-webkit-details-marker {
@@ -35,29 +48,52 @@
 }
 
 .routine-disclosure > summary:hover {
-  background: var(--bg-surface-hover);
+  background: var(--hover);
+}
+
+.routine-disclosure > summary:active {
+  transform: scale(0.95, 0.9);
+  transition-duration: 75ms;
 }
 
 .routine-disclosure > summary:focus-visible {
-  outline: 2px solid var(--border-focus);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: 0 0 0 1.5px var(--action);
 }
 
 .routine-disclosure > summary small {
-  color: var(--text-secondary);
+  color: var(--sub);
   font-size: 12px;
   font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 .routine-disclosure > summary > :last-child {
-  color: var(--text-secondary);
+  color: var(--sub);
+  transition:
+    rotate 320ms var(--spring),
+    color 180ms var(--soft);
 }
 
 .routine-disclosure[open] > summary > :last-child {
   rotate: 90deg;
+  color: var(--ink);
 }
 
 .routine-disclosure > .routine-item {
   padding-top: 4px;
   background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .routine-disclosure,
+  .routine-disclosure > summary,
+  .routine-disclosure > summary > :last-child {
+    transition: none;
+  }
+
+  .routine-disclosure > summary:active {
+    transform: none;
+  }
 }

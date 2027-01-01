@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { motion } from "motion/react";
 import {
   AlertTriangle,
   ChevronRight,
@@ -127,7 +128,10 @@ export function InlineErrorCard({
   const hasSeparateDetails = trimmedMsg.length > 0 && trimmedMsg !== classified.guidance;
 
   return (
-    <section
+    <motion.section
+      initial={{ opacity: 0, y: 6, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ type: "spring", stiffness: 420, damping: 26, mass: 0.75 }}
       role="alert"
       className="inline-error-card"
       data-tone={classified.tone}
@@ -148,7 +152,7 @@ export function InlineErrorCard({
         {hasSeparateDetails && (
           <button
             type="button"
-            className="inline-error-card__details-toggle"
+            className="inline-error-card__details-toggle jelly-pressable"
             aria-expanded={showDetails}
             onClick={() => setShowDetails((prev) => !prev)}
           >
@@ -156,14 +160,14 @@ export function InlineErrorCard({
             <ChevronRight
               size={12}
               strokeWidth={1.5}
-              className={showDetails ? "inline-error-card__chev--open" : undefined}
+              className={`jelly-spring${showDetails ? " inline-error-card__chev--open" : ""}`}
               aria-hidden="true"
             />
           </button>
         )}
         <button
           type="button"
-          className="inline-error-card__close"
+          className="inline-error-card__close jelly-pressable"
           onClick={onDismiss}
           aria-label="Dismiss error"
           title="Dismiss"
@@ -200,7 +204,7 @@ export function InlineErrorCard({
       <div className="inline-error-card__actions">
         {onSwitchModel && <button
           type="button"
-          className="inline-error-card__link"
+          className="inline-error-card__link jelly-pressable"
           aria-expanded={showPicker}
           onClick={() => setShowPicker(open => !open)}
         >
@@ -208,7 +212,7 @@ export function InlineErrorCard({
         </button>}
         {(showDetails || !hasSeparateDetails || classified.title === "API key required") && <button
           type="button"
-          className="inline-error-card__link"
+          className="inline-error-card__link jelly-pressable"
           onClick={onOpenProviderSettings}
         >
           <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -217,7 +221,7 @@ export function InlineErrorCard({
         {canRetry && (
           <button
             type="button"
-            className="inline-error-card__retry"
+            className="inline-error-card__retry jelly-pressable"
             disabled={busy}
             onClick={onRetry}
           >
@@ -232,6 +236,6 @@ export function InlineErrorCard({
           <code>{trimmedMsg}</code>
         </pre>
       )}
-    </section>
+    </motion.section>
   );
 }

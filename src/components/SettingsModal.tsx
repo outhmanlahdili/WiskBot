@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import { DesktopSettingsGroup } from "./DesktopSettingsGroup";
 import {
   AlertTriangle,
@@ -83,6 +84,13 @@ const NAV_GROUP_LABELS: Record<SettingsNavGroup, string> = {
   workspace: "Workspace",
   bots: "Your bots",
   app: "This app",
+};
+
+const JELLY_SPRING = {
+  type: "spring" as const,
+  stiffness: 420,
+  damping: 26,
+  mass: 0.75,
 };
 
 interface SettingsModalProps {
@@ -673,7 +681,7 @@ export function SettingsModal({
       >
         <button
           type="button"
-          className="provider-acc-trigger"
+          className="provider-acc-trigger jelly-pressable"
           aria-expanded={isExpanded}
           onClick={() => setExpandedProvider(isExpanded ? null : item.provider)}
         >
@@ -686,7 +694,7 @@ export function SettingsModal({
           </span>
 
           <span className="provider-acc-trigger__right">
-            <span className={`provider-state provider-state--${statusKind}`}>
+            <span className={`provider-state provider-state--${statusKind} jx-tabular`}>
               {showStatusDot && <span className="provider-state__dot" aria-hidden="true" />}
               <span>{statusText}</span>
             </span>
@@ -957,7 +965,7 @@ export function SettingsModal({
               {navSearch ? (
                 <button
                   type="button"
-                  className="settings-search-box__clear"
+                  className="settings-search-box__clear jelly-pressable"
                   onClick={() => setNavSearch("")}
                   aria-label="Clear search"
                 >
@@ -1000,17 +1008,43 @@ export function SettingsModal({
                         aria-selected={active}
                         aria-controls={`settings-panel-${item.id}`}
                         tabIndex={active ? 0 : -1}
-                        className={`settings-nav-item ${active ? "settings-nav-item--active" : ""}`}
+                        className={`settings-nav-item jelly-pressable ${active ? "settings-nav-item--active" : ""}`}
+                        style={{
+                          position: "relative",
+                          ...(active ? { background: "transparent", boxShadow: "none" } : null),
+                        }}
                         onClick={() => setSection(item.id)}
                         onKeyDown={(e) => handleNavKeyDown(e, idx)}
                       >
+                        {active && (
+                          <motion.span
+                            layoutId="settings-nav-active"
+                            transition={JELLY_SPRING}
+                            aria-hidden="true"
+                            style={{
+                              position: "absolute",
+                              inset: 0,
+                              borderRadius: "inherit",
+                              background: "var(--hover, var(--bg-surface-active))",
+                              boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
+                              pointerEvents: "none",
+                              zIndex: 0,
+                            }}
+                          />
+                        )}
                         <Icon
                           size={16}
                           strokeWidth={1.5}
                           aria-hidden="true"
                           className="settings-nav-item__icon"
+                          style={{ position: "relative", zIndex: 1 }}
                         />
-                        <span className="settings-nav-item__label">{item.label}</span>
+                        <span
+                          className="settings-nav-item__label"
+                          style={{ position: "relative", zIndex: 1 }}
+                        >
+                          {item.label}
+                        </span>
                       </button>
                     </div>
                   );
@@ -1506,7 +1540,7 @@ export function SettingsModal({
                                 />
                                 <span>{daemonOnline ? "Running" : "Stopped"}</span>
                               </span>
-                              <span className="settings-daemon-banner__meta">
+                              <span className="settings-daemon-banner__meta jx-tabular">
                                 {daemonOnline && daemonStatus
                                   ? `127.0.0.1:${daemonStatus.port} · Up ${formatUptime(daemonStatus.uptime_secs)} · ${daemonStatus.active_bots.length} ${daemonStatus.active_bots.length === 1 ? "bot" : "bots"} · ${daemonStatus.total_pending_approvals} queued`
                                   : "Start to run routines for bots set to 24/7 Daemon"}
@@ -2052,7 +2086,7 @@ export function SettingsModal({
                       <div className="settings-card">
                         <div className="settings-row">
                           <span className="settings-row__label">Version</span>
-                          <span className="settings-row__value">v0.1.0</span>
+                          <span className="settings-row__value jx-tabular">v0.1.0</span>
                         </div>
                         <div className="settings-row">
                           <span className="settings-row__label">Architecture</span>

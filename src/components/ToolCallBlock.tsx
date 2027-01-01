@@ -874,7 +874,7 @@ export function ToolCallBlock({
     >
       <button
         type="button"
-        className="tool-event__trigger"
+        className="tool-event__trigger jelly-pressable"
         aria-expanded={hasBody ? open : undefined}
         disabled={!hasBody}
         onClick={toggleOpen}
@@ -882,12 +882,12 @@ export function ToolCallBlock({
         <Icon size={14} strokeWidth={1.5} className="tool-event__icon" aria-hidden="true" />
         <span className="tool-event__verb">{meta.verb}</span>
         {meta.target && (
-          <span className="tool-event__target" title={meta.target}>
+          <span className="tool-event__target jx-tabular" title={meta.target}>
             {meta.target}
           </span>
         )}
         {meta.statusTail && (
-          <span className={`tool-event__status tool-event__status--${meta.tone}`}>
+          <span className={`tool-event__status tool-event__status--${meta.tone} jx-tabular`}>
             · {meta.statusTail}
           </span>
         )}
@@ -895,7 +895,7 @@ export function ToolCallBlock({
           <ChevronRight
             size={13}
             strokeWidth={1.5}
-            className="tool-event__chevron"
+            className="tool-event__chevron jelly-spring"
             aria-hidden="true"
           />
         )}
@@ -916,7 +916,7 @@ export function ToolCallBlock({
                 {copyValue && (
                   <button
                     type="button"
-                    className="tool-event__icon-btn"
+                    className="tool-event__icon-btn jelly-pressable"
                     onClick={handleCopy}
                     aria-label={copied ? "Copied" : "Copy error details"}
                     title={copied ? "Copied" : "Copy"}
@@ -933,7 +933,7 @@ export function ToolCallBlock({
                 <div className="tool-event__notice-actions">
                   <button
                     type="button"
-                    className="tool-event__inline-btn"
+                    className="tool-event__inline-btn jelly-pressable"
                     onClick={actionHandler}
                   >
                     <ActionIcon size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -949,7 +949,7 @@ export function ToolCallBlock({
                 <div className="tool-event__notice-actions">
                   <button
                     type="button"
-                    className="tool-event__inline-btn"
+                    className="tool-event__inline-btn jelly-pressable"
                     onClick={onOpenMemory}
                   >
                     <Brain size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -973,7 +973,7 @@ export function ToolCallBlock({
                         <>
                           <button
                             type="button"
-                            className="tool-event__inline-btn"
+                            className="tool-event__inline-btn jelly-pressable"
                             onClick={() => {
                               setOpenErr("");
                               void openWorkspacePath(botId, meta.target!, false).catch((err) =>
@@ -986,7 +986,7 @@ export function ToolCallBlock({
                           </button>
                           <button
                             type="button"
-                            className="tool-event__inline-btn"
+                            className="tool-event__inline-btn jelly-pressable"
                             onClick={() => {
                               setOpenErr("");
                               void openWorkspacePath(botId, meta.target!, true).catch((err) =>
@@ -1003,7 +1003,7 @@ export function ToolCallBlock({
                     {copyValue && (
                       <button
                         type="button"
-                        className="tool-event__icon-btn"
+                        className="tool-event__icon-btn jelly-pressable"
                         onClick={handleCopy}
                         aria-label={copied ? "Copied" : "Copy output"}
                         title={copied ? "Copied" : "Copy"}

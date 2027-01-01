@@ -1,8 +1,12 @@
 :root {
   color-scheme: light;
 
+  /* Typography — strict 2-font rule (bundled @fontsource-variable, CSP font-src 'self' data:) */
   --font-display: "Figtree Variable", "Figtree", sans-serif;
   --font-sans: "Inter Variable", "Inter", sans-serif;
+  --tracking-tight: -0.02em;
+  --tracking-heading: -0.03em;
+  --tracking-display: -0.043em;
 
   /* WiskBot Brand Accents */
   --brand-forest: #063d00;
@@ -12,38 +16,53 @@
   --brand-emerald-ink: #2a6925;
   --brand-emerald-soft: rgba(77, 159, 70, 0.12);
 
-  /* Light Neutral Ramp — Crisp Neutral Paper */
+  /* Single-line brand override point (Made of Jelly reference accent: #ff466a) */
+  --action: var(--brand-forest);
+
+  /* Made of Jelly Pure Neutral Ramp — Light */
+  --paper: #ffffff;
+  --ink: #1c1c21;
+  --sub: #73737c;
+  --faint: #f6f6f7;
+  --hover: #f2f2f4;
+  --line: #ededf0;
+  --control-gray: color-mix(in srgb, var(--ink) 5%, var(--paper));
+  --jelly-fill: var(--paper);
+  --jelly-ink: var(--ink);
+  --jelly-hover: var(--paper);
+
+  /* Light Neutral Ramp — Legacy Semantic Aliases */
   --bg-rail: #ebebed;
   --bg-sidebar: #f4f4f6;
-  --bg-canvas: #ffffff;
+  --bg-canvas: var(--paper);
   --bg-inspector: #f4f4f6;
-  --bg-surface: #ffffff;
-  --bg-bubble: #f2f2f4;
+  --bg-surface: var(--paper);
+  --bg-bubble: var(--hover);
   --bg-surface-hover: #e9e9ec;
   --bg-surface-active: #e0e0e4;
-  --bg-input: #ffffff;
+  --bg-input: var(--paper);
   --bg-code: #f0f0f2;
   --bg-code-inset: #e8e8eb;
-  --code-inset-border: rgba(24, 24, 27, 0.08);
+  --code-inset-border: rgba(28, 28, 33, 0.08);
 
-  --bg-card-subtle: rgba(24, 24, 27, 0.028);
-  --bg-card-hover: rgba(24, 24, 27, 0.05);
-  --bg-control-active: rgba(24, 24, 27, 0.075);
-  --bg-pill-subtle: rgba(24, 24, 27, 0.04);
-  --bg-pill-hover: rgba(24, 24, 27, 0.065);
-  --focus-ring-soft: rgba(57, 129, 51, 0.16);
+  --bg-card-subtle: rgba(28, 28, 33, 0.028);
+  --bg-card-hover: rgba(28, 28, 33, 0.05);
+  --bg-control-active: rgba(28, 28, 33, 0.075);
+  --bg-pill-subtle: rgba(28, 28, 33, 0.04);
+  --bg-pill-hover: rgba(28, 28, 33, 0.065);
+  --focus-ring-soft: color-mix(in srgb, var(--action) 16%, transparent);
 
-  --text-primary: #141416;
+  --text-primary: var(--ink);
   --text-secondary: #48484e;
-  --text-muted: #5e5e66;
+  --text-muted: var(--sub);
   --text-on-brand: #ffffff;
 
-  --border-subtle: rgba(24, 24, 27, 0.08);
-  --border-strong: rgba(24, 24, 27, 0.15);
-  --border-focus: #398133;
+  --border-subtle: var(--line);
+  --border-strong: rgba(28, 28, 33, 0.14);
+  --border-focus: var(--action);
 
   --thinking-base: var(--text-secondary);
-  --thinking-sheen: #141416;
+  --thinking-sheen: var(--ink);
 
   /* Syntax Highlighting — Light (on --bg-code / --bg-code-inset) */
   --syntax-comment: #5e5e66;
@@ -73,19 +92,28 @@
   --toast-bg: linear-gradient(180deg, #ffffff 0%, #f7f7f8 100%);
   --toast-success-bg: var(--toast-bg);
   --toast-error-bg: var(--toast-bg);
-  --toast-rim: rgba(24, 24, 27, 0.11);
-  --toast-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), inset 0 -1px 0 rgba(24, 24, 27, 0.05), 0 8px 24px rgba(14, 14, 16, 0.12), 0 2px 6px rgba(14, 14, 16, 0.06);
+  --toast-rim: rgba(28, 28, 33, 0.08);
+  --toast-shadow: var(--shadow-popover), var(--hairline-inset);
   --popup-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --overlay-backdrop: rgba(14, 14, 16, 0.42);
+  --overlay-backdrop: rgba(14, 16, 24, 0.52);
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-panel: 16px;
+  /* Spatial Rhythm & Concentric Radii */
+  --gap: 12px;
+  --edge: clamp(16px, 1.55vw, 34px);
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-stage: 28px;
+  --radius-panel: 20px;
   --radius-pill: 999px;
 
-  --shadow-modal: 0 16px 40px rgba(14, 14, 16, 0.12), 0 2px 8px rgba(14, 14, 16, 0.04);
-  --shadow-toast: 0 8px 24px rgba(14, 14, 16, 0.10), 0 1px 3px rgba(14, 14, 16, 0.05);
+  /* Elevation & Hairline — Light */
+  --hairline-inset: inset 0 0 0 1px rgba(28, 28, 33, 0.06);
+  --shadow-stage-item: 0 1px 2px rgba(20, 20, 24, 0.04), 0 4px 12px -4px rgba(20, 20, 24, 0.06);
+  --shadow-card: 0 1px 2px rgba(20, 20, 24, 0.04), 0 8px 20px -8px rgba(20, 20, 24, 0.08);
+  --shadow-popover: 0 4px 12px -2px rgba(20, 20, 24, 0.08), 0 16px 36px -8px rgba(20, 20, 24, 0.14);
+  --shadow-modal: 0 8px 24px -4px rgba(14, 16, 24, 0.10), 0 28px 64px -12px rgba(14, 16, 24, 0.18);
+  --shadow-toast: var(--shadow-popover);
 
   /* Tactile Bevel & Emboss — Light (Matte-Satin Paper) */
   --tactile-track-bg: #e8e8eb;
@@ -114,7 +142,12 @@
   --tactile-danger-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 -1px 0 rgba(180, 35, 24, 0.08), 0 1px 2px rgba(180, 35, 24, 0.08);
   --tactile-danger-shadow-pressed: inset 0 1px 2px rgba(180, 35, 24, 0.14);
 
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Made of Jelly Motion Curves */
+  --spring: cubic-bezier(0.2, 1.38, 0.35, 1);
+  --soft: cubic-bezier(0.22, 0.82, 0.26, 1);
+  --snap: cubic-bezier(0.25, 1.32, 0.35, 1);
+  --spring-linear: linear(0 0%, 0.25 7%, 0.72 16%, 1.03 26%, 1.145 35%, 1.09 45%, 0.984 61%, 0.975 69%, 1.005 87%, 1 100%);
+  --ease-out: var(--soft);
 }
 
 :root[data-theme="dark"] {
@@ -127,15 +160,30 @@
   --brand-emerald-ink: #5cc26c;
   --brand-emerald-soft: rgba(92, 194, 108, 0.14);
 
-  /* Dark Neutral Ramp — Pure Charcoal / Graphite */
+  /* Single-line brand override point (Dark mode accent) */
+  --action: var(--brand-emerald);
+
+  /* Made of Jelly Pure Neutral Ramp — Dark */
+  --paper: #121214;
+  --ink: #fafafa;
+  --sub: #abaab2;
+  --faint: #202023;
+  --hover: #252529;
+  --line: #303034;
+  --control-gray: color-mix(in srgb, var(--ink) 5%, var(--paper));
+  --jelly-fill: var(--paper);
+  --jelly-ink: var(--ink);
+  --jelly-hover: var(--paper);
+
+  /* Dark Neutral Ramp — Legacy Semantic Aliases */
   --bg-rail: #09090a;
   --bg-sidebar: #0e0e0f;
-  --bg-canvas: #111113;
+  --bg-canvas: var(--paper);
   --bg-inspector: #0e0e0f;
   --bg-surface: #151517;
-  --bg-bubble: #1a1a1d;
-  --bg-surface-hover: #202024;
-  --bg-surface-active: #27272c;
+  --bg-bubble: var(--faint);
+  --bg-surface-hover: var(--hover);
+  --bg-surface-active: #2c2c31;
   --bg-input: #131315;
   --bg-code: #0b0b0c;
   --bg-code-inset: #111113;
@@ -146,20 +194,20 @@
   --bg-control-active: rgba(255, 255, 255, 0.085);
   --bg-pill-subtle: rgba(255, 255, 255, 0.045);
   --bg-pill-hover: rgba(255, 255, 255, 0.075);
-  --focus-ring-soft: rgba(92, 194, 108, 0.18);
+  --focus-ring-soft: color-mix(in srgb, var(--action) 18%, transparent);
   --glass-composer-tint: #151517;
 
-  --text-primary: #f0f0f2;
-  --text-secondary: #a8a8b0;
+  --text-primary: var(--ink);
+  --text-secondary: var(--sub);
   --text-muted: #8f8f99;
   --text-on-brand: #091408;
 
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --border-focus: #5cc26c;
+  --border-subtle: var(--line);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-focus: var(--action);
 
   --thinking-base: var(--text-secondary);
-  --thinking-sheen: #f0f0f2;
+  --thinking-sheen: var(--ink);
 
   /* Syntax Highlighting — Dark (on --bg-code / --bg-code-inset) */
   --syntax-comment: #808088;
@@ -189,13 +237,17 @@
   --toast-bg: linear-gradient(180deg, #1d1d20 0%, #161618 100%);
   --toast-success-bg: var(--toast-bg);
   --toast-error-bg: var(--toast-bg);
-  --toast-rim: rgba(255, 255, 255, 0.13);
-  --toast-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.56), 0 2px 6px rgba(0, 0, 0, 0.36);
+  --toast-rim: rgba(255, 255, 255, 0.12);
+  --toast-shadow: var(--shadow-popover), var(--hairline-inset);
   --popup-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  --overlay-backdrop: rgba(0, 0, 0, 0.64);
 
-  --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-toast: 0 12px 28px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  /* Elevation & Hairline — Dark */
+  --hairline-inset: inset 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-stage-item: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 16px -4px rgba(0, 0, 0, 0.38);
+  --shadow-card: 0 2px 4px rgba(0, 0, 0, 0.36), 0 10px 24px -8px rgba(0, 0, 0, 0.48);
+  --shadow-popover: 0 6px 16px -2px rgba(0, 0, 0, 0.48), 0 20px 44px -8px rgba(0, 0, 0, 0.62);
+  --shadow-modal: 0 12px 28px -4px rgba(0, 0, 0, 0.56), 0 32px 72px -12px rgba(0, 0, 0, 0.72);
+  --shadow-toast: var(--shadow-popover);
 
   /* Tactile Bevel & Emboss — Dark (Matte-Satin Graphite) */
   --tactile-track-bg: #0b0b0d;
@@ -223,4 +275,70 @@
   --tactile-danger-bg-hover: linear-gradient(180deg, rgba(229, 72, 77, 0.29) 0%, rgba(229, 72, 77, 0.18) 100%);
   --tactile-danger-shadow: inset 0 1px 0 rgba(255, 185, 185, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.35);
   --tactile-danger-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.42);
+}
+
+/* Made of Jelly Motion & Typographic Utilities */
+.jelly-spring {
+  transition-timing-function: var(--spring);
+  transition-duration: 380ms;
+  transition-property: transform, opacity, background-color, box-shadow, color, border-color;
+}
+
+.jelly-snap {
+  transition-timing-function: var(--snap);
+  transition-duration: 240ms;
+  transition-property: transform, opacity, background-color, box-shadow, color, border-color;
+}
+
+.jelly-pressable {
+  transition:
+    transform 320ms var(--spring),
+    background-color 180ms var(--soft),
+    box-shadow 220ms var(--soft),
+    color 160ms var(--soft),
+    opacity 160ms var(--soft);
+  transform-origin: center center;
+}
+
+.jelly-pressable:active:not(:disabled) {
+  transform: scale(0.95, 0.9);
+  transition-duration: 75ms;
+  transition-timing-function: var(--soft);
+}
+
+.jelly-mascot {
+  transition: transform 420ms var(--spring);
+  transform-origin: center bottom;
+  will-change: transform;
+}
+
+.jelly-mascot:hover {
+  transform: translateY(-2px) scale(1.06, 0.96);
+}
+
+.jelly-mascot:active {
+  transform: scale(0.94, 0.88);
+  transition-duration: 75ms;
+  transition-timing-function: var(--soft);
+}
+
+.jx-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .jelly-pressable:active:not(:disabled),
+  .jelly-mascot:hover,
+  .jelly-mascot:active {
+    transform: none !important;
+  }
 }

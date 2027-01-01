@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { motion } from "motion/react";
 import {
   Brain,
   Check,
@@ -441,7 +442,10 @@ export function ApprovalCard({
   }
 
   return (
-    <section
+    <motion.section
+      initial={{ opacity: 0, y: 8, scale: 0.97 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ type: "spring", stiffness: 420, damping: 26, mass: 0.75 }}
       role="group"
       aria-label={`${meta.label} approval request`}
       aria-busy={submitting}
@@ -461,7 +465,7 @@ export function ApprovalCard({
           <div className="approval-card__heading">
             <span className="approval-card__title">{meta.label}</span>
             {sourceLabel && (
-              <span className="approval-card__subtitle" title={sourceLabel}>
+              <span className="approval-card__subtitle jx-tabular" title={sourceLabel}>
                 {sourceLabel}
               </span>
             )}
@@ -469,14 +473,14 @@ export function ApprovalCard({
         </div>
 
         <div className="approval-card__head-actions">
-          <span className={`approval-card__risk approval-card__risk--${riskTone}`}>
+          <span className={`approval-card__risk approval-card__risk--${riskTone} jx-tabular`}>
             {isHigh && <ShieldAlert size={14} aria-hidden="true" />}
             {riskLabel}
           </span>
           {copyValue && (
             <button
               type="button"
-              className="approval-card__copy-btn"
+              className="approval-card__copy-btn jelly-pressable"
               onClick={handleCopy}
               aria-label={copied ? "Copied" : "Copy action preview"}
               title={copied ? "Copied" : "Copy preview"}
@@ -554,6 +558,7 @@ export function ApprovalCard({
               type="button"
               size="sm"
               variant="ghost"
+              className="jelly-pressable"
               disabled={submitting}
               onClick={() =>
                 void onDecide(request.request_id, request.bot_id, "allow_session")
@@ -566,6 +571,7 @@ export function ApprovalCard({
               type="button"
               size="sm"
               variant="ghost"
+              className="jelly-pressable"
               disabled={submitting}
               title="Auto-allows non-sensitive code edits in this folder for the current turn only. Shell commands always ask."
               onClick={() =>
@@ -584,12 +590,13 @@ export function ApprovalCard({
             type="button"
             size="md"
             variant="secondary"
+            className="jelly-pressable"
             disabled={submitting}
             aria-keyshortcuts="Escape"
             onClick={() => void onDecide(request.request_id, request.bot_id, "deny")}
           >
             <span>Reject</span>
-            <kbd className="approval-card__kbd" aria-hidden="true">
+            <kbd className="approval-card__kbd jx-tabular" aria-hidden="true">
               Esc
             </kbd>
           </Button>
@@ -598,6 +605,7 @@ export function ApprovalCard({
             type="button"
             size="md"
             variant="primary"
+            className="jelly-pressable"
             loading={submitting}
             aria-keyshortcuts="Control+Enter Meta+Enter"
             onClick={() =>
@@ -607,7 +615,7 @@ export function ApprovalCard({
             <span>{submitting ? meta.submittingLabel : meta.approveLabel}</span>
             {!submitting && (
               <kbd
-                className="approval-card__kbd"
+                className="approval-card__kbd jx-tabular"
                 aria-hidden="true"
               >
                 {modKey}&thinsp;↵
@@ -616,6 +624,6 @@ export function ApprovalCard({
           </Button>
         </div>
       </footer>
-    </section>
+    </motion.section>
   );
 }
