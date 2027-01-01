@@ -29,9 +29,9 @@ function RailActivePill() {
       style={{
         position: "absolute",
         inset: 0,
-        borderRadius: "inherit",
-        background: "var(--hover, var(--bg-surface-active))",
-        boxShadow: "var(--shadow-stage-item, none)",
+        borderRadius: "999px",
+        background: "var(--control-gray, var(--hover))",
+        boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
         pointerEvents: "none",
         zIndex: 0,
       }}
@@ -84,6 +84,7 @@ export function IconRail({
               <button
                 type="button"
                 className="icon-rail__brand jelly-pressable jelly-mascot"
+                style={{ position: "relative", borderRadius: "999px" }}
                 onClick={onToggleSidebar}
                 aria-label={sidebarOpen ? "Hide bot sidebar" : "Show bot sidebar"}
                 aria-pressed={sidebarOpen}
@@ -95,6 +96,32 @@ export function IconRail({
                   mood={pendingCount > 0 ? "approval" : "idle"}
                   decorative
                 />
+                {pendingCount > 0 && (
+                  <span
+                    className="jx-badge-action jx-mono jx-tabular"
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      top: -2,
+                      right: -2,
+                      minWidth: 16,
+                      height: 16,
+                      padding: "0 4px",
+                      fontSize: 10,
+                      lineHeight: "16px",
+                      fontWeight: 700,
+                      borderRadius: "999px",
+                      background: "var(--action, #ff466a)",
+                      color: "var(--action-ink, #ffffff)",
+                      boxShadow: "0 0 0 2px var(--paper, #ffffff)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {pendingCount > 9 ? "9+" : pendingCount}
+                  </span>
+                )}
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">
@@ -187,6 +214,7 @@ export function IconRail({
             <button
               type="button"
               className="rail-btn jelly-pressable"
+              style={{ borderRadius: "999px" }}
               onClick={onToggleTheme}
               aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
             >

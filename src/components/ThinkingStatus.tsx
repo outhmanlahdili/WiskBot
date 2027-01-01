@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
-import { Brain, ChevronDown, ChevronRight } from "@/components/icons";
+import { AnimatePresence, motion } from "motion/react";
+import { Brain, ChevronRight } from "@/components/icons";
 import type { ToolCallRecord } from "@/types/bot";
+
+const FOLD_SPRING = { type: "spring", stiffness: 420, damping: 32, mass: 0.72 } as const;
+const CHEVRON_SPRING = { type: "spring", stiffness: 460, damping: 28, mass: 0.65 } as const;
 
 export interface ExtractedReasoning {
   reasoning: string;
@@ -195,37 +199,142 @@ export function ThinkingStatus({
           className="thinking-status__trigger jelly-pressable"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "5px 10px 5px 8px",
+            borderRadius: 999,
+            background: "var(--faint)",
+            boxShadow: "var(--hairline-inset)",
+            fontWeight: 560,
+            letterSpacing: "-0.02em",
+          }}
         >
+          {active && (
+            <motion.span
+              aria-hidden="true"
+              animate={{ opacity: [1, 0.35, 1], scale: [1, 0.82, 1] }}
+              transition={{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                background: "var(--action)",
+                flexShrink: 0,
+              }}
+            />
+          )}
           <Brain size={14} aria-hidden="true" />
           <span className={active ? "thinking-status__label--shimmer" : "jx-tabular"}>
             {label}
           </span>
           {showElapsed && (
-            <span className="thinking-status__elapsed jx-tabular">· {formatDuration(elapsed)}</span>
+            <span
+              className="thinking-status__elapsed jx-mono jx-tabular"
+              style={{
+                fontFamily: "var(--font-mono)",
+                fontVariantNumeric: "tabular-nums",
+                fontSize: 11,
+                padding: "1px 7px",
+                borderRadius: 999,
+                background: "var(--paper)",
+                color: "var(--sub)",
+              }}
+            >
+              {formatDuration(elapsed)}
+            </span>
           )}
-          <span className="thinking-status__chevron jelly-spring" aria-hidden="true">
-            {expanded ? (
-              <ChevronDown size={13} strokeWidth={1.5} />
-            ) : (
-              <ChevronRight size={13} strokeWidth={1.5} />
-            )}
-          </span>
+          <motion.span
+            className="thinking-status__chevron"
+            animate={{ rotate: expanded ? 90 : 0 }}
+            transition={CHEVRON_SPRING}
+            aria-hidden="true"
+            style={{ display: "inline-flex", alignItems: "center" }}
+          >
+            <ChevronRight size={13} strokeWidth={1.6} />
+          </motion.span>
         </button>
       ) : (
-        <div className="thinking-status__row" role="status" aria-live="polite">
+        <div
+          className="thinking-status__row"
+          role="status"
+          aria-live="polite"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "5px 12px 5px 10px",
+            borderRadius: 999,
+            background: "var(--faint)",
+            boxShadow: "var(--hairline-inset)",
+            fontWeight: 560,
+            letterSpacing: "-0.02em",
+          }}
+        >
+          {active && (
+            <motion.span
+              aria-hidden="true"
+              animate={{ opacity: [1, 0.35, 1], scale: [1, 0.82, 1] }}
+              transition={{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                background: "var(--action)",
+                flexShrink: 0,
+              }}
+            />
+          )}
           <Brain size={14} aria-hidden="true" />
           <span className="thinking-status__label--shimmer">{label}</span>
           {showElapsed && (
-            <span className="thinking-status__elapsed jx-tabular">· {formatDuration(elapsed)}</span>
+            <span
+              className="thinking-status__elapsed jx-mono jx-tabular"
+              style={{
+                fontFamily: "var(--font-mono)",
+                fontVariantNumeric: "tabular-nums",
+                fontSize: 11,
+                padding: "1px 7px",
+                borderRadius: 999,
+                background: "var(--paper)",
+                color: "var(--sub)",
+              }}
+            >
+              {formatDuration(elapsed)}
+            </span>
           )}
         </div>
       )}
 
-      {showTrace && (
-        <div className="thinking-status__trace" role="region" aria-label="Reasoning trace">
-          {reasoning}
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {showTrace && (
+          <motion.div
+            key="thinking-fold"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={FOLD_SPRING}
+            style={{ overflow: "hidden" }}
+          >
+            <div
+              className="thinking-status__trace jx-mono"
+              role="region"
+              aria-label="Reasoning trace"
+              style={{
+                fontFamily: "var(--font-mono)",
+                marginTop: 8,
+                borderRadius: 16,
+                background: "var(--faint)",
+                boxShadow: "var(--hairline-inset)",
+                padding: "10px 14px",
+              }}
+            >
+              {reasoning}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

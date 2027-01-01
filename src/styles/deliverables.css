@@ -21,13 +21,13 @@
   gap: 10px;
   padding: 10px 12px 10px 14px;
   border-radius: var(--radius-md);
-  background: var(--paper);
+  background: var(--faint);
   color: var(--ink);
   font-weight: 600;
   letter-spacing: -0.02em;
   max-width: 100%;
   cursor: pointer;
-  box-shadow: var(--shadow-stage-item), var(--hairline-inset);
+  box-shadow: var(--hairline-inset);
   transition:
     background-color 180ms var(--soft),
     box-shadow 220ms var(--soft),
@@ -42,26 +42,28 @@
   margin-left: auto;
   padding: 5px 12px;
   border-radius: var(--radius-pill);
-  background: var(--control-gray);
+  background: var(--paper);
   color: var(--ink);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 600;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-stage-item), var(--hairline-inset);
 }
 
 .output-chip small {
   max-width: 35%;
   color: var(--sub);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   font-weight: 500;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
 
 .output-chip:hover {
-  background: var(--faint);
-  box-shadow: var(--shadow-card), var(--hairline-inset);
+  background: var(--paper);
+  box-shadow: var(--shadow-stage-item), var(--hairline-inset);
 }
 
 .output-chip:active {
@@ -129,7 +131,7 @@
 .output-toolbar {
   padding: 12px 16px;
   background: var(--paper);
-  border-bottom: 1px solid var(--line);
+  border: 0;
 }
 
 .output-toolbar .output-title {
@@ -169,7 +171,6 @@
     background-color 180ms var(--soft),
     color 180ms var(--soft),
     box-shadow 220ms var(--soft),
-    filter 180ms var(--soft),
     transform 280ms var(--spring);
 }
 
@@ -194,19 +195,18 @@
   border-radius: var(--radius-pill);
   font-weight: 600;
   letter-spacing: -0.02em;
-  color: var(--text-on-brand);
+  color: var(--action-ink);
   background: var(--action);
-  box-shadow: var(--shadow-stage-item), var(--hairline-inset);
+  box-shadow: var(--shadow-stage-item);
 }
 
 .output-toolbar .output-save:hover:enabled {
-  color: var(--text-on-brand);
-  background: var(--action);
-  filter: brightness(1.06);
+  color: var(--action-ink);
+  background: var(--action-hover);
 }
 
 .output-toolbar .output-save:focus-visible {
-  box-shadow: var(--shadow-stage-item), var(--hairline-inset), 0 0 0 1.5px var(--paper), 0 0 0 3px var(--action);
+  box-shadow: var(--shadow-stage-item), 0 0 0 1.5px var(--paper), 0 0 0 3px var(--action);
 }
 
 .output-toolbar button:disabled {
@@ -226,11 +226,17 @@
   overflow-wrap: anywhere;
   max-height: 20vh;
   overflow: auto;
+  margin: 0 12px;
+  border-radius: var(--radius-md);
+}
+
+.output-feedback code {
+  font-family: var(--font-mono);
 }
 
 .output-feedback p, .output-feedback span:not(:empty) {
   display: block;
-  margin: 8px 18px;
+  margin: 8px 16px;
 }
 
 @container (width < 740px) {
@@ -246,13 +252,22 @@
 
 .output-body {
   overflow: auto;
-  background: var(--paper);
+  background: var(--faint);
   color: var(--ink);
   min-height: 0;
+  margin: 0 12px 12px;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--hairline-inset);
   font-size: 14px;
   font-weight: 500;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
+}
+
+.output-dialog:has(.output-expand[aria-pressed="true"]) .output-body {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .output-body iframe {
@@ -272,7 +287,8 @@
 .output-body table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -284,13 +300,17 @@
   min-width: 9ch;
 }
 
+.output-body tr:last-child td {
+  border-bottom: 0;
+}
+
 .output-body th {
   position: sticky;
   top: 0;
-  background: var(--faint);
+  background: var(--paper);
   color: var(--sub);
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 
 @media (prefers-reduced-motion: reduce) {

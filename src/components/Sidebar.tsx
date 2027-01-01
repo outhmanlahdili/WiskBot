@@ -269,7 +269,9 @@ export function Sidebar({
               <X size={13} strokeWidth={1.5} aria-hidden="true" />
             </button>
           ) : (
-            <Kbd keys={["mod", "K"]} size="sm" />
+            <span className="jx-mono jx-tabular shrink-0">
+              <Kbd keys={["mod", "K"]} size="sm" />
+            </span>
           )}
         </div>
 
@@ -307,7 +309,19 @@ export function Sidebar({
       </div>
 
       {(remoteCount > 0 || filter === "remote") && (
-        <div className="sidebar__filter-pills" role="tablist" aria-label="Filter bots">
+        <div
+          className="sidebar__filter-pills"
+          role="tablist"
+          aria-label="Filter bots"
+          style={{
+            borderRadius: "999px",
+            padding: 3,
+            gap: 2,
+            background: "var(--control-gray, var(--faint))",
+            boxShadow: "var(--hairline-inset, none)",
+            border: "none",
+          }}
+        >
           <button
             type="button"
             role="tab"
@@ -315,6 +329,8 @@ export function Sidebar({
             className={`filter-pill jelly-pressable ${filter === "all" ? "filter-pill--active" : ""}`}
             style={{
               position: "relative",
+              borderRadius: "999px",
+              border: "none",
               ...(filter === "all" ? { background: "transparent", boxShadow: "none" } : null),
             }}
             onClick={() => setFilter("all")}
@@ -327,16 +343,19 @@ export function Sidebar({
                 style={{
                   position: "absolute",
                   inset: 0,
-                  borderRadius: "inherit",
+                  borderRadius: "999px",
                   background: "var(--paper, var(--bg-surface))",
-                  boxShadow: "var(--shadow-stage-item, none)",
+                  boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
                   pointerEvents: "none",
                   zIndex: 0,
                 }}
               />
             )}
             <span style={{ position: "relative", zIndex: 1 }}>All</span>
-            <span className="filter-pill__count jx-tabular" style={{ position: "relative", zIndex: 1 }}>
+            <span
+              className="filter-pill__count jx-mono jx-tabular"
+              style={{ position: "relative", zIndex: 1 }}
+            >
               {bots.length}
             </span>
           </button>
@@ -347,6 +366,8 @@ export function Sidebar({
             className={`filter-pill jelly-pressable ${filter === "remote" ? "filter-pill--active" : ""}`}
             style={{
               position: "relative",
+              borderRadius: "999px",
+              border: "none",
               ...(filter === "remote" ? { background: "transparent", boxShadow: "none" } : null),
             }}
             onClick={() => setFilter("remote")}
@@ -359,16 +380,19 @@ export function Sidebar({
                 style={{
                   position: "absolute",
                   inset: 0,
-                  borderRadius: "inherit",
+                  borderRadius: "999px",
                   background: "var(--paper, var(--bg-surface))",
-                  boxShadow: "var(--shadow-stage-item, none)",
+                  boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
                   pointerEvents: "none",
                   zIndex: 0,
                 }}
               />
             )}
             <span style={{ position: "relative", zIndex: 1 }}>24/7</span>
-            <span className="filter-pill__count jx-tabular" style={{ position: "relative", zIndex: 1 }}>
+            <span
+              className="filter-pill__count jx-mono jx-tabular"
+              style={{ position: "relative", zIndex: 1 }}
+            >
               {remoteCount}
             </span>
           </button>
@@ -409,7 +433,7 @@ export function Sidebar({
                         ) : <span key={id} className="room-avatars__badge" title={`Deleted bot (@${id})`}>?</span>;
                       })}
                       {room.members.length > 4 && (
-                        <span className="room-avatars__badge jx-tabular">+{room.members.length - 4}</span>
+                        <span className="room-avatars__badge jx-mono jx-tabular">+{room.members.length - 4}</span>
                       )}
                     </span>
                     <span className="truncate">{room.name}</span>
@@ -551,7 +575,7 @@ export function Sidebar({
       </ScrollArea>
 
       <div className="sidebar__daemon-wrap">
-        <div className={`daemon-pill ${daemonOnline ? "daemon-pill--online" : ""}`}>
+        <div className={`daemon-pill jx-face ${daemonOnline ? "daemon-pill--online" : ""}`}>
           <div className="daemon-pill__info" title={daemonTooltip}>
             <span
               className={`daemon-pill__dot ${daemonOnline ? "daemon-pill__dot--online" : ""}`}
@@ -568,7 +592,7 @@ export function Sidebar({
             </span>
             {(daemonStatus?.total_pending_approvals ?? 0) > 0 && (
               <span
-                className="daemon-pill__pending jx-tabular"
+                className="daemon-pill__pending jx-badge-action jx-mono jx-tabular"
                 aria-label={`${daemonStatus?.total_pending_approvals} queued 24/7 approvals`}
                 title={`${daemonStatus?.total_pending_approvals} queued 24/7 approval(s)`}
               >
@@ -682,7 +706,7 @@ export function Sidebar({
                     {missingEditMembers.map((missingId) => (
                       <span
                         key={missingId}
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
+                        className="jx-mono inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]"
                         style={{ background: "var(--bg-surface)", color: "var(--text-secondary)" }}
                       >
                         @{missingId}
@@ -711,7 +735,7 @@ export function Sidebar({
                       <label key={bot.id}>
                         <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="sm" decorative />
                         <span className="truncate">
-                          {bot.name} <small>@{bot.id}</small>
+                          {bot.name} <small className="jx-mono">@{bot.id}</small>
                         </span>
                         {bot.status.kind !== "ok" && <small>Repair config</small>}
                         <input

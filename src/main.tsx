@@ -1,8 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
-import "@fontsource-variable/inter";
-import "@fontsource-variable/figtree";
+import "@fontsource-variable/dm-sans";
 import "./styles/tokens.css";
 import "./styles/shadcn.css";
 import "./styles/app.css";

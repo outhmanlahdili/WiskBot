@@ -75,7 +75,7 @@ export function CommandPalette({
               <span>{bot.name}</span>
               <span className="text-muted-foreground truncate text-xs">{bot.role}</span>
               {bot.id === selectedBotId && (
-                <CommandShortcut className="jx-tabular">Current</CommandShortcut>
+                <CommandShortcut className="jx-mono jx-tabular">Current</CommandShortcut>
               )}
             </CommandItem>
           ))}
@@ -92,7 +92,7 @@ export function CommandPalette({
           >
             <Plus />
             <span>New bot</span>
-            <CommandShortcut className="jx-tabular">Ctrl N</CommandShortcut>
+            <CommandShortcut className="jx-mono jx-tabular">Ctrl N</CommandShortcut>
           </CommandItem>
           <CommandItem
             className="jelly-snap jelly-pressable"
@@ -101,7 +101,7 @@ export function CommandPalette({
           >
             <PanelRight />
             <span>Toggle inspector</span>
-            <CommandShortcut className="jx-tabular">Ctrl \</CommandShortcut>
+            <CommandShortcut className="jx-mono jx-tabular">Ctrl \</CommandShortcut>
           </CommandItem>
           <CommandItem
             className="jelly-snap jelly-pressable"

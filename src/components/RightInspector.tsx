@@ -82,6 +82,143 @@ const JELLY_SPRING = {
   mass: 0.75,
 };
 
+const HOLD_DELETE_MS = 900;
+
+function HoldToConfirmDeleteButton({
+  label,
+  disabled,
+  busy,
+  onConfirm,
+}: {
+  label: string;
+  disabled: boolean;
+  busy: boolean;
+  onConfirm: () => void;
+}) {
+  const [progress, setProgress] = useState(0);
+  const rafRef = useRef<number | null>(null);
+  const startRef = useRef<number | null>(null);
+  const firedRef = useRef(false);
+
+  const stop = (reset = true) => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    startRef.current = null;
+    if (reset) setProgress(0);
+  };
+
+  useEffect(() => () => stop(false), []);
+
+  const start = () => {
+    if (disabled || busy) return;
+    firedRef.current = false;
+    stop(false);
+    startRef.current = performance.now();
+    const tick = (now: number) => {
+      if (startRef.current === null) return;
+      const next = Math.min(1, (now - startRef.current) / HOLD_DELETE_MS);
+      setProgress(next);
+      if (next >= 1) {
+        firedRef.current = true;
+        stop(false);
+        onConfirm();
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(tick);
+    };
+    rafRef.current = window.requestAnimationFrame(tick);
+  };
+
+  const holding = progress > 0 && progress < 1;
+
+  return (
+    <button
+      type="button"
+      className="jelly-pressable"
+      disabled={disabled || busy}
+      aria-busy={busy}
+      aria-label={`Hold to permanently ${label.toLowerCase()}`}
+      title="Hold for 1 second to confirm permanent delete"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        start();
+      }}
+      onPointerUp={() => {
+        if (!firedRef.current) stop(true);
+      }}
+      onPointerCancel={() => stop(true)}
+      onPointerLeave={() => {
+        if (!firedRef.current) stop(true);
+      }}
+      onKeyDown={(e) => {
+        if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+          e.preventDefault();
+          start();
+        }
+      }}
+      onKeyUp={(e) => {
+        if (e.key === " " || e.key === "Enter") {
+          e.preventDefault();
+          if (!firedRef.current) stop(true);
+        }
+      }}
+      onBlur={() => stop(true)}
+      style={{
+        position: "relative",
+        overflow: "hidden",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 6,
+        height: 32,
+        padding: "0 14px",
+        borderRadius: "999px",
+        border: "none",
+        background: "var(--danger-bg, rgba(255, 70, 106, 0.14))",
+        color: "var(--danger-text, #ff466a)",
+        fontSize: 12.5,
+        fontWeight: 600,
+        letterSpacing: "-0.02em",
+        boxShadow: "var(--hairline-inset, none)",
+        cursor: disabled || busy ? "not-allowed" : "pointer",
+        userSelect: "none",
+        touchAction: "none",
+      }}
+    >
+      <span
+        aria-hidden="true"
+        style={{
+          position: "absolute",
+          inset: 0,
+          transformOrigin: "left center",
+          transform: `scaleX(${progress})`,
+          background: "var(--danger-solid, #ff466a)",
+          transition: holding ? "none" : "transform 220ms var(--spring, cubic-bezier(0.2, 1.38, 0.35, 1))",
+          pointerEvents: "none",
+          zIndex: 0,
+        }}
+      />
+      <span
+        style={{
+          position: "relative",
+          zIndex: 1,
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          color: progress > 0.45 ? "#ffffff" : "inherit",
+          transition: "color 120ms ease",
+        }}
+      >
+        <Trash2 size={13} strokeWidth={1.6} aria-hidden="true" />
+        <span>{busy ? "Deleting…" : holding ? "Keep holding…" : `Hold to delete`}</span>
+      </span>
+    </button>
+  );
+}
+
 type PrimarySection = "details" | "routines" | "files";
 type FileSubTab = "skill" | "memory" | "config";
 type EditGroup = "identity" | "model" | "workspace" | "permissions" | "danger" | null;
@@ -673,7 +810,7 @@ export function RightInspector({
           <h2 className="inspector__profile-name" title={displayName}>{displayName}</h2>
           <button
             type="button"
-            className="inspector__folder-link jelly-pressable"
+            className="inspector__folder-link jelly-pressable jx-mono jx-tabular"
             onClick={() => selectPrimary("files")}
             title={"Open bot files · bots/" + bot.id + "/"}
           >
@@ -705,7 +842,19 @@ export function RightInspector({
         </div>
       </header>
 
-      <div className="inspector__tabs-bar" role="tablist" aria-label="Inspector sections">
+      <div
+        className="inspector__tabs-bar"
+        role="tablist"
+        aria-label="Inspector sections"
+        style={{
+          borderRadius: "999px",
+          padding: 3,
+          gap: 2,
+          background: "var(--control-gray, var(--faint))",
+          boxShadow: "var(--hairline-inset, none)",
+          border: "none",
+        }}
+      >
         <button
           type="button"
           id="inspector-primary-details"
@@ -715,6 +864,8 @@ export function RightInspector({
           className={`inspector-pill jelly-pressable ${primarySection === "details" ? "inspector-pill--active" : ""}`}
           style={{
             position: "relative",
+            borderRadius: "999px",
+            border: "none",
             ...(primarySection === "details" ? { background: "transparent", boxShadow: "none" } : null),
           }}
           onClick={() => selectPrimary("details")}
@@ -727,9 +878,9 @@ export function RightInspector({
               style={{
                 position: "absolute",
                 inset: 0,
-                borderRadius: "inherit",
+                borderRadius: "999px",
                 background: "var(--paper, var(--bg-surface))",
-                boxShadow: "var(--shadow-stage-item, none)",
+                boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
                 pointerEvents: "none",
                 zIndex: 0,
               }}
@@ -747,6 +898,8 @@ export function RightInspector({
           className={`inspector-pill jelly-pressable ${primarySection === "routines" ? "inspector-pill--active" : ""}`}
           style={{
             position: "relative",
+            borderRadius: "999px",
+            border: "none",
             ...(primarySection === "routines" ? { background: "transparent", boxShadow: "none" } : null),
           }}
           onClick={() => selectPrimary("routines")}
@@ -759,9 +912,9 @@ export function RightInspector({
               style={{
                 position: "absolute",
                 inset: 0,
-                borderRadius: "inherit",
+                borderRadius: "999px",
                 background: "var(--paper, var(--bg-surface))",
-                boxShadow: "var(--shadow-stage-item, none)",
+                boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
                 pointerEvents: "none",
                 zIndex: 0,
               }}
@@ -769,7 +922,7 @@ export function RightInspector({
           )}
           <span style={{ position: "relative", zIndex: 1 }}>Routines</span>
           {enabledRoutinesCount > 0 && (
-            <span className="inspector-pill__count jx-tabular" style={{ position: "relative", zIndex: 1 }}>
+            <span className="inspector-pill__count jx-mono jx-tabular" style={{ position: "relative", zIndex: 1 }}>
               {enabledRoutinesCount}
             </span>
           )}
@@ -784,6 +937,8 @@ export function RightInspector({
           className={`inspector-pill jelly-pressable ${primarySection === "files" ? "inspector-pill--active" : ""}`}
           style={{
             position: "relative",
+            borderRadius: "999px",
+            border: "none",
             ...(primarySection === "files" ? { background: "transparent", boxShadow: "none" } : null),
           }}
           onClick={() => selectPrimary("files")}
@@ -796,9 +951,9 @@ export function RightInspector({
               style={{
                 position: "absolute",
                 inset: 0,
-                borderRadius: "inherit",
+                borderRadius: "999px",
                 background: "var(--paper, var(--bg-surface))",
-                boxShadow: "var(--shadow-stage-item, none)",
+                boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
                 pointerEvents: "none",
                 zIndex: 0,
               }}
@@ -846,10 +1001,10 @@ export function RightInspector({
             <>
               <div className="inspector-block">
                 <span className="inspector-block__title">Bot settings</span>
-                <div className="inspector-summary-group" aria-label="Bot summary">
+                <div className="inspector-summary-group jx-face" aria-label="Bot summary">
                   <button
                     type="button"
-                    className={`inspector-summary-row jelly-pressable ${expandedGroup === "identity" ? "inspector-summary-row--open" : ""}`}
+                    className={`inspector-summary-row jx-row jelly-pressable ${expandedGroup === "identity" ? "inspector-summary-row--open" : ""}`}
                     aria-expanded={expandedGroup === "identity"}
                     onClick={() => toggleGroup("identity")}
                   >
@@ -912,7 +1067,7 @@ export function RightInspector({
 
                   <button
                     type="button"
-                    className={`inspector-summary-row jelly-pressable ${expandedGroup === "model" ? "inspector-summary-row--open" : ""}`}
+                    className={`inspector-summary-row jx-row jelly-pressable ${expandedGroup === "model" ? "inspector-summary-row--open" : ""}`}
                     aria-expanded={expandedGroup === "model"}
                     onClick={() => toggleGroup("model")}
                   >
@@ -922,7 +1077,7 @@ export function RightInspector({
                     </span>
                     <span className="inspector-summary-row__right">
                       <span
-                        className="inspector-summary-row__val inspector-summary-row__val--mono inline-flex items-center gap-1.5"
+                        className="inspector-summary-row__val inspector-summary-row__val--mono jx-mono jx-tabular inline-flex items-center gap-1.5"
                         title={providerLabel(providers, provider) + " · " + modelId}
                       >
                         <ProviderLogo provider={provider} size={13} />
@@ -1040,7 +1195,7 @@ export function RightInspector({
 
                   <button
                     type="button"
-                    className={`inspector-summary-row jelly-pressable ${expandedGroup === "workspace" ? "inspector-summary-row--open" : ""}`}
+                    className={`inspector-summary-row jx-row jelly-pressable ${expandedGroup === "workspace" ? "inspector-summary-row--open" : ""}`}
                     aria-expanded={expandedGroup === "workspace"}
                     onClick={() => toggleGroup("workspace")}
                   >
@@ -1052,7 +1207,7 @@ export function RightInspector({
                       <span
                         title={sandbox ? "/work" : allowedRoot || workspaceSummary}
                         className={`inspector-summary-row__val ${
-                          sandbox || allowedRoot.trim() ? "" : "inspector-summary-row__val--muted"
+                          sandbox || allowedRoot.trim() ? "jx-mono jx-tabular" : "inspector-summary-row__val--muted"
                         }`}
                       >
                         {workspaceSummary}
@@ -1210,7 +1365,7 @@ export function RightInspector({
 
                   <button
                     type="button"
-                    className={`inspector-summary-row jelly-pressable ${expandedGroup === "permissions" ? "inspector-summary-row--open" : ""}`}
+                    className={`inspector-summary-row jx-row jelly-pressable ${expandedGroup === "permissions" ? "inspector-summary-row--open" : ""}`}
                     aria-expanded={expandedGroup === "permissions"}
                     onClick={() => toggleGroup("permissions")}
                   >
@@ -1384,10 +1539,10 @@ export function RightInspector({
 
               <div className="inspector-block">
                 <span className="inspector-block__title">Local brain</span>
-                <div className="inspector-summary-group" aria-label="Bot brain files and schedules">
+                <div className="inspector-summary-group jx-face" aria-label="Bot brain files and schedules">
                   <button
                     type="button"
-                    className="inspector-summary-row jelly-pressable"
+                    className="inspector-summary-row jx-row jelly-pressable"
                     onClick={() => {
                       setLastFileTab("skill");
                       onTabChange("skill");
@@ -1407,7 +1562,7 @@ export function RightInspector({
 
                   <button
                     type="button"
-                    className="inspector-summary-row jelly-pressable"
+                    className="inspector-summary-row jx-row jelly-pressable"
                     onClick={() => {
                       setLastFileTab("memory");
                       onTabChange("memory");
@@ -1427,7 +1582,7 @@ export function RightInspector({
 
                   <button
                     type="button"
-                    className="inspector-summary-row jelly-pressable"
+                    className="inspector-summary-row jx-row jelly-pressable"
                     onClick={() => selectPrimary("routines")}
                   >
                     <span className="inspector-summary-row__label">
@@ -1436,7 +1591,7 @@ export function RightInspector({
                     </span>
                     <span className="inspector-summary-row__right">
                       <span
-                        className={`inspector-summary-row__val ${
+                        className={`inspector-summary-row__val jx-tabular ${
                           executionTarget === "remote"
                             ? "inspector-summary-row__val--accent"
                             : "inspector-summary-row__val--muted"
@@ -1512,17 +1667,13 @@ export function RightInspector({
                     Delete bot folder
                   </ActionButton>
                 ) : (
-                  <div className="danger-zone__actions">
-                    <ActionButton
-                      type="button"
-                      variant="destructive"
-                      size="md"
-                      loading={busy}
-                      icon={<Trash2 size={14} strokeWidth={1.5} />}
-                      onClick={() => void onDeleteBot(bot.id)}
-                    >
-                      {busy ? "Deleting" : `Delete "${displayName}"`}
-                    </ActionButton>
+                  <div className="danger-zone__actions" style={{ alignItems: "center", gap: 8 }}>
+                    <HoldToConfirmDeleteButton
+                      label={`Delete ${displayName}`}
+                      disabled={busy}
+                      busy={busy}
+                      onConfirm={() => void onDeleteBot(bot.id)}
+                    />
                     <ActionButton
                       type="button"
                       variant="ghost"
@@ -1677,7 +1828,7 @@ export function RightInspector({
                       : progress.status.charAt(0).toUpperCase() + progress.status.slice(1);
 
                     return (
-                      <div key={routine.id} className="routine-item">
+                      <div key={routine.id} className="routine-item jx-face">
                         <div className="routine-item__top">
                           <div className="routine-item__switch" title={routine.name}>
                             <Switch
@@ -1696,7 +1847,7 @@ export function RightInspector({
                           </div>
                           <div className="routine-item__badges">
                             {!isSavedUnchanged && <span>Unsaved</span>}
-                            <code className="routine-item__cron jx-tabular">{routine.cron}</code>
+                            <code className="routine-item__cron jx-mono jx-tabular">{routine.cron}</code>
                           </div>
                         </div>
 
@@ -1708,7 +1859,7 @@ export function RightInspector({
                         <div className="routine-item__footer">
                           <span className="routine-item__meta" title={metaText}>
                             <Clock size={11} aria-hidden="true" className="routine-item__clock" />
-                            <span className="routine-item__meta-text jx-tabular">{metaText}</span>
+                            <span className="routine-item__meta-text jx-mono jx-tabular">{metaText}</span>
                           </span>
 
                           <div className="routine-item__actions">
@@ -1763,7 +1914,7 @@ export function RightInspector({
                   </ActionButton>
                 ) : (
                   <div
-                    className="routine-builder"
+                    className="routine-builder jx-face"
                     onKeyDown={(e) => {
                       if (e.key === "Escape") {
                         e.preventDefault();
@@ -1804,7 +1955,7 @@ export function RightInspector({
                               key={preset.expr}
                               type="button"
                               aria-pressed={active}
-                              className={`preset-chip jelly-pressable jx-tabular ${active ? "preset-chip--active" : ""}`}
+                              className={`preset-chip jelly-pressable jx-mono jx-tabular ${active ? "preset-chip--active" : ""}`}
                               onClick={() => setNewRoutineCron(preset.expr)}
                             >
                               {preset.label}
@@ -1934,7 +2085,19 @@ export function RightInspector({
           aria-labelledby="inspector-primary-files"
           className="inspector__files-wrap"
         >
-          <div className="inspector__subtabs-bar" role="tablist" aria-label="Bot disk files">
+          <div
+            className="inspector__subtabs-bar"
+            role="tablist"
+            aria-label="Bot disk files"
+            style={{
+              borderRadius: "999px",
+              padding: 3,
+              gap: 2,
+              background: "var(--control-gray, var(--faint))",
+              boxShadow: "var(--hairline-inset, none)",
+              border: "none",
+            }}
+          >
             {FILE_SUBTABS.map((fileTab) => {
               const active = activeFileTab === fileTab.id;
               const dirty =
@@ -1949,9 +2112,11 @@ export function RightInspector({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  className={`inspector-pill inspector-pill--sm jelly-pressable ${active ? "inspector-pill--active" : ""}`}
+                  className={`inspector-pill inspector-pill--sm jelly-pressable jx-mono ${active ? "inspector-pill--active" : ""}`}
                   style={{
                     position: "relative",
+                    borderRadius: "999px",
+                    border: "none",
                     ...(active ? { background: "transparent", boxShadow: "none" } : null),
                   }}
                   onClick={() => {
@@ -1967,9 +2132,9 @@ export function RightInspector({
                       style={{
                         position: "absolute",
                         inset: 0,
-                        borderRadius: "inherit",
+                        borderRadius: "999px",
                         background: "var(--paper, var(--bg-surface))",
-                        boxShadow: "var(--shadow-stage-item, none)",
+                        boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
                         pointerEvents: "none",
                         zIndex: 0,
                       }}
@@ -1996,7 +2161,7 @@ export function RightInspector({
               )}
               <div className="editor-meta">
                 <span>Persona &amp; instructions</span>
-                <span className="jx-tabular">{skillDraft.length} chars</span>
+                <span className="jx-mono jx-tabular">{skillDraft.length} chars</span>
               </div>
               <textarea
                 className="code-editor"
@@ -2052,7 +2217,7 @@ export function RightInspector({
               )}
               <div className="editor-meta">
                 <span>Persistent local memory</span>
-                <span className="jx-tabular">{memoryDraft.length} chars</span>
+                <span className="jx-mono jx-tabular">{memoryDraft.length} chars</span>
               </div>
               <textarea
                 className="code-editor"
@@ -2106,7 +2271,7 @@ export function RightInspector({
               )}
               <div className="editor-meta">
                 <span>Raw bot configuration</span>
-                <span className="jx-tabular">{rawConfigDraft.length} chars</span>
+                <span className="jx-mono jx-tabular">{rawConfigDraft.length} chars</span>
               </div>
               <textarea
                 className="code-editor"

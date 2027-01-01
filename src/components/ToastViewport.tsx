@@ -70,7 +70,7 @@ function ToastCard({ toast, onDismiss }: ToastCardProps) {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: -10, scale: 0.94, transition: { duration: 0.16 } }}
       transition={TOAST_SPRING}
-      className={`toast toast--${toast.kind}`}
+      className={`toast toast--${toast.kind} jx-face`}
       role={isAlert ? "alert" : "status"}
       aria-live={toast.kind === "error" ? "assertive" : "polite"}
       onMouseEnter={() => {

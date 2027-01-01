@@ -24,7 +24,7 @@
   --popover: var(--paper);
   --popover-foreground: var(--ink);
   --primary: var(--action);
-  --primary-foreground: var(--text-on-brand);
+  --primary-foreground: var(--action-ink);
   --secondary: var(--control-gray);
   --secondary-foreground: var(--ink);
   --muted: var(--faint);
@@ -140,10 +140,10 @@
   --chatcn-scrollbar: var(--chatcn-alpha-500);
   --chatcn-scrollbar-hover: var(--chatcn-alpha-600);
   --chatcn-accent: var(--action);
-  --chatcn-accent-fg: var(--text-on-brand);
+  --chatcn-accent-fg: var(--action-ink);
   --chatcn-primary: var(--action);
-  --chatcn-primary-fg: var(--text-on-brand);
-  --chatcn-primary-hover: var(--brand-forest-hover);
+  --chatcn-primary-fg: var(--action-ink);
+  --chatcn-primary-hover: var(--action-hover);
   --chatcn-shadow-border: var(--hairline-inset);
   --chatcn-shadow-xs: var(--shadow-stage-item);
   --chatcn-shadow-sm: var(--shadow-card);
@@ -156,7 +156,7 @@
 
 :root[data-theme="dark"] {
   --primary: var(--action);
-  --primary-foreground: var(--text-on-brand);
+  --primary-foreground: var(--action-ink);
   --destructive: var(--danger-solid);
   --destructive-foreground: #ffffff;
 }
@@ -164,7 +164,7 @@
 /* affectUI design tokens — follow WiskBot Made of Jelly light/dark ramp automatically */
 :root {
   --aui-font: var(--font-sans);
-  --aui-font-mono: var(--font-sans);
+  --aui-font-mono: var(--font-mono);
   --aui-radius: var(--radius-md);
   --aui-radius-sm: var(--radius-sm);
   --aui-radius-lg: var(--radius-lg);
@@ -177,7 +177,7 @@
   --aui-border: var(--line);
   --aui-border-strong: var(--border-strong);
   --aui-primary: var(--action);
-  --aui-on-primary: var(--text-on-brand);
+  --aui-on-primary: var(--action-ink);
   --aui-focus: var(--action);
   --aui-danger: var(--danger-text);
   --aui-red: var(--danger-text);
@@ -186,10 +186,10 @@
   --aui-success-soft: var(--success-bg);
   --aui-warning-soft: var(--warning-bg);
   --aui-danger-soft: var(--danger-bg);
-  --aui-info-soft: var(--brand-emerald-soft);
+  --aui-info-soft: var(--action-soft);
   --aui-shadow-card: var(--shadow-card), var(--hairline-inset);
   --aui-shadow-popover: var(--shadow-popover), var(--hairline-inset);
-  --aui-green: var(--brand-emerald);
+  --aui-green: var(--success-text);
   --aui-blue: var(--action);
   --aui-info: var(--action);
   --aui-ease: var(--spring);
@@ -197,7 +197,7 @@
 
 :root[data-theme="dark"] {
   --aui-primary: var(--action);
-  --aui-on-primary: var(--text-on-brand);
+  --aui-on-primary: var(--action-ink);
   --aui-blue: var(--action);
   --aui-info: var(--action);
 }
@@ -216,14 +216,14 @@
   --red: var(--danger-text);
   --red-tint: var(--danger-bg);
   --accent-ink: var(--action);
-  --accent-tint: var(--brand-emerald-soft);
+  --accent-tint: var(--action-soft);
   --shadow-hairline: var(--hairline-inset);
 }
 
 @theme inline {
-  --font-sans: "Inter Variable", "Inter", sans-serif;
-  --font-display: "Figtree Variable", "Figtree", sans-serif;
-  --font-mono: "Inter Variable", "Inter", sans-serif;
+  --font-sans: "DM Sans Variable", "DM Sans", system-ui, sans-serif;
+  --font-display: "DM Sans Variable", "DM Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -643,10 +643,10 @@
   --chatcn-scrollbar: var(--chatcn-alpha-500);
   --chatcn-scrollbar-hover: var(--chatcn-alpha-600);
   --chatcn-accent: var(--action);
-  --chatcn-accent-fg: var(--text-on-brand);
+  --chatcn-accent-fg: var(--action-ink);
   --chatcn-primary: var(--action);
-  --chatcn-primary-fg: var(--text-on-brand);
-  --chatcn-primary-hover: color-mix(in srgb, var(--action) 88%, var(--ink));
+  --chatcn-primary-fg: var(--action-ink);
+  --chatcn-primary-hover: var(--action-hover);
   --chatcn-shadow-border: var(--hairline-inset);
   --chatcn-shadow-xs: var(--shadow-stage-item);
   --chatcn-shadow-sm: var(--shadow-card);

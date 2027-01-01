@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { AlertTriangle, Brain, Check, ChevronRight } from "@/components/icons";
 import type { ActiveToolActivity, ToolCallRecord } from "@/types/bot";
 import {
@@ -6,6 +7,9 @@ import {
   summarizeToolActivity,
   ToolCallBlock,
 } from "./ToolCallBlock";
+
+const FOLD_SPRING = { type: "spring", stiffness: 420, damping: 32, mass: 0.72 } as const;
+const CHEVRON_SPRING = { type: "spring", stiffness: 460, damping: 28, mass: 0.65 } as const;
 
 function formatDuration(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -51,9 +55,9 @@ interface ToolActivityTickerProps {
 }
 
 /**
- * Native WiskBot single-line activity ticker with blur-morph transitions.
+ * Native WiskBot collapsible Agent Activity card (Made of Jelly jxFace/jxFold anatomy).
  * Replaces stacked tool call lists during execution and collapses multi-step
- * completed activity into one expandable summary row above the reply bubble.
+ * completed activity into one tactile summary card above the reply bubble.
  */
 export function ToolActivityTicker({
   mode,
@@ -164,88 +168,294 @@ export function ToolActivityTicker({
       : null;
 
   const morphContent = (
-    <span key={stepKey} className="activity-ticker__morph">
-      <span className="activity-ticker__icon" data-warning={!!issueLabel} aria-hidden="true">
-        <ActiveIcon size={14} strokeWidth={1.5} />
+    <span key={stepKey} className="activity-ticker__morph min-w-0">
+      <span
+        className="activity-ticker__icon jx-icon relative shrink-0"
+        data-warning={!!issueLabel}
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: 10,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          background: issueLabel
+            ? "var(--action-soft, rgba(255, 70, 106, 0.14))"
+            : "var(--paper)",
+          color: issueLabel ? "var(--action)" : "var(--ink)",
+          boxShadow: "var(--hairline-inset)",
+        }}
+        aria-hidden="true"
+      >
+        <ActiveIcon size={14} strokeWidth={1.6} />
+        {isWorking && (
+          <span
+            style={{
+              position: "absolute",
+              top: -2,
+              right: -2,
+              width: 7,
+              height: 7,
+              borderRadius: "50%",
+              background: "var(--action)",
+              boxShadow: "0 0 0 2px var(--faint)",
+            }}
+          />
+        )}
       </span>
       <span
         className={`activity-ticker__verb${shimmer ? " thinking-status__label--shimmer" : ""}`}
+        style={{ fontWeight: 560, letterSpacing: "-0.02em" }}
       >
         {verb}
       </span>
-      {target && <span className="activity-ticker__target" title={target}>{target}</span>}
+      {target && (
+        <span
+          className="activity-ticker__target jx-mono jx-tabular"
+          title={target}
+          style={{
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
+            fontSize: 11.5,
+          }}
+        >
+          {target}
+        </span>
+      )}
+    </span>
+  );
+
+  const metaPills = (
+    <span
+      className="activity-ticker__meta jx-end jx-num jx-tabular"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 6,
+        marginLeft: "auto",
+        flexShrink: 0,
+      }}
+    >
+      {showElapsed && (
+        <span
+          className="jx-mono jx-tabular"
+          style={{
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
+            fontSize: 11,
+            fontWeight: 500,
+            padding: "2px 8px",
+            borderRadius: 999,
+            background: "var(--control-gray)",
+            color: "var(--sub)",
+          }}
+        >
+          {formatDuration(elapsed)}
+        </span>
+      )}
+      {showStepCount && (
+        <span
+          className="jx-mono jx-tabular"
+          style={{
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
+            fontSize: 11,
+            fontWeight: 500,
+            padding: "2px 8px",
+            borderRadius: 999,
+            background: "var(--control-gray)",
+            color: "var(--sub)",
+          }}
+        >
+          {stepCountLabel}
+        </span>
+      )}
+      {issueLabel && (
+        <span
+          className="jx-mono jx-tabular"
+          style={{
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
+            fontSize: 11,
+            fontWeight: 600,
+            padding: "2px 8px",
+            borderRadius: 999,
+            background: "var(--action-soft, rgba(255, 70, 106, 0.14))",
+            color: "var(--action)",
+          }}
+        >
+          {issueLabel}
+        </span>
+      )}
     </span>
   );
 
   return (
     <div
-      className="activity-ticker"
+      className="activity-ticker jx-face"
       data-mode={mode}
       data-active={isWorking ? "true" : "false"}
       data-open={expanded ? "true" : "false"}
+      style={{
+        borderRadius: 18,
+        background: "var(--faint)",
+        boxShadow: expanded
+          ? "var(--shadow-stage-item), var(--hairline-inset)"
+          : "var(--hairline-inset)",
+        overflow: "hidden",
+      }}
     >
       {hasHistory ? (
         <button
           type="button"
-          className="activity-ticker__trigger"
+          className="activity-ticker__trigger jx-row jelly-pressable"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
+          style={{
+            width: "100%",
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "8px 12px 8px 8px",
+            minHeight: 44,
+          }}
         >
           {morphContent}
-          <span className="activity-ticker__meta">
-            {showElapsed && <span>· {formatDuration(elapsed)}</span>}
-            {showStepCount && <span>· {stepCountLabel}</span>}
-            {issueLabel && <span>· {issueLabel}</span>}
-          </span>
-          <span className="activity-ticker__chevron" aria-hidden="true">
-            <ChevronRight size={13} strokeWidth={1.5} />
-          </span>
+          {metaPills}
+          <motion.span
+            className="activity-ticker__chevron shrink-0"
+            animate={{ rotate: expanded ? 90 : 0 }}
+            transition={CHEVRON_SPRING}
+            aria-hidden="true"
+            style={{ display: "inline-flex", alignItems: "center", color: "var(--sub)" }}
+          >
+            <ChevronRight size={14} strokeWidth={1.6} />
+          </motion.span>
         </button>
       ) : (
-        <div className="activity-ticker__row" role="status" aria-live="polite">
+        <div
+          className="activity-ticker__row jx-row"
+          role="status"
+          aria-live="polite"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "8px 12px 8px 8px",
+            minHeight: 44,
+          }}
+        >
           {morphContent}
-          {showElapsed && (
-            <span className="activity-ticker__meta">
-              <span>· {formatDuration(elapsed)}</span>
-            </span>
-          )}
+          {showElapsed && metaPills}
         </div>
       )}
 
-      {expanded && hasHistory && (
-        <div className="activity-timeline" role="region" aria-label="Activity steps">
-          {hasReasoning && (
-            <div className="thinking-status__trace" role="region" aria-label="Reasoning trace">
-              {reasoning}
-            </div>
-          )}
-          {tools.map((tc) => (
-            <ToolCallBlock
-              key={tc.id}
-              record={tc}
-              botId={botId}
-              sandbox={sandbox}
-              onOpenMemory={onOpenMemory}
-              onOpenWorkspace={onOpenWorkspace}
-              onOpenPermissions={onOpenPermissions}
-              onOpenConnectors={onOpenConnectors}
-            />
-          ))}
-          {activeMeta && (
-            <div className="activity-timeline__live" role="status" aria-live="polite">
-              <span className="activity-ticker__icon" aria-hidden="true">
-                <ActiveIcon size={14} strokeWidth={1.5} />
-              </span>
-              <span className="activity-ticker__verb thinking-status__label--shimmer">
-                {activeMeta.verb}
-              </span>
-              {activeMeta.target && (
-                <span className="activity-ticker__target">{activeMeta.target}</span>
+      <AnimatePresence initial={false}>
+        {expanded && hasHistory && (
+          <motion.div
+            key="activity-fold"
+            className="activity-timeline"
+            role="region"
+            aria-label="Activity steps"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={FOLD_SPRING}
+            style={{ overflow: "hidden" }}
+          >
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                padding: "2px 8px 8px",
+              }}
+            >
+              {hasReasoning && (
+                <div
+                  className="thinking-status__trace jx-mono"
+                  role="region"
+                  aria-label="Reasoning trace"
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 12,
+                    borderRadius: 14,
+                    background: "var(--paper)",
+                    boxShadow: "var(--hairline-inset)",
+                    padding: "10px 12px",
+                  }}
+                >
+                  {reasoning}
+                </div>
+              )}
+              {tools.map((tc) => (
+                <ToolCallBlock
+                  key={tc.id}
+                  record={tc}
+                  botId={botId}
+                  sandbox={sandbox}
+                  onOpenMemory={onOpenMemory}
+                  onOpenWorkspace={onOpenWorkspace}
+                  onOpenPermissions={onOpenPermissions}
+                  onOpenConnectors={onOpenConnectors}
+                />
+              ))}
+              {activeMeta && (
+                <div
+                  className="activity-timeline__live jx-row"
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "8px 12px",
+                    borderRadius: 14,
+                    background: "var(--paper)",
+                    boxShadow: "var(--hairline-inset)",
+                  }}
+                >
+                  <span
+                    className="activity-ticker__icon jx-icon shrink-0"
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: 8,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      background: "var(--action-soft, rgba(255, 70, 106, 0.14))",
+                      color: "var(--action)",
+                    }}
+                    aria-hidden="true"
+                  >
+                    <ActiveIcon size={13} strokeWidth={1.6} />
+                  </span>
+                  <span
+                    className="activity-ticker__verb thinking-status__label--shimmer"
+                    style={{ fontWeight: 560, letterSpacing: "-0.02em" }}
+                  >
+                    {activeMeta.verb}
+                  </span>
+                  {activeMeta.target && (
+                    <span
+                      className="activity-ticker__target jx-mono jx-tabular"
+                      style={{
+                        fontFamily: "var(--font-mono)",
+                        fontVariantNumeric: "tabular-nums",
+                        fontSize: 11.5,
+                        marginLeft: "auto",
+                      }}
+                    >
+                      {activeMeta.target}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

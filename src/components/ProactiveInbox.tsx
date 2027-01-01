@@ -169,7 +169,7 @@ function outcomeStyle(status: ProposalOutcomeStatus): { label: string; style: CS
     case "executed":
       return {
         label: "Executed",
-        style: { background: "var(--brand-emerald-soft)", color: "var(--brand-emerald-ink)" },
+        style: { background: "var(--success-bg)", color: "var(--success-text)" },
       };
     case "failed":
       return {
@@ -194,8 +194,8 @@ function OutcomeBadge({ outcome }: { outcome?: ProposalOutcome | null }) {
   const { label, style } = outcomeStyle(outcome.status);
   return (
     <span
-      className="inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium shrink-0"
-      style={style}
+      className="inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold shrink-0 jx-mono jx-tabular"
+      style={{ ...style, fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}
       title={outcome.detail || outcome.message}
     >
       {label}
@@ -208,8 +208,12 @@ function SourceBadge({ topic }: { topic: string }) {
   if (!label) return null;
   return (
     <span
-      className="inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium shrink-0"
-      style={{ background: "var(--bg-surface-hover)", color: "var(--text-secondary)" }}
+      className="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0 jx-mono"
+      style={{
+        background: "var(--control-gray)",
+        color: "var(--sub)",
+        fontFamily: "var(--font-mono)",
+      }}
     >
       {label}
     </span>
@@ -221,19 +225,42 @@ function Row({
   detail,
   badge,
   avatar,
+  dotColor,
   onClick,
 }: {
   title: string;
   detail: ReactNode;
   badge?: ReactNode;
   avatar?: { avatarId?: string; name: string };
+  dotColor?: string;
   onClick: () => void;
 }) {
   return (
     <li>
       <PopoverClose asChild>
-        <button type="button" className="proactive-inbox__row" onClick={onClick}>
-          <span className="proactive-inbox__row-lead">
+        <button
+          type="button"
+          className="proactive-inbox__row jx-row jelly-pressable"
+          onClick={onClick}
+          style={{
+            borderRadius: 16,
+            padding: "10px 12px",
+          }}
+        >
+          <span className="proactive-inbox__row-lead" style={{ alignItems: "center", gap: 10 }}>
+            {dotColor && (
+              <span
+                aria-hidden="true"
+                className="shrink-0"
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: "50%",
+                  background: dotColor,
+                  boxShadow: "0 0 0 3px color-mix(in srgb, " + dotColor + " 18%, transparent)",
+                }}
+              />
+            )}
             {avatar && (
               <BotAvatar
                 avatarId={avatar.avatarId}
@@ -245,15 +272,17 @@ function Row({
             )}
             <span className="proactive-inbox__row-body">
               <span className="flex items-center gap-1.5 min-w-0">
-                <strong className="truncate">{title}</strong>
+                <strong className="truncate" style={{ fontWeight: 600, letterSpacing: "-0.02em" }}>
+                  {title}
+                </strong>
                 {badge}
               </span>
-              <small>{detail}</small>
+              <small style={{ color: "var(--sub)", letterSpacing: "-0.015em" }}>{detail}</small>
             </span>
           </span>
           <ChevronRight
             size={14}
-            strokeWidth={1.5}
+            strokeWidth={1.6}
             className="proactive-inbox__chevron"
             aria-hidden="true"
           />
@@ -392,15 +421,19 @@ function ProposalReview({
         </DialogHeader>
 
         <div
-          className="rounded-lg px-3 py-2 text-[12px] space-y-1"
-          style={{ background: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+          className="rounded-[16px] px-3.5 py-2.5 text-[12px] space-y-1"
+          style={{
+            background: "var(--faint)",
+            color: "var(--sub)",
+            boxShadow: "var(--hairline-inset)",
+          }}
         >
-          <div className="flex items-center gap-1.5 font-medium" style={{ color: "var(--text-primary)" }}>
+          <div className="flex items-center gap-1.5 font-semibold" style={{ color: "var(--ink)" }}>
             <ShieldCheck size={13} strokeWidth={1.6} aria-hidden="true" />
             <span>Action: {describeAction(currentItem.action)}</span>
           </div>
           {digestShort && (
-            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[11px] jx-mono jx-tabular" style={{ color: "var(--sub)", fontFamily: "var(--font-mono)" }}>
               Bound digest: <code>{digestShort}…</code>
             </div>
           )}
@@ -425,8 +458,8 @@ function ProposalReview({
 
         {editedSaved && !hasUnsavedEdit && (
           <div
-            className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-[12px]"
-            style={{ background: "var(--brand-emerald-soft)", color: "var(--brand-emerald-ink)" }}
+            className="flex items-center gap-1.5 rounded-[14px] px-3.5 py-2 text-[12px] font-medium"
+            style={{ background: "var(--success-bg)", color: "var(--success-text)" }}
             role="status"
           >
             <Check size={13} strokeWidth={1.75} aria-hidden="true" />
@@ -614,35 +647,135 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
-            <button type="button" className={`rail-btn ${open ? "rail-btn--active" : ""}`}
-              aria-label={`Inbox${count ? `, ${count} awaiting review` : hasNew ? ", new check-in" : ""}`}>
+            <button
+              type="button"
+              className={`rail-btn jelly-pressable ${open ? "rail-btn--active" : ""}`}
+              aria-label={`Inbox${count ? `, ${count} awaiting review` : hasNew ? ", new check-in" : ""}`}
+            >
               <InboxIcon size={18} aria-hidden="true" />
-              {count > 0 ? <span className="rail-btn__badge" aria-hidden="true">{count > 9 ? "9+" : count}</span>
-                : hasNew && <span className="rail-btn__dot rail-btn__dot--online" aria-hidden="true" />}
+              {count > 0 ? (
+                <span
+                  className="rail-btn__badge jx-badge-action jx-tabular"
+                  aria-hidden="true"
+                  style={{
+                    background: "var(--action)",
+                    color: "var(--action-ink, #ffffff)",
+                    borderRadius: "50%",
+                    fontVariantNumeric: "tabular-nums",
+                    fontWeight: 700,
+                  }}
+                >
+                  {count > 9 ? "9+" : count}
+                </span>
+              ) : (
+                hasNew && (
+                  <span
+                    className="rail-btn__dot"
+                    aria-hidden="true"
+                    style={{ background: "var(--action)" }}
+                  />
+                )
+              )}
             </button>
           </PopoverTrigger>
         </TooltipTrigger>
         <TooltipContent side="right">Inbox</TooltipContent>
       </Tooltip>
-      <PopoverContent side="right" align="start" sideOffset={12} className="proactive-inbox">
-        <div className="proactive-inbox__header">
-          <div className="proactive-inbox__title-group">
-            <PopoverTitle className="proactive-inbox__title">Inbox</PopoverTitle>
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={12}
+        className="proactive-inbox jx-face"
+        style={{
+          borderRadius: 24,
+          background: "var(--paper)",
+          boxShadow: "var(--shadow-popover), var(--hairline-inset)",
+        }}
+      >
+        <div
+          className="proactive-inbox__header"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "14px 14px 10px 16px",
+          }}
+        >
+          <div className="proactive-inbox__title-group" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <PopoverTitle
+              className="proactive-inbox__title"
+              style={{ fontWeight: 700, fontSize: 16, letterSpacing: "-0.03em", color: "var(--ink)" }}
+            >
+              Inbox
+            </PopoverTitle>
             {count > 0 && (
-              <span className="proactive-inbox__count" aria-label={`${count} awaiting review`}>
+              <span
+                className="proactive-inbox__count jx-badge-action jx-num jx-tabular"
+                aria-label={`${count} awaiting review`}
+                style={{
+                  minWidth: 22,
+                  height: 22,
+                  padding: "0 6px",
+                  borderRadius: 999,
+                  background: "var(--action)",
+                  color: "var(--action-ink, #ffffff)",
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  fontVariantNumeric: "tabular-nums",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  lineHeight: 1,
+                }}
+              >
                 {count}
               </span>
             )}
           </div>
-          <button
-            type="button"
-            className="proactive-inbox__refresh"
-            onClick={refresh}
-            aria-label="Refresh inbox"
-            title="Refresh"
-          >
-            <RotateCcw size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <button
+              type="button"
+              className="jelly-pressable"
+              onClick={() => {
+                const stamp = latest || new Date().toISOString();
+                setSeen(stamp);
+                writeStoredLastSeen(stamp);
+                refresh();
+              }}
+              style={{
+                border: "none",
+                background: "transparent",
+                color: "var(--sub)",
+                fontSize: 12.5,
+                fontWeight: 560,
+                letterSpacing: "-0.02em",
+                padding: "4px 8px",
+                borderRadius: 999,
+                cursor: "pointer",
+              }}
+              title="Mark all as read"
+            >
+              Read all
+            </button>
+            <button
+              type="button"
+              className="proactive-inbox__refresh jelly-pressable"
+              onClick={refresh}
+              aria-label="Refresh inbox"
+              title="Refresh"
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: "50%",
+                background: "var(--control-gray)",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <RotateCcw size={13} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div className="proactive-inbox__body">
@@ -659,24 +792,27 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
             <ul>
               {currentApprovals.map((item) => (
                 <Row key={item.request_id} title={item.title} detail={`${botName(item.bot_id)} · ${item.tool}`}
+                  dotColor="var(--action)"
                   avatar={botInfo(item.bot_id)}
                   onClick={() => onOpen(item.id, "review")} />
               ))}
               {github && <Row title={github.title || "GitHub draft ready"}
                 detail={`${botName(github.bot_id)} · ${github.repo} #${github.number}`}
+                dotColor="#38bdf8"
                 badge={<SourceBadge topic="github" />}
                 avatar={botInfo(github.bot_id)}
                 onClick={() => onOpen(github.bot_id, "review")} />}
               {inbox?.gmail_drafts.map(([id, draft]) => (
                 <Row key={`${id}:${draft.account}:${draft.message}`} title={draft.subject}
                   detail={`${botName(id)} · ${draft.can_send ? "Ready to send" : "Reply draft"} · ${draft.from}`}
+                  dotColor="#38bdf8"
                   badge={<SourceBadge topic="gmail" />}
                   avatar={botInfo(id)}
                   onClick={() => setReview([id, draft])} />
               ))}
               {inbox?.gmail_issues.map(([id, issue]) => (
                 <Row key={`gmail-error:${id}`} title={`${botName(id)} · Gmail watcher`}
-                  detail={issue} badge={<SourceBadge topic="gmail" />} avatar={botInfo(id)} onClick={() => onOpen(id, "routines")} />
+                  detail={issue} dotColor="var(--action)" badge={<SourceBadge topic="gmail" />} avatar={botInfo(id)} onClick={() => onOpen(id, "routines")} />
               ))}
               {initiativeProposals.map(({ bot, item }) => {
                 const src = formatSourceLabel(item.topic);
@@ -684,6 +820,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
                   <Row key={`proposal:${bot}:${item.key}`}
                     title={item.title || "Proposal"}
                     detail={`${botName(bot)} · ${describeAction(item.action)}`}
+                    dotColor="#38bdf8"
                     badge={
                       <>
                         {src && <SourceBadge topic={item.topic} />}
@@ -769,11 +906,18 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
             <h3>Daily check-ins</h3>
             <ul>{inbox?.briefs.map(([id, brief]) => (
               <Row key={id} title={botName(id)}
+                dotColor="#38bdf8"
                 avatar={botInfo(id)}
                 detail={<>
-                  <time dateTime={brief.created_at}>{new Date(brief.created_at).toLocaleString(undefined, {
-                    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-                  })}</time>{" · "}{briefSummary(brief)}
+                  <time
+                    className="jx-mono jx-tabular"
+                    style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}
+                    dateTime={brief.created_at}
+                  >
+                    {new Date(brief.created_at).toLocaleString(undefined, {
+                      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+                    })}
+                  </time>{" · "}{briefSummary(brief)}
                 </>}
                 onClick={() => onOpen(id, brief.approvals || brief.github_review ? "review" : brief.failed ? "routines" : "chat")} />
             ))}</ul>
@@ -782,6 +926,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
             <h3>Recent routines</h3>
             <ul>{recent.map(({ id, key, run, failed }) => (
               <Row key={`${id}:${key}`} title={run.name}
+                dotColor={failed ? "var(--action)" : "var(--sub)"}
                 avatar={botInfo(id)}
                 detail={`${botName(id)} · ${run.status === "interrupted" ? "Interrupted" : failed ? "Failed" : "Completed"}`}
                 onClick={() => onOpen(id, failed ? "routines" : "chat")} />

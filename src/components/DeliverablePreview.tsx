@@ -176,31 +176,47 @@ function LivePreview({ botId, relativePath }: { botId: string; relativePath: str
     <header className="output-toolbar">
       <DialogTitle className="output-title" title={relativePath}>
         <FileIcon size={18} aria-hidden="true" />
-        <span className="truncate">{relativePath}</span>
+        <span className="truncate jx-mono" style={{ fontFamily: "var(--font-mono)" }}>
+          {relativePath}
+        </span>
       </DialogTitle>
       <div className="output-actions">
-        <button type="button" title="Open" aria-label="Open" disabled={!file}
+        <button type="button" className="jelly-pressable" title="Open" aria-label="Open" disabled={!file}
+          style={{ borderRadius: 999 }}
           onClick={() => void act(openWorkspacePath(botId, relativePath, false))}>
           <ExternalLink size={16} aria-hidden="true" /><span>Open</span>
         </button>
-        <button type="button" title="Open folder" aria-label="Open folder" disabled={!file}
+        <button type="button" className="jelly-pressable" title="Open folder" aria-label="Open folder" disabled={!file}
+          style={{ borderRadius: 999 }}
           onClick={() => void act(openWorkspacePath(botId, relativePath, true))}>
           <FolderOpen size={16} aria-hidden="true" /><span>Open folder</span>
         </button>
-        <button type="button" title="Copy path" aria-label="Copy path" disabled={!file}
+        <button type="button" className="jelly-pressable" title="Copy path" aria-label="Copy path" disabled={!file}
+          style={{ borderRadius: 999 }}
           onClick={() => file && void act(navigator.clipboard.writeText(file.path), "Path copied")}>
           <Copy size={16} aria-hidden="true" /><span>Copy path</span>
         </button>
-        <button type="button" className="output-save" disabled={!file}
-          onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}>
+        <button
+          type="button"
+          className="output-save jelly-pressable"
+          disabled={!file}
+          style={{
+            borderRadius: 999,
+            background: "var(--action)",
+            color: "var(--action-ink, #ffffff)",
+            fontWeight: 600,
+          }}
+          onClick={() => void act(invoke("save_output_copy", { botId, relativePath }), "Copy saved")}
+        >
           <Save size={16} aria-hidden="true" />Save copy
         </button>
       </div>
-      <button type="button" className="output-expand" title={sizeLabel} aria-label={sizeLabel}
+      <button type="button" className="output-expand jelly-pressable" title={sizeLabel} aria-label={sizeLabel}
+        style={{ borderRadius: "50%" }}
         aria-pressed={expanded} onClick={() => setExpanded(prev => !prev)}>
         {expanded ? <Minimize size={16} aria-hidden="true" /> : <Maximize size={16} aria-hidden="true" />}
       </button>
-      <DialogClose title="Close preview" aria-label="Close preview">
+      <DialogClose className="jelly-pressable" title="Close preview" aria-label="Close preview" style={{ borderRadius: "50%" }}>
         <X size={16} aria-hidden="true" />
       </DialogClose>
     </header>
@@ -269,15 +285,58 @@ export function Deliverables({ botId, tools, answer }: {
   if (!botId || !isTauriRuntime() || verifiedPaths.length === 0) return null;
   return <div className="output-links">{verifiedPaths.map(relativePath =>
     <Dialog key={botId + "/" + relativePath}>
-      <DialogTrigger className="output-chip" title={relativePath} aria-label={"Preview " + relativePath}>
-        {relativePath.toLowerCase().endsWith(".csv")
-          ? <FileSpreadsheet size={17} aria-hidden="true" />
-          : <FileText size={17} aria-hidden="true" />}
-        <span className="truncate">{relativePath.split("/").pop()}</span>
-        {relativePath.includes("/") && <small className="truncate">{relativePath.slice(0, relativePath.lastIndexOf("/"))}</small>}
-        <span className="output-chip__action">Preview</span>
+      <DialogTrigger
+        className="output-chip jx-row jelly-pressable"
+        title={relativePath}
+        aria-label={"Preview " + relativePath}
+        style={{
+          borderRadius: 16,
+          background: "var(--paper)",
+          boxShadow: "var(--shadow-stage-item), var(--hairline-inset)",
+        }}
+      >
+        <span
+          className="jx-icon shrink-0"
+          style={{
+            width: 28,
+            height: 28,
+            borderRadius: 10,
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "var(--faint)",
+            boxShadow: "var(--hairline-inset)",
+          }}
+          aria-hidden="true"
+        >
+          {relativePath.toLowerCase().endsWith(".csv")
+            ? <FileSpreadsheet size={15} />
+            : <FileText size={15} />}
+        </span>
+        <span className="truncate font-semibold" style={{ letterSpacing: "-0.02em" }}>
+          {relativePath.split("/").pop()}
+        </span>
+        {relativePath.includes("/") && (
+          <small className="truncate jx-mono" style={{ fontFamily: "var(--font-mono)" }}>
+            {relativePath.slice(0, relativePath.lastIndexOf("/"))}
+          </small>
+        )}
+        <span
+          className="output-chip__action jx-end"
+          style={{
+            borderRadius: 999,
+            background: "var(--control-gray)",
+            fontWeight: 600,
+          }}
+        >
+          Preview
+        </span>
       </DialogTrigger>
-      <DialogContent showCloseButton={false} className="output-dialog" aria-describedby={undefined}>
+      <DialogContent
+        showCloseButton={false}
+        className="output-dialog"
+        aria-describedby={undefined}
+      >
         <LivePreview botId={botId} relativePath={relativePath} />
       </DialogContent>
     </Dialog>

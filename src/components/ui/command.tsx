@@ -171,7 +171,7 @@ function CommandShortcut({
     <span
       data-slot="command-shortcut"
       className={cn(
-        "ml-auto inline-flex items-center rounded-[6px] bg-[var(--faint)] px-1.5 py-0.5 text-[11px] font-medium tracking-[-0.01em] tabular-nums text-[var(--sub)]",
+        "ml-auto inline-flex items-center rounded-[6px] bg-[var(--faint)] px-1.5 py-0.5 font-mono text-[11px] font-medium tracking-[-0.01em] tabular-nums text-[var(--sub)]",
         className
       )}
       {...props}

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   ChevronRight,
@@ -12,6 +12,9 @@ import {
 import { ModelPickerField } from "./ModelPickerField";
 import type { ProviderSettingsSummary } from "../types/bot";
 import { defaultModelFor } from "../utils/providers";
+
+const FOLD_SPRING = { type: "spring", stiffness: 420, damping: 32, mass: 0.72 } as const;
+const CHEVRON_SPRING = { type: "spring", stiffness: 460, damping: 28, mass: 0.65 } as const;
 
 type ErrorTone = "danger" | "warning";
 
@@ -127,25 +130,46 @@ export function InlineErrorCard({
   const trimmedMsg = message.trim();
   const hasSeparateDetails = trimmedMsg.length > 0 && trimmedMsg !== classified.guidance;
 
+  const isDanger = classified.tone === "danger";
+
   return (
     <motion.section
-      initial={{ opacity: 0, y: 6, scale: 0.98 }}
+      initial={{ opacity: 0, y: 8, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ type: "spring", stiffness: 420, damping: 26, mass: 0.75 }}
       role="alert"
-      className="inline-error-card"
+      className="inline-error-card jx-face"
       data-tone={classified.tone}
+      style={{
+        borderRadius: 20,
+        background: "var(--paper)",
+        boxShadow: "var(--shadow-stage-item), var(--hairline-inset)",
+      }}
     >
       <div className="inline-error-card__head">
         <span
-          className={`inline-error-card__glyph inline-error-card__glyph--${classified.tone}`}
+          className={`inline-error-card__glyph inline-error-card__glyph--${classified.tone} jx-icon shrink-0`}
+          style={{
+            width: 30,
+            height: 30,
+            borderRadius: "50%",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: isDanger
+              ? "var(--action)"
+              : "var(--warning-bg)",
+            color: isDanger ? "var(--action-ink, #ffffff)" : "var(--warning-text)",
+          }}
           aria-hidden="true"
         >
-          <Icon size={13} strokeWidth={1.5} />
+          <Icon size={14} strokeWidth={1.7} />
         </span>
 
         <div className="inline-error-card__copy">
-          <p className="inline-error-card__title">{classified.title}</p>
+          <p className="inline-error-card__title" style={{ fontWeight: 600, letterSpacing: "-0.02em" }}>
+            {classified.title}
+          </p>
           <p className="inline-error-card__desc">{classified.guidance}</p>
         </div>
 
@@ -155,14 +179,22 @@ export function InlineErrorCard({
             className="inline-error-card__details-toggle jelly-pressable"
             aria-expanded={showDetails}
             onClick={() => setShowDetails((prev) => !prev)}
+            style={{
+              borderRadius: 999,
+              padding: "4px 10px",
+              background: "var(--control-gray)",
+              fontWeight: 560,
+            }}
           >
             <span>Details</span>
-            <ChevronRight
-              size={12}
-              strokeWidth={1.5}
-              className={`jelly-spring${showDetails ? " inline-error-card__chev--open" : ""}`}
+            <motion.span
+              animate={{ rotate: showDetails ? 90 : 0 }}
+              transition={CHEVRON_SPRING}
+              style={{ display: "inline-flex", alignItems: "center" }}
               aria-hidden="true"
-            />
+            >
+              <ChevronRight size={12} strokeWidth={1.6} />
+            </motion.span>
           </button>
         )}
         <button
@@ -171,71 +203,124 @@ export function InlineErrorCard({
           onClick={onDismiss}
           aria-label="Dismiss error"
           title="Dismiss"
+          style={{ borderRadius: "50%", background: "var(--control-gray)" }}
         >
-          <X size={13} strokeWidth={1.5} aria-hidden="true" />
+          <X size={13} strokeWidth={1.6} aria-hidden="true" />
         </button>
       </div>
 
-      {onSwitchModel && showPicker && (
-        <div className="inline-error-card__picker">
-          <div className="min-w-[145px] flex-[0.9]">
-            <ModelPickerField
-              compact
-              label="Provider"
-              providers={providers}
-              disabled={busy}
-              value={activeProvider}
-              onValueChange={(next) => onSwitchModel(next, defaultModelFor(providers, next))}
-            />
-          </div>
-          <div className="min-w-[185px] flex-[1.35]">
-            <ModelPickerField
-              compact
-              label="Model"
-              models={modelChoices}
-              disabled={busy}
-              value={activeModel}
-              onValueChange={(next) => onSwitchModel(activeProvider, next)}
-            />
-          </div>
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {onSwitchModel && showPicker && (
+          <motion.div
+            key="error-picker-fold"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={FOLD_SPRING}
+            style={{ overflow: "hidden" }}
+          >
+            <div className="inline-error-card__picker">
+              <div className="min-w-[145px] flex-[0.9]">
+                <ModelPickerField
+                  compact
+                  label="Provider"
+                  providers={providers}
+                  disabled={busy}
+                  value={activeProvider}
+                  onValueChange={(next) => onSwitchModel(next, defaultModelFor(providers, next))}
+                />
+              </div>
+              <div className="min-w-[185px] flex-[1.35]">
+                <ModelPickerField
+                  compact
+                  label="Model"
+                  models={modelChoices}
+                  disabled={busy}
+                  value={activeModel}
+                  onValueChange={(next) => onSwitchModel(activeProvider, next)}
+                />
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="inline-error-card__actions">
-        {onSwitchModel && <button
-          type="button"
-          className="inline-error-card__link jelly-pressable"
-          aria-expanded={showPicker}
-          onClick={() => setShowPicker(open => !open)}
-        >
-          Change model
-        </button>}
-        {(showDetails || !hasSeparateDetails || classified.title === "API key required") && <button
-          type="button"
-          className="inline-error-card__link jelly-pressable"
-          onClick={onOpenProviderSettings}
-        >
-          <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
-          <span>Providers &amp; keys</span>
-        </button>}
+        {onSwitchModel && (
+          <button
+            type="button"
+            className="inline-error-card__link jelly-pressable"
+            aria-expanded={showPicker}
+            onClick={() => setShowPicker((open) => !open)}
+            style={{
+              borderRadius: 999,
+              background: "var(--control-gray)",
+              color: "var(--ink)",
+              fontWeight: 560,
+            }}
+          >
+            Change model
+          </button>
+        )}
+        {(showDetails || !hasSeparateDetails || classified.title === "API key required") && (
+          <button
+            type="button"
+            className="inline-error-card__link jelly-pressable"
+            onClick={onOpenProviderSettings}
+            style={{
+              borderRadius: 999,
+              background: "var(--control-gray)",
+              color: "var(--ink)",
+              fontWeight: 560,
+            }}
+          >
+            <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
+            <span>Providers &amp; keys</span>
+          </button>
+        )}
         {canRetry && (
           <button
             type="button"
             className="inline-error-card__retry jelly-pressable"
             disabled={busy}
             onClick={onRetry}
+            style={{
+              borderRadius: 999,
+              background: "var(--action)",
+              color: "var(--action-ink, #ffffff)",
+              fontWeight: 600,
+            }}
           >
-            <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" />
+            <RefreshCw size={13} strokeWidth={1.6} aria-hidden="true" />
             <span>Try again</span>
           </button>
         )}
       </div>
 
-      {showDetails && hasSeparateDetails && (
-        <pre className="inline-error-card__details">
-          <code>{trimmedMsg}</code>
-        </pre>
-      )}
+      <AnimatePresence initial={false}>
+        {showDetails && hasSeparateDetails && (
+          <motion.div
+            key="error-details-fold"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={FOLD_SPRING}
+            style={{ overflow: "hidden" }}
+          >
+            <pre
+              className="inline-error-card__details jx-mono"
+              style={{
+                fontFamily: "var(--font-mono)",
+                borderRadius: 14,
+                background: "var(--faint)",
+                boxShadow: "var(--hairline-inset)",
+              }}
+            >
+              <code>{trimmedMsg}</code>
+            </pre>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.section>
   );
 }

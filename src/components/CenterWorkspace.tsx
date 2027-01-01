@@ -1091,9 +1091,9 @@ export function CenterWorkspace({
                     style={{
                       position: "absolute",
                       inset: 0,
-                      borderRadius: "inherit",
+                      borderRadius: "999px",
                       background: "var(--paper, var(--bg-surface))",
-                      boxShadow: "var(--shadow-stage-item, none)",
+                      boxShadow: "var(--shadow-stage-item, none), var(--hairline-inset, none)",
                       pointerEvents: "none",
                       zIndex: 0,
                     }}
@@ -1167,7 +1167,7 @@ export function CenterWorkspace({
               >
                 <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
                 <ProviderLogo provider={activeProvider} size={13} />
-                <span className="composer-pill__model-name jx-tabular">{compactModelLabel(activeModel)}</span>
+                <span className="composer-pill__model-name jx-mono jx-tabular">{compactModelLabel(activeModel)}</span>
                 <span className="topbar-model-btn__provider">
                   {providerLabel(providers, activeProvider)}
                 </span>
@@ -1179,7 +1179,7 @@ export function CenterWorkspace({
                   side="bottom"
                   align="end"
                   sideOffset={10}
-                  className="model-popover"
+                  className="model-popover jx-shell"
                   aria-label="Model & provider selector"
                 >
                   <div className="model-popover__header">
@@ -1290,37 +1290,49 @@ export function CenterWorkspace({
           </div>
 
           {contextBudget && (messages.length > 0 || budgetHigh) && (
-            <ContextMeter
-              limit={contextBudget.context_limit}
-              used={contextBudget.estimated_tokens}
-              model={
-                contextBudget.capability_tier === "frontier"
-                  ? `${activeModel} · Frontier`
-                  : contextBudget.capability_tier === "local_compact"
-                    ? `${activeModel} · Compact`
-                    : activeModel
-              }
-              variant="ring"
-              breakdown={[
-                {
-                  key: "system",
-                  label: "System, SKILL & MEMORY",
-                  tokens: contextBudget.system_tokens,
-                },
-                {
-                  key: "messages",
-                  label: `Messages (${contextBudget.message_count})`,
-                  tokens: contextBudget.history_tokens,
-                },
-              ]}
-              compacted={
-                contextBudget.compacted_count > 0
-                  ? {
-                      note: `${contextBudget.compacted_count} older message(s) were summarized to stay within the context window.`,
-                    }
-                  : false
-              }
-            />
+            <span
+              className="jx-mono jx-tabular"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                borderRadius: "999px",
+                background: "var(--control-gray, var(--faint))",
+                boxShadow: "var(--hairline-inset, none)",
+                padding: "1px 6px",
+              }}
+            >
+              <ContextMeter
+                limit={contextBudget.context_limit}
+                used={contextBudget.estimated_tokens}
+                model={
+                  contextBudget.capability_tier === "frontier"
+                    ? `${activeModel} · Frontier`
+                    : contextBudget.capability_tier === "local_compact"
+                      ? `${activeModel} · Compact`
+                      : activeModel
+                }
+                variant="ring"
+                breakdown={[
+                  {
+                    key: "system",
+                    label: "System, SKILL & MEMORY",
+                    tokens: contextBudget.system_tokens,
+                  },
+                  {
+                    key: "messages",
+                    label: `Messages (${contextBudget.message_count})`,
+                    tokens: contextBudget.history_tokens,
+                  },
+                ]}
+                compacted={
+                  contextBudget.compacted_count > 0
+                    ? {
+                        note: `${contextBudget.compacted_count} older message(s) were summarized to stay within the context window.`,
+                      }
+                    : false
+                }
+              />
+            </span>
           )}
 
           {!confirmClear && (
@@ -1459,7 +1471,7 @@ export function CenterWorkspace({
                       </span>
                     ))}
                     {members.length > 4 && (
-                      <span className="room-welcome__overflow jx-tabular">+{members.length - 4}</span>
+                      <span className="room-welcome__overflow jx-mono jx-tabular">+{members.length - 4}</span>
                     )}
                   </div>
                 )}
@@ -1836,7 +1848,11 @@ export function CenterWorkspace({
             {room.members.map((id) => {
               const member = members.find((m) => m.id === id);
               return (
-                <button type="button" key={id} disabled={!member || sending || isStreaming}
+                <button
+                  type="button"
+                  key={id}
+                  className="jelly-pressable jx-mono"
+                  disabled={!member || sending || isStreaming}
                   aria-pressed={id === recipient?.id}
                   title={member ? member.name + " · " + member.role : "Member unavailable"}
                   onClick={() => {
