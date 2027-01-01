@@ -40,6 +40,7 @@ import type {
   BotSummary,
   ChatMessage,
   ChatPlanState,
+  CitationValidationReport,
   Reaction,
   ContextBudget,
   InspectorTab,
@@ -344,6 +345,7 @@ type ReactToMessage = (id: string, emoji: Reaction | null, author?: string) => P
 interface ChatMessageItemProps {
   onReact: ReactToMessage;
   msg: ChatMessage;
+  citationValidation?: CitationValidationReport;
   showDivider: boolean;
   animateEnter?: boolean;
   avatarId: string;
@@ -363,6 +365,7 @@ interface ChatMessageItemProps {
 
 const ChatMessageItem = memo(function ChatMessageItem({
   msg,
+  citationValidation,
   onReact,
   showDivider,
   animateEnter = false,
@@ -488,6 +491,63 @@ const ChatMessageItem = memo(function ChatMessageItem({
               {!sandbox && (
                 <Deliverables botId={msg.room_bot_id ?? botId} tools={msg.tool_calls} answer={parsed?.answer ?? ""} />
               )}
+              {citationValidation && (() => {
+                const { verified, unknown_urls, verified_visited_urls, verified_snippet_urls } =
+                  citationValidation;
+                if (unknown_urls.length > 0) {
+                  return (
+                    <div
+                      role="alert"
+                      className="mt-2 rounded-lg px-3 py-2 text-[12px] space-y-1"
+                      style={{ background: "var(--danger-bg)", color: "var(--danger-text)" }}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <AlertTriangle size={13} aria-hidden="true" />
+                        <span>
+                          Unverified citations — {unknown_urls.length} URL
+                          {unknown_urls.length === 1 ? "" : "s"} not in collected sources
+                        </span>
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 break-all">
+                        {unknown_urls.map((u) => (
+                          <li key={u}>{u}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                }
+                if (verified) {
+                  return (
+                    <div
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px]"
+                      style={{
+                        background: "var(--brand-emerald-soft)",
+                        color: "var(--brand-emerald-ink)",
+                      }}
+                    >
+                      <ShieldCheck size={13} aria-hidden="true" />
+                      <span>
+                        Citations verified: {verified_visited_urls.length} visited page
+                        {verified_visited_urls.length === 1 ? "" : "s"} ·{" "}
+                        {verified_snippet_urls.length} snippet
+                        {verified_snippet_urls.length === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px]"
+                    style={{
+                      background: "var(--bg-sidebar)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    <span>No collected source URLs were cited in this report.</span>
+                  </div>
+                );
+              })()}
             </div>
           )}
           {msg.reaction && (msg.role === "assistant" ? (
@@ -518,6 +578,7 @@ interface CenterWorkspaceProps {
   bubbleAccent: BubbleAccentMode;
   sendKeyMode: SendKeyMode;
   messages: ChatMessage[];
+  citationValidationByMsgId?: Record<string, CitationValidationReport>;
   streamingText: string | null;
   streamingReasoning?: string;
   streamingTools: ToolCallRecord[];
@@ -582,6 +643,7 @@ export function CenterWorkspace({
   bubbleAccent,
   sendKeyMode,
   messages,
+  citationValidationByMsgId,
   streamingText,
   streamingReasoning = "",
   streamingTools,
@@ -1738,6 +1800,7 @@ export function CenterWorkspace({
                 return <ChatMessageItem
                   key={msg.id}
                   msg={msg}
+                  citationValidation={citationValidationByMsgId?.[msg.id]}
                   botId={bot?.id}
                   sandbox={!room && Boolean(config?.permissions.sandbox)}
                   onReact={onReact}

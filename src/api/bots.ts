@@ -38,6 +38,8 @@ import type {
   UpdateBotConfigRequest,
   UpsertCustomProviderRequest,
   ApplyOrganizationReport,
+  CitationValidationReport,
+  CollectedCitationSource,
   CustomCategoryRule,
   FolderOrganizationPlan,
   OnboardingState,
@@ -596,13 +598,13 @@ export function previewFolderOrganization(
 
 export function applyFolderOrganization(params: {
   botId?: string | null;
-  plan: FolderOrganizationPlan;
+  previewId: string;
   selectedIds: string[];
   expectedDigest: string;
 }): Promise<ApplyOrganizationReport> {
   return invoke<ApplyOrganizationReport>("apply_folder_organization", {
     botId: params.botId ?? null,
-    plan: params.plan,
+    previewId: params.previewId,
     selectedIds: params.selectedIds,
     expectedDigest: params.expectedDigest,
   });
@@ -613,4 +615,11 @@ export function gatherResearchSources(
   depth: "quick" | "standard" | "deep",
 ): Promise<ResearchSourcesBundle> {
   return invoke<ResearchSourcesBundle>("gather_research_sources", { topic, depth });
+}
+
+export function validateResearchCitations(
+  report: string,
+  sources: CollectedCitationSource[],
+): Promise<CitationValidationReport> {
+  return invoke<CitationValidationReport>("validate_research_citations", { report, sources });
 }

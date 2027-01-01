@@ -5367,8 +5367,10 @@ pub async fn preview_folder_organization(
     state: State<'_, AppState>,
 ) -> Result<wiskbot_core::organizer::FolderOrganizationPlan, ErrorPayload> {
     let data_dir = state.data_dir.clone();
+    let previews = Arc::clone(&state.organizer_previews);
     tauri::async_runtime::spawn_blocking(move || {
-        wiskbot_core::organizer::preview_folder_organization(
+        wiskbot_core::organizer::preview_and_store(
+            &previews,
             &data_dir,
             &root,
             mode,
@@ -5387,16 +5389,18 @@ pub async fn preview_folder_organization(
 #[tauri::command]
 pub async fn apply_folder_organization(
     bot_id: Option<String>,
-    plan: wiskbot_core::organizer::FolderOrganizationPlan,
+    preview_id: String,
     selected_ids: Vec<String>,
     expected_digest: String,
     state: State<'_, AppState>,
 ) -> Result<wiskbot_core::organizer::ApplyOrganizationReport, ErrorPayload> {
+    let previews = Arc::clone(&state.organizer_previews);
     with_store(Arc::clone(&state.store), move |store| {
-        wiskbot_core::organizer::apply_folder_organization(
+        wiskbot_core::organizer::apply_stored_preview(
             store,
+            &previews,
             bot_id.as_deref(),
-            &plan,
+            &preview_id,
             &selected_ids,
             &expected_digest,
         )
@@ -5519,4 +5523,12 @@ pub async fn gather_research_sources(
         sources,
         error,
     })
+}
+
+#[tauri::command]
+pub fn validate_research_citations(
+    report: String,
+    sources: Vec<wiskbot_core::CollectedCitationSource>,
+) -> wiskbot_core::CitationValidationReport {
+    wiskbot_core::validate_research_citations(&report, &sources)
 }

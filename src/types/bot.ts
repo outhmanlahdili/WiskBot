@@ -245,6 +245,7 @@ export interface SkippedFile {
 }
 
 export interface FolderOrganizationPlan {
+  preview_id: string;
   root: string;
   mode: OrganizeMode;
   plan_digest_sha256: string;
@@ -282,6 +283,19 @@ export interface ResearchSourcesBundle {
   provider_used: string;
   sources: ResearchSource[];
   error?: string | null;
+}
+
+export interface CollectedCitationSource {
+  url: string;
+  visited: boolean;
+}
+
+export interface CitationValidationReport {
+  verified: boolean;
+  cited_urls: string[];
+  verified_visited_urls: string[];
+  verified_snippet_urls: string[];
+  unknown_urls: string[];
 }
 
 export type ProviderApiFormat = "ollama" | "gemini" | "openai" | "anthropic";

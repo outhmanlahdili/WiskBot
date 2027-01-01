@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::{redirect::Policy, Client, Url};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -901,6 +902,118 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectedCitationSource {
+    pub url: String,
+    pub visited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationValidationReport {
+    pub verified: bool,
+    pub cited_urls: Vec<String>,
+    pub verified_visited_urls: Vec<String>,
+    pub verified_snippet_urls: Vec<String>,
+    pub unknown_urls: Vec<String>,
+}
+
+fn normalize_citation_url(raw: &str) -> Option<String> {
+    let mut cleaned = raw.trim().to_string();
+    while let Some(last) = cleaned.chars().last() {
+        let strip = matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | ']' | '>' | '"' | '\'' | '*')
+            || (last == ')' && cleaned.matches(')').count() > cleaned.matches('(').count());
+        if strip {
+            cleaned.pop();
+        } else {
+            break;
+        }
+    }
+    let mut parsed = Url::parse(&cleaned).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    parsed.set_fragment(None);
+    let mut out = parsed.to_string();
+    if parsed.path() != "/" && out.ends_with('/') && parsed.query().is_none() {
+        out.pop();
+    }
+    Some(out)
+}
+
+fn extract_cited_urls(report: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let bytes = report.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &report[i..];
+        let matched = rest.starts_with("https://") || rest.starts_with("http://");
+        if matched {
+            let end_rel = rest
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            '<' | '>' | '"' | '\'' | '`' | '{' | '}' | '|' | '^' | '[' | ']'
+                        )
+                })
+                .unwrap_or(rest.len());
+            if let Some(norm) = normalize_citation_url(&rest[..end_rel]) {
+                if seen.insert(norm.clone()) {
+                    out.push(norm);
+                }
+            }
+            i += end_rel.max(1);
+        } else {
+            let ch = rest.chars().next().unwrap();
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Validates URLs cited in a generated research report against the URLs collected for that run.
+/// Keeps visited pages distinct from snippet-only results, and withholds `verified` if any
+/// cited URL was not collected or if zero collected URLs were cited.
+pub fn validate_research_citations(
+    report: &str,
+    sources: &[CollectedCitationSource],
+) -> CitationValidationReport {
+    let mut known: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for src in sources {
+        if let Some(norm) = normalize_citation_url(&src.url) {
+            known
+                .entry(norm)
+                .and_modify(|v| *v = *v || src.visited)
+                .or_insert(src.visited);
+        }
+    }
+
+    let cited_urls = extract_cited_urls(report);
+    let mut verified_visited_urls = Vec::new();
+    let mut verified_snippet_urls = Vec::new();
+    let mut unknown_urls = Vec::new();
+
+    for url in &cited_urls {
+        match known.get(url) {
+            Some(true) => verified_visited_urls.push(url.clone()),
+            Some(false) => verified_snippet_urls.push(url.clone()),
+            None => unknown_urls.push(url.clone()),
+        }
+    }
+
+    let verified = unknown_urls.is_empty()
+        && (!verified_visited_urls.is_empty() || !verified_snippet_urls.is_empty());
+
+    CitationValidationReport {
+        verified,
+        cited_urls,
+        verified_visited_urls,
+        verified_snippet_urls,
+        unknown_urls,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -980,5 +1093,49 @@ mod tests {
         assert!(parsed
             .into_iter()
             .all(|(_, url, _)| validate_public_web_url(&url).is_ok()));
+    }
+
+    #[test]
+    fn validate_research_citations_flags_invented_urls_and_preserves_visited_vs_snippet() {
+        let sources = vec![
+            CollectedCitationSource {
+                url: "https://tauri.app/docs/start/".into(),
+                visited: true,
+            },
+            CollectedCitationSource {
+                url: "https://example.org/benchmark".into(),
+                visited: false,
+            },
+        ];
+        let report = "Tauri uses system webviews (https://tauri.app/docs/start/#intro). \
+            See also [bench](https://example.org/benchmark), and https://invented.example.com/fake.";
+        let res = validate_research_citations(report, &sources);
+        assert!(!res.verified, "unknown URL must withhold verified status");
+        assert_eq!(res.verified_visited_urls, vec!["https://tauri.app/docs/start"]);
+        assert_eq!(res.verified_snippet_urls, vec!["https://example.org/benchmark"]);
+        assert_eq!(res.unknown_urls, vec!["https://invented.example.com/fake"]);
+    }
+
+    #[test]
+    fn validate_research_citations_verifies_when_all_urls_known() {
+        let sources = vec![
+            CollectedCitationSource {
+                url: "https://tauri.app/v2".into(),
+                visited: true,
+            },
+            CollectedCitationSource {
+                url: "https://rust-lang.org/learn".into(),
+                visited: false,
+            },
+        ];
+        let report = "Sources: https://tauri.app/v2 and https://rust-lang.org/learn.";
+        let res = validate_research_citations(report, &sources);
+        assert!(res.verified);
+        assert!(res.unknown_urls.is_empty());
+        assert_eq!(res.verified_visited_urls.len(), 1);
+        assert_eq!(res.verified_snippet_urls.len(), 1);
+
+        let empty = validate_research_citations("No links here.", &sources);
+        assert!(!empty.verified);
     }
 }

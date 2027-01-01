@@ -60,6 +60,8 @@ pub struct WatchStatus {
     account: String,
     checked_at: Option<DateTime<Utc>>,
     error: Option<String>,
+    #[serde(default)]
+    pub draft_count: usize,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -293,7 +295,7 @@ async fn commit(
     let id = bot.to_owned();
     with_store(state.store.clone(), move |store| {
         replace(store, &id, &old, &next, require_access)?;
-        Ok(next.status)
+        Ok(next.status_with_counts())
     })
     .await
     .map_err(|e| e.to_string())
@@ -337,6 +339,12 @@ fn history_id(value: &Value) -> Result<&str> {
 }
 
 impl Watch {
+    fn status_with_counts(&self) -> WatchStatus {
+        let mut status = self.status.clone();
+        status.draft_count = self.drafts.len();
+        status
+    }
+
     fn check_account(&self, account: &str) -> Result<()> {
         if self.status.account != account {
             return Err(
@@ -354,6 +362,7 @@ impl Watch {
             account,
             checked_at: Some(Utc::now()),
             error: None,
+            draft_count: 0,
         };
         self.cursor = cursor;
         self.pending.clear();
@@ -586,7 +595,7 @@ async fn run(app: &AppHandle, state: &AppState, bot: &str, old: Watch) -> Result
     if let Err(error) = &result {
         // Retry from the original cursor if a read or generation failed.
         if old.status.error.as_ref() == Some(error) {
-            return Ok(old.status);
+            return Ok(old.status_with_counts());
         }
         next = old.clone();
         next.status.error = Some(error.clone());
@@ -644,7 +653,7 @@ pub fn poll(app: AppHandle) {
 
 #[tauri::command]
 pub async fn gmail_watch_status(state: State<'_, AppState>, bot: String) -> Result<WatchStatus> {
-    Ok(snapshot(&state, &bot).await?.status)
+    Ok(snapshot(&state, &bot).await?.status_with_counts())
 }
 
 #[tauri::command]
@@ -1253,5 +1262,17 @@ mod tests {
         // Crash-guard / replay (`sending = true`) rejected.
         draft.sending = true;
         assert!(verify_draft_send_binding(&draft, "alice@example.com", "Re: Invoice 42", "Confirmed, thanks!", &digest).is_err());
+    }
+
+    #[test]
+    fn watch_status_reports_draft_count_and_accepts_legacy_json() {
+        let mut watch: Watch = serde_json::from_str(
+            r#"{"enabled":true,"subject":"invoice","account":"me@example.com","checked_at":null,"error":null,"cursor":"1","pending":[],"drafts":[{"account":"me@example.com","message":"m1","subject":"Invoice","from":"a@example.com","body":"hi"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(watch.status.draft_count, 0);
+        assert_eq!(watch.status_with_counts().draft_count, 1);
+        watch.drafts.clear();
+        assert_eq!(watch.status_with_counts().draft_count, 0);
     }
 }

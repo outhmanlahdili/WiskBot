@@ -104,6 +104,7 @@ pub use tools::{
 pub use validation::{sanitize_bot_id, validate_base_url, validate_bot_id, validate_model_id};
 pub use web::{
     execute_web_fetch, execute_web_search, search_web_structured, validate_public_web_url,
+    validate_research_citations, CitationValidationReport, CollectedCitationSource,
     StructuredSearchResponse, WebSearchResult,
 };
 pub use web_proxy::{is_non_public_ip, is_public_ip, start_connect_proxy, ScopedWebProxy};

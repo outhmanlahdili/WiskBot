@@ -245,7 +245,7 @@ export function OnboardingModal({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) void onSkip(step); }}>
-      <DialogContent className="max-w-[640px] max-h-[90vh] overflow-y-auto p-6">
+      <DialogContent showCloseButton={false} className="max-w-[640px] max-h-[90vh] overflow-y-auto p-6">
         <div className="flex items-center justify-between gap-3 mb-2">
           <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
             Step {stepIndex} of 3

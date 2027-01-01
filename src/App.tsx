@@ -16,8 +16,11 @@ import {
   loadRoomHistory,
   saveOnboardingState,
   updateRoom,
+  validateResearchCitations,
 } from "./api/bots";
 import type {
+  CitationValidationReport,
+  CollectedCitationSource,
   OnboardingGoal,
   OnboardingState,
   OnboardingStep,
@@ -243,7 +246,7 @@ export function App() {
   const [memorySyncVersion, setMemorySyncVersion] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
   const [inspectorFocusRequest, setInspectorFocusRequest] = useState<{
-    target: "workspace" | "permissions";
+    target: "workspace" | "permissions" | "routines";
     nonce: number;
   } | null>(null);
   const [inspectorDirty, setInspectorDirty] = useState(false);
@@ -267,6 +270,10 @@ export function App() {
   const healthReqByProviderRef = useRef<Record<string, number>>({});
   const historyEpochByBotRef = useRef<Record<string, number>>({});
   const finishedStreamsRef = useRef<Set<string>>(new Set());
+  const researchSourcesByStreamRef = useRef<Record<string, CollectedCitationSource[]>>({});
+  const [citationValidationByMsgId, setCitationValidationByMsgId] = useState<
+    Record<string, CitationValidationReport>
+  >({});
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -751,6 +758,21 @@ export function App() {
             return { ...prev, [conversation_id]: message ? appendOnce(history, message) : history };
           });
         }
+        const pendingResearchSources = researchSourcesByStreamRef.current[stream_id];
+        if (pendingResearchSources) {
+          delete researchSourcesByStreamRef.current[stream_id];
+          if (message && !cancelled) {
+            void validateResearchCitations(message.content, pendingResearchSources)
+              .then((report) => {
+                if (!active) return;
+                setCitationValidationByMsgId((prev) => ({
+                  ...prev,
+                  [message.id]: report,
+                }));
+              })
+              .catch(() => {});
+          }
+        }
         setBudgetByBot((prev) => ({ ...prev, [conversation_id]: context_budget }));
         pulse(conversation_id, event.payload.bot_id, completionMood(event.payload));
         setStreamAnnouncement(cancelled ? "Generation stopped." : "Response complete.");
@@ -769,6 +791,7 @@ export function App() {
         flushPendingDeltas();
         const { conversation_id, stream_id, error, partial_message, context_budget } = event.payload;
         delete pendingDeltas[conversation_id];
+        delete researchSourcesByStreamRef.current[stream_id];
         finishedStreamsRef.current.add(stream_id);
         setStreamingByBot((prev) => {
           if (prev[conversation_id] && prev[conversation_id].streamId !== stream_id) return prev;
@@ -1984,10 +2007,17 @@ export function App() {
   );
 
   const handleStartWorkflowPrompt = useCallback(
-    async (botId: string, prompt: string) => {
+    async (
+      botId: string,
+      prompt: string,
+      researchSources?: CollectedCitationSource[],
+    ) => {
       if (!isTauriRuntime()) return;
       try {
         const ack = await sendChatMessage(botId, prompt);
+        if (researchSources && researchSources.length > 0) {
+          researchSourcesByStreamRef.current[ack.stream_id] = researchSources;
+        }
         setMessagesByBot((prev) => ({
           ...prev,
           [botId]: appendOnce(prev[botId], ack.user_message),
@@ -2080,6 +2110,7 @@ export function App() {
         bubbleAccent={bubbleAccent}
         sendKeyMode={sendKeyMode}
         messages={activeMessages}
+        citationValidationByMsgId={citationValidationByMsgId}
         streamingText={activeStreamingText}
         streamingReasoning={activeStreamingReasoning}
         streamingTools={activeStreamingTools}
@@ -2254,6 +2285,15 @@ export function App() {
         onSelectBot={handleRequestSelectBot}
         onOpenProviders={() => openSettings("providers")}
         onOpenConnectors={() => openSettings("connectors")}
+        onOpenRoutinesTab={() => {
+          setInspectorTab("details");
+          setInspectorOpen(true);
+          window.localStorage.setItem("wiskbot-inspector", "open");
+          setInspectorFocusRequest((prev) => ({
+            target: "routines",
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+        }}
         onStartPromptOnBot={handleStartWorkflowPrompt}
         onOpenInboxDrafts={() => setSidebarOpen(true)}
       />

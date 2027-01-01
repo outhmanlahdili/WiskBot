@@ -131,7 +131,7 @@ interface RightInspectorProps {
   configSyncVersion: number;
   memorySyncVersion: number;
   activeTab: InspectorTab;
-  inspectorFocusRequest?: { target: "workspace" | "permissions"; nonce: number } | null;
+  inspectorFocusRequest?: { target: "workspace" | "permissions" | "routines"; nonce: number } | null;
   onClearInspectorFocus?: () => void;
   reviewRequest: { botId: string } | null;
   busy: boolean;
@@ -243,6 +243,12 @@ export function RightInspector({
 
   useEffect(() => {
     if (!inspectorFocusRequest) return;
+    if (inspectorFocusRequest.target === "routines") {
+      onTabChange("details");
+      setRoutinesActive(true);
+      onClearInspectorFocus?.();
+      return;
+    }
     setRoutinesActive(false);
     onTabChange("details");
     const isSandboxed = sandbox;

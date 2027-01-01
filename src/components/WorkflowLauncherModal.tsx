@@ -14,6 +14,7 @@ import type {
   ApplyOrganizationReport,
   BotDetails,
   BotSummary,
+  CollectedCitationSource,
   FolderOrganizationPlan,
   OrganizeMode,
   ProviderHealth,
@@ -51,7 +52,12 @@ interface WorkflowLauncherModalProps {
   onSelectBot: (botId: string) => void;
   onOpenProviders: () => void;
   onOpenConnectors: () => void;
-  onStartPromptOnBot: (botId: string, prompt: string) => Promise<void>;
+  onOpenRoutinesTab: () => void;
+  onStartPromptOnBot: (
+    botId: string,
+    prompt: string,
+    researchSources?: CollectedCitationSource[],
+  ) => Promise<void>;
   onOpenInboxDrafts: () => void;
 }
 
@@ -63,6 +69,15 @@ interface GoogleStatusLite {
 
 interface ConnectorsSettingsLite {
   allow_cloud_models?: boolean;
+}
+
+interface WatchStatusLite {
+  enabled: boolean;
+  subject: string;
+  account: string;
+  checked_at: string | null;
+  error: string | null;
+  draft_count?: number;
 }
 
 function isLocalProvider(provider?: string | null): boolean {
@@ -78,6 +93,7 @@ export function WorkflowLauncherModal({
   onSelectBot,
   onOpenProviders,
   onOpenConnectors,
+  onOpenRoutinesTab,
   onStartPromptOnBot,
   onOpenInboxDrafts,
 }: WorkflowLauncherModalProps) {
@@ -106,6 +122,7 @@ export function WorkflowLauncherModal({
 
   // Inbox state
   const [gmailStatus, setGmailStatus] = useState<GoogleStatusLite | null>(null);
+  const [watchStatus, setWatchStatus] = useState<WatchStatusLite | null>(null);
   const [allowCloudPrivate, setAllowCloudPrivate] = useState(false);
   const [inboxBusy, setInboxBusy] = useState(false);
   const [inboxError, setInboxError] = useState("");
@@ -156,13 +173,18 @@ export function WorkflowLauncherModal({
   useEffect(() => {
     if (kind !== "inbox" || !chosenBotId) return;
     let cancelled = false;
+    setWatchStatus(null);
+    setInboxCheckedMsg("");
+    setInboxError("");
     void Promise.all([
       invoke<GoogleStatusLite>("google_status", { service: "gmail", bot: chosenBotId }).catch(() => null),
       invoke<ConnectorsSettingsLite>("connectors_settings_get").catch(() => null),
-    ]).then(([gs, cs]) => {
+      invoke<WatchStatusLite>("gmail_watch_status", { bot: chosenBotId }).catch(() => null),
+    ]).then(([gs, cs, ws]) => {
       if (cancelled) return;
       if (gs) setGmailStatus(gs);
       if (cs) setAllowCloudPrivate(Boolean(cs.allow_cloud_models));
+      setWatchStatus(ws);
     });
     return () => {
       cancelled = true;
@@ -214,9 +236,13 @@ export function WorkflowLauncherModal({
       "",
       sourcesBlock,
     ].join("\n");
+    const collectedSources: CollectedCitationSource[] = researchBundle.sources.map((s) => ({
+      url: s.url,
+      visited: s.visited,
+    }));
     onSelectBot(targetBot.id);
     onClose();
-    await onStartPromptOnBot(targetBot.id, prompt);
+    await onStartPromptOnBot(targetBot.id, prompt, collectedSources);
   };
 
   const handlePickFolder = async () => {
@@ -268,7 +294,7 @@ export function WorkflowLauncherModal({
     try {
       const report = await applyFolderOrganization({
         botId: targetBot?.id ?? null,
-        plan,
+        previewId: plan.preview_id,
         selectedIds: ids,
         expectedDigest: plan.plan_digest_sha256,
       });
@@ -286,8 +312,20 @@ export function WorkflowLauncherModal({
     setInboxError("");
     setInboxCheckedMsg("");
     try {
-      await invoke("gmail_watch_check", { bot: targetBot.id });
-      setInboxCheckedMsg("Inbox checked. Review any prepared drafts inside your inbox.");
+      const next = await invoke<WatchStatusLite>("gmail_watch_check", { bot: targetBot.id });
+      setWatchStatus(next);
+      if (next.error) {
+        setInboxError(next.error);
+      } else {
+        const count = next.draft_count ?? 0;
+        if (count > 0) {
+          setInboxCheckedMsg(
+            `Check succeeded: ${count} draft${count === 1 ? "" : "s"} ready to review.`,
+          );
+        } else {
+          setInboxCheckedMsg("Check succeeded — no new drafts prepared.");
+        }
+      }
     } catch (err) {
       setInboxError(formatBackendError(err));
     } finally {
@@ -663,6 +701,74 @@ export function WorkflowLauncherModal({
                   </Button>
                 )}
               </div>
+
+              {gmailStatus?.connected && !gmailStatus.read_only && (
+                <div className="flex items-center justify-between gap-2 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                  <span>Gmail read access is disabled for this bot.</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      onClose();
+                      onOpenConnectors();
+                    }}
+                  >
+                    Grant Gmail read access
+                  </Button>
+                </div>
+              )}
+
+              {gmailStatus?.connected && gmailStatus.read_only && (
+                <div className="rounded-lg p-2.5 space-y-1 text-[12px]" style={{ background: "var(--bg-surface)" }}>
+                  {!watchStatus?.enabled ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span style={{ color: "var(--text-secondary)" }}>
+                        Gmail watcher is paused for this bot. Monitoring is never enabled silently.
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          if (targetBot) onSelectBot(targetBot.id);
+                          onClose();
+                          onOpenRoutinesTab();
+                        }}
+                      >
+                        Set up or resume watcher
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span style={{ color: "var(--brand-emerald-ink)" }} className="font-medium">
+                          Watcher active · Filter: {watchStatus.subject || "(any)"}
+                        </span>
+                        <span style={{ color: "var(--text-muted)" }}>
+                          {watchStatus.draft_count ?? 0} pending draft{(watchStatus.draft_count ?? 0) === 1 ? "" : "s"}
+                        </span>
+                      </div>
+                      {watchStatus.checked_at && (
+                        <div style={{ color: "var(--text-muted)" }}>
+                          Last checked: {new Date(watchStatus.checked_at).toLocaleString()}
+                        </div>
+                      )}
+                      {watchStatus.error && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-1.5 rounded px-2 py-1 mt-1"
+                          style={{ background: "var(--danger-bg)", color: "var(--danger-text)" }}
+                        >
+                          <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+                          <span>{watchStatus.error}</span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--text-secondary)" }}>
                 <ShieldCheck size={14} aria-hidden="true" />
                 <span>
@@ -729,7 +835,14 @@ export function WorkflowLauncherModal({
               </Button>
               <Button
                 type="button"
-                disabled={inboxBusy || !gmailStatus?.connected || privacyBlocked || !targetBot}
+                disabled={
+                  inboxBusy ||
+                  !gmailStatus?.connected ||
+                  !gmailStatus.read_only ||
+                  !watchStatus?.enabled ||
+                  privacyBlocked ||
+                  !targetBot
+                }
                 onClick={() => void handleCheckInbox()}
               >
                 {inboxBusy ? "Checking…" : "Check inbox"}
