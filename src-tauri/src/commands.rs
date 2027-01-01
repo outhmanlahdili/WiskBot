@@ -5324,3 +5324,199 @@ fn detects_recoverable_malformed_tool_errors() {
     }));
     assert!(!is_recoverable_malformed_tool_error(&CoreError::Cancelled));
 }
+
+#[tauri::command]
+pub async fn get_onboarding_state(
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::onboarding::OnboardingState, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        wiskbot_core::onboarding::load_onboarding_state(&data_dir).map_err(ErrorPayload::from)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to load onboarding state: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn save_onboarding_state(
+    next_state: wiskbot_core::onboarding::OnboardingState,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::onboarding::OnboardingState, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        wiskbot_core::onboarding::save_onboarding_state(&data_dir, &next_state)
+            .map_err(ErrorPayload::from)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save onboarding state: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn preview_folder_organization(
+    root: String,
+    mode: wiskbot_core::organizer::OrganizeMode,
+    custom_rules: Vec<wiskbot_core::organizer::CustomCategoryRule>,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::organizer::FolderOrganizationPlan, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        wiskbot_core::organizer::preview_folder_organization(
+            &data_dir,
+            &root,
+            mode,
+            &custom_rules,
+        )
+        .map_err(ErrorPayload::from)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to preview folder organization: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn apply_folder_organization(
+    bot_id: Option<String>,
+    plan: wiskbot_core::organizer::FolderOrganizationPlan,
+    selected_ids: Vec<String>,
+    expected_digest: String,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::organizer::ApplyOrganizationReport, ErrorPayload> {
+    with_store(Arc::clone(&state.store), move |store| {
+        wiskbot_core::organizer::apply_folder_organization(
+            store,
+            bot_id.as_deref(),
+            &plan,
+            &selected_ids,
+            &expected_digest,
+        )
+        .map_err(ErrorPayload::from)
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResearchSource {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+    pub page_excerpt: Option<String>,
+    pub visited: bool,
+    pub fetch_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResearchSourcesBundle {
+    pub topic: String,
+    pub provider_used: String,
+    pub sources: Vec<ResearchSource>,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn gather_research_sources(
+    topic: String,
+    depth: String,
+) -> Result<ResearchSourcesBundle, ErrorPayload> {
+    let clean_topic = topic.trim().to_string();
+    if clean_topic.is_empty() || clean_topic.len() > 500 {
+        return Err(CoreError::Validation(
+            "Enter a research topic between 1 and 500 characters.".into(),
+        )
+        .into());
+    }
+    let (max_results, max_fetch) = match depth.trim().to_ascii_lowercase().as_str() {
+        "quick" => (3usize, 0usize),
+        "deep" => (8usize, 4usize),
+        _ => (5usize, 2usize),
+    };
+    let tavily_key = crate::secrets::resolve_tavily_api_key()
+        .ok()
+        .and_then(|(k, _)| k);
+    let cancel = CancellationToken::new();
+    let search = match wiskbot_core::search_web_structured(
+        &clean_topic,
+        Some(max_results),
+        tavily_key.as_deref(),
+        cancel.clone(),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            return Ok(ResearchSourcesBundle {
+                topic: clean_topic,
+                provider_used: if tavily_key.is_some() {
+                    "tavily".into()
+                } else {
+                    "duckduckgo".into()
+                },
+                sources: Vec::new(),
+                error: Some(err.to_string()),
+            });
+        }
+    };
+
+    let mut sources = Vec::new();
+    for (idx, item) in search.results.into_iter().enumerate() {
+        if idx < max_fetch {
+            match wiskbot_core::execute_web_fetch(&item.url, Some(3500), cancel.clone()).await {
+                Ok(text) => {
+                    sources.push(ResearchSource {
+                        title: item.title,
+                        url: item.url,
+                        snippet: item.snippet,
+                        page_excerpt: Some(text),
+                        visited: true,
+                        fetch_note: None,
+                    });
+                }
+                Err(err) => {
+                    sources.push(ResearchSource {
+                        title: item.title,
+                        url: item.url,
+                        snippet: item.snippet,
+                        page_excerpt: None,
+                        visited: false,
+                        fetch_note: Some(format!("Page could not be retrieved ({err}); snippet only.")),
+                    });
+                }
+            }
+        } else {
+            sources.push(ResearchSource {
+                title: item.title,
+                url: item.url,
+                snippet: item.snippet,
+                page_excerpt: None,
+                visited: false,
+                fetch_note: None,
+            });
+        }
+    }
+
+    let error = if sources.is_empty() {
+        Some(
+            "No web results were returned for this topic. Check your internet connection or try rephrasing the query."
+                .to_string(),
+        )
+    } else {
+        None
+    };
+
+    Ok(ResearchSourcesBundle {
+        topic: clean_topic,
+        provider_used: search.provider,
+        sources,
+        error,
+    })
+}

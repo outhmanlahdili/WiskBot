@@ -191,6 +191,48 @@ impl ModelSettings {
         ModelCapabilityProfile::for_model(&self.provider, &self.model_id, self.context_window)
     }
 
+    /// Lightweight model-name heuristic for onboarding. Never claims "verified" tool support.
+    pub fn tool_support_estimate(provider: &str, model_id: &str) -> &'static str {
+        let p = provider.trim().to_ascii_lowercase();
+        let m = model_id.trim().to_ascii_lowercase();
+        if m.is_empty() || m.contains("embed") || m.contains("whisper") || m.contains("tts") {
+            return "unverified";
+        }
+        let likely_family = m.starts_with("gpt-4")
+            || m.starts_with("gpt-5")
+            || m.starts_with("o3")
+            || m.starts_with("o4")
+            || m.starts_with("claude-3")
+            || m.starts_with("claude-4")
+            || m.starts_with("claude-sonnet")
+            || m.starts_with("claude-opus")
+            || m.starts_with("claude-haiku")
+            || m.contains("gemini-2")
+            || m.contains("gemini-3")
+            || m.contains("gemini-4")
+            || m.contains("qwen2.5")
+            || m.contains("qwen3")
+            || m.contains("llama-3.1")
+            || m.contains("llama3.1")
+            || m.contains("llama-3.2")
+            || m.contains("llama3.2")
+            || m.contains("llama-3.3")
+            || m.contains("llama3.3")
+            || m.contains("mistral")
+            || m.contains("deepseek")
+            || m.contains("grok-");
+        if matches!(p.as_str(), "ollama" | "lmstudio")
+            && (m.contains(":0.5b") || m.contains(":1b") || m.contains(":1.5b") || m.contains(":2b"))
+        {
+            return "unverified";
+        }
+        if likely_family {
+            "likely"
+        } else {
+            "unverified"
+        }
+    }
+
     /// Best-effort heuristic for whether the configured model accepts screenshot images.
     pub fn supports_vision(&self) -> bool {
         let p = self.provider.trim().to_ascii_lowercase();

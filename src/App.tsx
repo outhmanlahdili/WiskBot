@@ -1,8 +1,30 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { NewRoomModal } from "./components/NewRoomModal";
+import {
+  OnboardingModal,
+  type SelectedOnboardingModel,
+} from "./components/OnboardingModal";
+import {
+  WorkflowLauncherModal,
+  type WorkflowKind,
+} from "./components/WorkflowLauncherModal";
 import { roomAddress } from "./lib/rooms";
-import { deleteRoom, listRooms, loadRoomHistory, updateRoom } from "./api/bots";
-import type { Room, SyncConflict, SyncConflictResolution } from "./types/bot";
+import {
+  deleteRoom,
+  getOnboardingState,
+  listRooms,
+  loadRoomHistory,
+  saveOnboardingState,
+  updateRoom,
+} from "./api/bots";
+import type {
+  OnboardingGoal,
+  OnboardingState,
+  OnboardingStep,
+  Room,
+  SyncConflict,
+  SyncConflictResolution,
+} from "./types/bot";
 import { CatchUpBanner } from "./components/CatchUpBanner";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -212,6 +234,9 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [desktopPreviewOpen, setDesktopPreviewOpen] = useState(false);
+  const [onboardingState, setOnboardingState] = useState<OnboardingState | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [openWorkflow, setOpenWorkflow] = useState<WorkflowKind | null>(null);
 
   const [reloadVersion, setReloadVersion] = useState(0);
   const [configSyncVersion, setConfigSyncVersion] = useState(0);
@@ -453,6 +478,17 @@ export function App() {
 
   useEffect(() => {
     void refreshWorkspace();
+    if (!isTauriRuntime()) return;
+    void getOnboardingState()
+      .then((state) => {
+        setOnboardingState(state);
+        if (!state.completed && !state.skipped) {
+          setOnboardingOpen(true);
+        }
+      })
+      .catch((err) => {
+        console.warn("Onboarding state unavailable:", err);
+      });
   }, [refreshWorkspace]);
 
   useEffect(() => {
@@ -1728,7 +1764,14 @@ export function App() {
     setSettingsOpen(true);
   }, []);
 
-  const anyModalOpen = creatingRoom || modalOpen || settingsOpen || paletteOpen || pendingNav !== null;
+  const anyModalOpen =
+    creatingRoom ||
+    modalOpen ||
+    settingsOpen ||
+    paletteOpen ||
+    pendingNav !== null ||
+    onboardingOpen ||
+    openWorkflow !== null;
   useEffect(() => {
     if (anyModalOpen) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -1850,6 +1893,119 @@ export function App() {
     .filter(Boolean)
     .join(" ");
 
+  const handleSaveOnboardingProgress = useCallback(async (next: OnboardingState) => {
+    setOnboardingState(next);
+    if (!isTauriRuntime()) return;
+    try {
+      const saved = await saveOnboardingState(next);
+      setOnboardingState(saved);
+    } catch (err) {
+      showToast("error", formatBackendError(err));
+    }
+  }, [showToast]);
+
+  const handleSkipOnboarding = useCallback(
+    async (lastStep: OnboardingStep) => {
+      setOnboardingOpen(false);
+      const next: OnboardingState = {
+        version: 1,
+        completed: onboardingState?.completed ?? false,
+        skipped: true,
+        last_step: lastStep,
+        selected_goal: onboardingState?.selected_goal ?? null,
+        completed_at: onboardingState?.completed_at ?? null,
+        migrated_existing_user: onboardingState?.migrated_existing_user ?? false,
+      };
+      await handleSaveOnboardingProgress(next);
+    },
+    [onboardingState, handleSaveOnboardingProgress],
+  );
+
+  const handleCompleteOnboarding = useCallback(
+    async (goal: OnboardingGoal, selectedModel: SelectedOnboardingModel | null) => {
+      const healthyBots = bots.filter((b) => b.status.kind === "ok");
+      const preferredId =
+        goal === "research"
+          ? "research"
+          : goal === "coding"
+            ? "code"
+            : "wisk";
+      const targetBot =
+        healthyBots.find((b) => b.id === preferredId) ?? healthyBots[0] ?? null;
+
+      // Apply selected model ONLY to the target bot, preserving permissions, SKILL.md, MEMORY.md, and unrelated bots.
+      if (selectedModel && targetBot && isTauriRuntime()) {
+        try {
+          const details = await getBot(targetBot.id);
+          if (details.config) {
+            await updateBotConfig(targetBot.id, {
+              name: details.config.name,
+              avatar_id: details.config.avatar_id,
+              description: details.config.description,
+              role: details.config.role,
+              execution_target: details.config.execution_target,
+              model: {
+                ...details.config.model,
+                provider: selectedModel.provider,
+                model_id: selectedModel.modelId,
+              },
+              permissions: details.config.permissions,
+              schedule: details.config.schedule,
+            });
+            await refreshWorkspace();
+          }
+        } catch (err) {
+          showToast("error", formatBackendError(err));
+        }
+      }
+
+      const next: OnboardingState = {
+        version: 1,
+        completed: true,
+        skipped: false,
+        last_step: "goal",
+        selected_goal: goal,
+        completed_at: new Date().toISOString(),
+        migrated_existing_user: false,
+      };
+      await handleSaveOnboardingProgress(next);
+      setOnboardingOpen(false);
+      if (targetBot) {
+        handleRequestSelectBot(targetBot.id);
+      }
+
+      if (goal === "research" || goal === "organize" || goal === "inbox") {
+        setOpenWorkflow(goal);
+      } else if (goal === "briefing") {
+        setSidebarOpen(true);
+      }
+    },
+    [bots, handleSaveOnboardingProgress, handleRequestSelectBot, refreshWorkspace, showToast],
+  );
+
+  const handleStartWorkflowPrompt = useCallback(
+    async (botId: string, prompt: string) => {
+      if (!isTauriRuntime()) return;
+      try {
+        const ack = await sendChatMessage(botId, prompt);
+        setMessagesByBot((prev) => ({
+          ...prev,
+          [botId]: appendOnce(prev[botId], ack.user_message),
+        }));
+        setBudgetByBot((prev) => ({ ...prev, [botId]: ack.context_budget }));
+        if (!finishedStreamsRef.current.has(ack.stream_id)) {
+          setStreamingByBot((prev) => ({
+            ...prev,
+            [botId]: { streamId: ack.stream_id, text: "", reasoning: "", tools: [] },
+          }));
+        }
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+      }
+    },
+    [showToast],
+  );
+
   return (
     <TooltipProvider delayDuration={300}>
     <div className={workspaceShellClass} data-density={chatDensity}>
@@ -1909,6 +2065,7 @@ export function App() {
 
       <CenterWorkspace
         onOpenConnectors={() => openSettings("connectors")}
+        onOpenWorkflow={(kind) => setOpenWorkflow(kind)}
         desktopPreviewOpen={desktopPreviewOpen}
         onOpenDesktopPreview={() => setDesktopPreviewOpen(true)}
         onCloseDesktopPreview={() => setDesktopPreviewOpen(false)}
@@ -2071,6 +2228,34 @@ export function App() {
         onResolveSyncConflict={handleResolveSyncConflict}
         onRefreshWorkspace={handleRequestRefresh}
         onSelectBot={handleRequestSelectBot}
+        onOpenOnboarding={() => setOnboardingOpen(true)}
+      />
+
+      {onboardingState && (
+        <OnboardingModal
+          open={onboardingOpen}
+          initialState={onboardingState}
+          providers={providerSettings}
+          onSaveProgress={handleSaveOnboardingProgress}
+          onSkip={handleSkipOnboarding}
+          onComplete={handleCompleteOnboarding}
+          onProvidersChanged={async () => {
+            await refreshWorkspace();
+          }}
+        />
+      )}
+
+      <WorkflowLauncherModal
+        kind={openWorkflow}
+        bots={bots}
+        activeBot={activeBot}
+        healthByProvider={healthByProvider}
+        onClose={() => setOpenWorkflow(null)}
+        onSelectBot={handleRequestSelectBot}
+        onOpenProviders={() => openSettings("providers")}
+        onOpenConnectors={() => openSettings("connectors")}
+        onStartPromptOnBot={handleStartWorkflowPrompt}
+        onOpenInboxDrafts={() => setSidebarOpen(true)}
       />
 
       <CommandPalette

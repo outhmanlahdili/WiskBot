@@ -86,10 +86,20 @@ pub fn run() {
                 }
             };
 
+            let was_existing_workspace =
+                wiskbot_core::onboarding::detect_existing_workspace_before_seed(&data_dir)
+                    .unwrap_or(true);
             let store = BotStore::new(data_dir.clone());
-            store
+            let seed_report = store
                 .init_and_seed()
                 .map_err(|e| format!("Failed to initialize WiskBot workspace: {e}"))?;
+            if let Err(err) = wiskbot_core::onboarding::init_onboarding_state(
+                &data_dir,
+                was_existing_workspace,
+                &seed_report,
+            ) {
+                eprintln!("Onboarding state could not be initialized safely: {err}");
+            }
 
             let provider_store = ProviderStore::new(data_dir.clone());
             let mcp_store = McpStore::new(data_dir.clone());
@@ -246,6 +256,11 @@ pub fn run() {
             commands::list_queued_approvals,
             commands::resolve_queued_approval,
             commands::validate_schedule_expression,
+            commands::get_onboarding_state,
+            commands::save_onboarding_state,
+            commands::preview_folder_organization,
+            commands::apply_folder_organization,
+            commands::gather_research_sources,
             ];
             move |invoke| {
                 // External browser windows must never call WiskBot commands.

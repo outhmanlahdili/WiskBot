@@ -176,6 +176,17 @@ export interface ContextBudget {
   max_tool_turns?: number;
 }
 
+export type ProviderErrorKind =
+  | "not_reachable"
+  | "no_models"
+  | "missing_key"
+  | "invalid_key"
+  | "rate_limited"
+  | "timeout"
+  | "network_failure"
+  | "model_unavailable"
+  | "server_error";
+
 export interface ProviderHealth {
   provider: string;
   base_url: string;
@@ -186,6 +197,91 @@ export interface ProviderHealth {
   requires_api_key: boolean;
   has_api_key: boolean;
   key_source: string;
+  error_kind?: ProviderErrorKind | null;
+  recovery_hint?: string | null;
+}
+
+export type OnboardingStep = "welcome" | "provider" | "goal";
+export type OnboardingGoal =
+  | "research"
+  | "organize"
+  | "inbox"
+  | "briefing"
+  | "coding"
+  | "blank";
+
+export interface OnboardingState {
+  version: number;
+  completed: boolean;
+  skipped: boolean;
+  last_step: OnboardingStep;
+  selected_goal?: OnboardingGoal | null;
+  completed_at?: string | null;
+  migrated_existing_user: boolean;
+}
+
+export type OrganizeMode = "by_type" | "by_date" | "custom_rules";
+
+export interface CustomCategoryRule {
+  folder: string;
+  extensions: string[];
+}
+
+export interface PlannedMove {
+  id: string;
+  from: string;
+  to: string;
+  category: string;
+  reason: string;
+  conflict: boolean;
+  source_size: number;
+  source_modified_nanos: number;
+  source_sha256: string;
+}
+
+export interface SkippedFile {
+  name: string;
+  reason: string;
+}
+
+export interface FolderOrganizationPlan {
+  root: string;
+  mode: OrganizeMode;
+  plan_digest_sha256: string;
+  items: PlannedMove[];
+  skipped: SkippedFile[];
+}
+
+export interface MoveOutcome {
+  id: string;
+  from: string;
+  to: string;
+  status: "moved" | "skipped" | "rejected" | "failed";
+  message: string;
+}
+
+export interface ApplyOrganizationReport {
+  moved: number;
+  skipped: number;
+  rejected: number;
+  failed: number;
+  outcomes: MoveOutcome[];
+}
+
+export interface ResearchSource {
+  title: string;
+  url: string;
+  snippet: string;
+  page_excerpt?: string | null;
+  visited: boolean;
+  fetch_note?: string | null;
+}
+
+export interface ResearchSourcesBundle {
+  topic: string;
+  provider_used: string;
+  sources: ResearchSource[];
+  error?: string | null;
 }
 
 export type ProviderApiFormat = "ollama" | "gemini" | "openai" | "anthropic";

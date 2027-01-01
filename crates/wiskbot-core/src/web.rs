@@ -219,6 +219,171 @@ async fn read_bounded_bytes(
     Ok((buf, truncated))
 }
 
+/// Structured web search result for Research Assistant source integrity.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WebSearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StructuredSearchResponse {
+    pub provider: String,
+    pub results: Vec<WebSearchResult>,
+}
+
+/// Runs real web search and returns structured `{ title, url, snippet }` records.
+/// Never fabricates URLs or silently fakes results when search is unavailable.
+pub async fn search_web_structured(
+    query: &str,
+    max_results: Option<usize>,
+    tavily_api_key: Option<&str>,
+    cancel: CancellationToken,
+) -> Result<StructuredSearchResponse, CoreError> {
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Validation(
+            "Search query cannot be empty.".to_string(),
+        ));
+    }
+    let limit = max_results
+        .unwrap_or(DEFAULT_SEARCH_RESULTS)
+        .clamp(1, MAX_SEARCH_RESULTS);
+
+    if let Some(key) = tavily_api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        let client = web_http_client()?;
+        let body = json!({
+            "api_key": key,
+            "query": trimmed,
+            "search_depth": "basic",
+            "max_results": limit,
+            "include_answer": false,
+        });
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+            res = client.post("https://api.tavily.com/search").json(&body).send() => res.map_err(|e| {
+                CoreError::Validation(format!("Tavily search request failed: {}", e.without_url()))
+            })?,
+        };
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            return Err(CoreError::Validation(format!(
+                "Tavily search returned HTTP {status}. Check your Tavily API key or retry."
+            )));
+        }
+        let (bytes, _) = read_bounded_bytes(resp, 512 * 1024, &cancel).await?;
+        let val: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| CoreError::Validation(format!("Invalid Tavily JSON response: {e}")))?;
+        let results = val
+            .get("results")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let url = item.get("url").and_then(|v| v.as_str())?.trim().to_string();
+                        if validate_public_web_url(&url).is_err() {
+                            return None;
+                        }
+                        let title = item
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Untitled")
+                            .trim()
+                            .to_string();
+                        let snippet = item
+                            .get("content")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        Some(WebSearchResult {
+                            title,
+                            url,
+                            snippet,
+                        })
+                    })
+                    .take(limit)
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(StructuredSearchResponse {
+            provider: "tavily".to_string(),
+            results,
+        });
+    }
+
+    let client = web_http_client()?;
+    let mut url = Url::parse("https://html.duckduckgo.com/html/").expect("static ddg url");
+    url.query_pairs_mut().append_pair("q", trimmed);
+
+    let ddg_res = tokio::select! {
+        _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+        res = client
+            .get(url)
+            .header("Accept", "text/html")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .send() => res,
+    };
+
+    let mut ddg_rate_limited = false;
+    if let Ok(resp) = ddg_res {
+        let status = resp.status().as_u16();
+        if status == 202 || status == 429 {
+            ddg_rate_limited = true;
+        } else if resp.status().is_success() {
+            let (bytes, _) = read_bounded_bytes(resp, 512 * 1024, &cancel).await?;
+            let html = String::from_utf8_lossy(&bytes);
+            let parsed = parse_duckduckgo_html(&html, limit);
+            if !parsed.is_empty() {
+                return Ok(StructuredSearchResponse {
+                    provider: "duckduckgo".to_string(),
+                    results: parsed
+                        .into_iter()
+                        .filter(|(_, link, _)| validate_public_web_url(link).is_ok())
+                        .map(|(title, url, snippet)| WebSearchResult {
+                            title,
+                            url,
+                            snippet,
+                        })
+                        .collect(),
+                });
+            }
+        }
+    }
+
+    if let Ok(browser_results) = search_bing_via_browser(trimmed, limit, &cancel).await {
+        if !browser_results.is_empty() {
+            return Ok(StructuredSearchResponse {
+                provider: "bing_browser".to_string(),
+                results: browser_results
+                    .into_iter()
+                    .filter(|(_, link, _)| validate_public_web_url(link).is_ok())
+                    .map(|(title, url, snippet)| WebSearchResult {
+                        title,
+                        url,
+                        snippet,
+                    })
+                    .collect(),
+            });
+        }
+    }
+
+    if ddg_rate_limited {
+        Err(CoreError::Validation(
+            "Web search was rate-limited (HTTP 202/429). Try again shortly or add an optional free Tavily key in Settings.".to_string(),
+        ))
+    } else {
+        Ok(StructuredSearchResponse {
+            provider: "duckduckgo".to_string(),
+            results: Vec::new(),
+        })
+    }
+}
+
 /// Searches the live web at 0 DH: uses Tavily Free Tier if `tavily_api_key` is provided,
 /// otherwise falls back to zero-config DuckDuckGo HTML search.
 pub async fn execute_web_search(
@@ -544,7 +709,7 @@ pub(crate) fn parse_duckduckgo_html(html: &str, limit: usize) -> Vec<(String, St
             String::new()
         };
 
-        if !title.is_empty() && !clean_url.is_empty() && clean_url.starts_with("http") {
+        if !title.is_empty() && !clean_url.is_empty() && validate_public_web_url(&clean_url).is_ok() {
             out.push((title, clean_url, snippet));
         }
         cursor = tag_start + tag_end_rel + 4;
@@ -800,5 +965,20 @@ mod tests {
         assert!(text.contains("## Morocco to Spain"));
         assert!(text.contains("Direct flights daily."));
         assert!(text.contains("- Tangier"));
+    }
+
+    #[test]
+    fn search_parser_never_fabricates_urls_on_empty_or_private_results() {
+        assert!(parse_duckduckgo_html("<html><body>No results</body></html>", 5).is_empty());
+        let private_only = r#"
+          <div class="result">
+            <a class="result__a" href="http://127.0.0.1:8080/internal">Internal</a>
+            <a class="result__snippet">Should never be returned.</a>
+          </div>
+        "#;
+        let parsed = parse_duckduckgo_html(private_only, 5);
+        assert!(parsed
+            .into_iter()
+            .all(|(_, url, _)| validate_public_web_url(&url).is_ok()));
     }
 }

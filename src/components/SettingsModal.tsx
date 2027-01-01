@@ -142,6 +142,7 @@ interface SettingsModalProps {
   ) => Promise<void>;
   onRefreshWorkspace: () => void;
   onSelectBot: (botId: string) => void;
+  onOpenOnboarding?: () => void;
 }
 
 export const NAV_ITEMS: Array<{
@@ -314,6 +315,7 @@ export function SettingsModal({
   onResolveSyncConflict,
   onRefreshWorkspace,
   onSelectBot,
+  onOpenOnboarding,
 }: SettingsModalProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [navSearch, setNavSearch] = useState("");
@@ -1109,6 +1111,37 @@ export function SettingsModal({
                     </div>
 
                     <DesktopSettingsGroup />
+                    {onOpenOnboarding && (
+                      <div className="settings-group">
+                        <h4 className="settings-group__heading">Setup guide</h4>
+                        <div className="settings-card">
+                          <div className="settings-row">
+                            <div className="settings-row__main">
+                              <span className="settings-row__leading" aria-hidden="true">
+                                <SolidSettings size={17} />
+                              </span>
+                              <div className="settings-row__info">
+                                <span className="settings-row__label">First-run setup guide</span>
+                                <span className="settings-row__hint">
+                                  Re-detect local models, connect a provider, or pick a starter workflow
+                                </span>
+                              </div>
+                            </div>
+                            <ActionButton
+                              type="button"
+                              variant="secondary"
+                              size="lg"
+                              onClick={() => {
+                                onClose();
+                                onOpenOnboarding();
+                              }}
+                            >
+                              Open setup
+                            </ActionButton>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Workspace</h4>
                       <div className="settings-card">

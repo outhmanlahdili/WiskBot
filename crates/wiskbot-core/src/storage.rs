@@ -21,7 +21,7 @@ use crate::validation::{
 pub const CONFIG_FILE: &str = "config.json";
 pub const SKILL_FILE: &str = "SKILL.md";
 pub const MEMORY_FILE: &str = "MEMORY.md";
-const WORKSPACE_STATE_FILE: &str = "workspace_state.json";
+pub(crate) const WORKSPACE_STATE_FILE: &str = "workspace_state.json";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 

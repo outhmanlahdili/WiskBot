@@ -544,6 +544,7 @@ interface CenterWorkspaceProps {
   onOpenNewBot: () => void;
   onOpenProviderSettings: () => void;
   onOpenConnectors: () => void;
+  onOpenWorkflow?: (kind: "research" | "organize" | "inbox") => void;
   onOpenInspectorTab: (tab: InspectorTab) => void;
   onOpenWorkspaceSettings: () => void;
   onOpenPermissionsSettings: () => void;
@@ -607,6 +608,7 @@ export function CenterWorkspace({
   onOpenNewBot,
   onOpenProviderSettings,
   onOpenConnectors,
+  onOpenWorkflow,
   onOpenInspectorTab,
   onOpenWorkspaceSettings,
   onOpenPermissionsSettings,
@@ -1641,34 +1643,91 @@ export function CenterWorkspace({
               </div>
 
               {!hasConfigError && (
-                <div className="starter-deck" aria-label="Starter prompts">
-                  {starterCardsForBot(bot).map((card, index) => {
-                    const CardIcon = card.icon;
-                    return (
-                      <button
-                        key={card.prompt}
-                        type="button"
-                        className="starter-card"
-                        style={{ animationDelay: `${60 + index * 55}ms` }}
-                        disabled={sending || isStreaming}
-                        onClick={() => void submitMessage(card.prompt, false)}
-                      >
-                        <span className="starter-card__top">
-                          <span className="starter-card__meta">
-                            <CardIcon size={14} strokeWidth={1.5} aria-hidden="true" />
-                            <span className="starter-card__kicker">{card.kicker}</span>
+                <div className="starter-deck" aria-label="Ready-to-run workflows">
+                  {onOpenWorkflow ? (
+                    (
+                      [
+                        {
+                          kind: "research" as const,
+                          kicker: "Workflow",
+                          title: "Research Assistant — sourced report with citations",
+                          status:
+                            providerHealth?.available
+                              ? "Ready"
+                              : "Select model",
+                          icon: Search,
+                        },
+                        {
+                          kind: "organize" as const,
+                          kicker: "Workflow",
+                          title: "File Organizer — safe before/after folder preview",
+                          status: "Offline-ready",
+                          icon: FolderOpen,
+                        },
+                        {
+                          kind: "inbox" as const,
+                          kicker: "Workflow",
+                          title: "Inbox Assistant — review Gmail & draft replies",
+                          status: "Approval-gated",
+                          icon: MessageSquare,
+                        },
+                      ]
+                    ).map((card, index) => {
+                      const CardIcon = card.icon;
+                      return (
+                        <button
+                          key={card.kind}
+                          type="button"
+                          className="starter-card"
+                          style={{ animationDelay: `${60 + index * 55}ms` }}
+                          disabled={sending || isStreaming}
+                          onClick={() => onOpenWorkflow(card.kind)}
+                        >
+                          <span className="starter-card__top">
+                            <span className="starter-card__meta">
+                              <CardIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+                              <span className="starter-card__kicker">{card.kicker}</span>
+                            </span>
+                            <span
+                              className="text-[11px] font-medium"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              {card.status}
+                            </span>
                           </span>
-                          <ArrowUp
-                            size={13}
-                            strokeWidth={1.5}
-                            className="starter-card__go"
-                            aria-hidden="true"
-                          />
-                        </span>
-                        <span className="starter-card__prompt">{card.prompt}</span>
-                      </button>
-                    );
-                  })}
+                          <span className="starter-card__prompt">{card.title}</span>
+                        </button>
+                      );
+                    })
+                  ) : (
+                    starterCardsForBot(bot).map((card, index) => {
+                      const CardIcon = card.icon;
+                      return (
+                        <button
+                          key={card.prompt}
+                          type="button"
+                          className="starter-card"
+                          style={{ animationDelay: `${60 + index * 55}ms` }}
+                          disabled={sending || isStreaming}
+                          onClick={() => void submitMessage(card.prompt, false)}
+                        >
+                          <span className="starter-card__top">
+                            <span className="starter-card__meta">
+                              <CardIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+                              <span className="starter-card__kicker">{card.kicker}</span>
+                            </span>
+                            <ArrowUp
+                              size={13}
+                              strokeWidth={1.5}
+                              className="starter-card__go"
+                              aria-hidden="true"
+                            />
+                          </span>
+                          <span className="starter-card__prompt">{card.prompt}</span>
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               )}
             </section>
@@ -1948,6 +2007,32 @@ export function CenterWorkspace({
                   <SlidersHorizontal size={15} strokeWidth={1.5} aria-hidden="true" />
                   <span>Providers &amp; Keys</span>
                 </GlassMenuItem>
+                {onOpenWorkflow && (
+                  <>
+                    <GlassMenuSeparator className="wisk-glass-menu__sep" />
+                    <GlassMenuItem
+                      className="wisk-glass-menu__item"
+                      onSelect={() => onOpenWorkflow("research")}
+                    >
+                      <Search size={15} strokeWidth={1.5} aria-hidden="true" />
+                      <span>Research Assistant</span>
+                    </GlassMenuItem>
+                    <GlassMenuItem
+                      className="wisk-glass-menu__item"
+                      onSelect={() => onOpenWorkflow("organize")}
+                    >
+                      <FolderOpen size={15} strokeWidth={1.5} aria-hidden="true" />
+                      <span>File Organizer</span>
+                    </GlassMenuItem>
+                    <GlassMenuItem
+                      className="wisk-glass-menu__item"
+                      onSelect={() => onOpenWorkflow("inbox")}
+                    >
+                      <MessageSquare size={15} strokeWidth={1.5} aria-hidden="true" />
+                      <span>Inbox Assistant</span>
+                    </GlassMenuItem>
+                  </>
+                )}
               </GlassMenuContent>
             </GlassMenu>}
 

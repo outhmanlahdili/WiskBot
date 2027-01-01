@@ -17,6 +17,8 @@ pub mod history;
 pub mod mcp;
 mod memory;
 pub mod models;
+pub mod onboarding;
+pub mod organizer;
 pub mod presets;
 pub mod provider_store;
 pub mod providers;
@@ -100,5 +102,8 @@ pub use tools::{
     TOOL_OUTPUTS_DIR, TOOL_OUTPUT_SPILL_THRESHOLD_BYTES, TOOL_OUTPUT_TTL_SECS,
 };
 pub use validation::{sanitize_bot_id, validate_base_url, validate_bot_id, validate_model_id};
-pub use web::{execute_web_fetch, execute_web_search, validate_public_web_url};
+pub use web::{
+    execute_web_fetch, execute_web_search, search_web_structured, validate_public_web_url,
+    StructuredSearchResponse, WebSearchResult,
+};
 pub use web_proxy::{is_non_public_ip, is_public_ip, start_connect_proxy, ScopedWebProxy};

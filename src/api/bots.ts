@@ -37,6 +37,12 @@ import type {
   TriggerRunResponse,
   UpdateBotConfigRequest,
   UpsertCustomProviderRequest,
+  ApplyOrganizationReport,
+  CustomCategoryRule,
+  FolderOrganizationPlan,
+  OnboardingState,
+  OrganizeMode,
+  ResearchSourcesBundle,
   UpsertMcpServerRequest,
   WorkspaceInfo,
 } from "../types/bot";
@@ -540,4 +546,71 @@ export function modelSupportsVision(provider: string, modelId: string): boolean 
     m.includes("grok-4") ||
     m.includes("gemini-")
   );
+}
+
+/** Matches `ModelSettings::tool_support_estimate()` in `wiskbot-core/src/models.rs`. Never returns "verified". */
+export function estimateToolSupport(provider: string, modelId: string): "likely" | "unverified" {
+  const p = provider.trim().toLowerCase();
+  const m = modelId.trim().toLowerCase();
+  if (!m || /embed|whisper|tts/.test(m)) return "unverified";
+  const likely =
+    m.startsWith("gpt-4") ||
+    m.startsWith("gpt-5") ||
+    m.startsWith("o3") ||
+    m.startsWith("o4") ||
+    m.startsWith("claude-3") ||
+    m.startsWith("claude-4") ||
+    m.startsWith("claude-sonnet") ||
+    m.startsWith("claude-opus") ||
+    m.startsWith("claude-haiku") ||
+    /gemini-[234]|qwen2\.5|qwen3|llama-?3\.[123]|mistral|deepseek|grok-/.test(m);
+  if ((p === "ollama" || p === "lmstudio") && /:(0\.5|1|1\.5|2)b\b/.test(m)) {
+    return "unverified";
+  }
+  return likely ? "likely" : "unverified";
+}
+
+export function getOnboardingState(): Promise<OnboardingState> {
+  return invoke<OnboardingState>("get_onboarding_state");
+}
+
+export function saveOnboardingState(nextState: OnboardingState): Promise<OnboardingState> {
+  return invoke<OnboardingState>("save_onboarding_state", { nextState });
+}
+
+export function pickFolder(): Promise<string | null> {
+  return invoke<string | null>("pick_watch_folder");
+}
+
+export function previewFolderOrganization(
+  root: string,
+  mode: OrganizeMode,
+  customRules: CustomCategoryRule[] = [],
+): Promise<FolderOrganizationPlan> {
+  return invoke<FolderOrganizationPlan>("preview_folder_organization", {
+    root,
+    mode,
+    customRules,
+  });
+}
+
+export function applyFolderOrganization(params: {
+  botId?: string | null;
+  plan: FolderOrganizationPlan;
+  selectedIds: string[];
+  expectedDigest: string;
+}): Promise<ApplyOrganizationReport> {
+  return invoke<ApplyOrganizationReport>("apply_folder_organization", {
+    botId: params.botId ?? null,
+    plan: params.plan,
+    selectedIds: params.selectedIds,
+    expectedDigest: params.expectedDigest,
+  });
+}
+
+export function gatherResearchSources(
+  topic: string,
+  depth: "quick" | "standard" | "deep",
+): Promise<ResearchSourcesBundle> {
+  return invoke<ResearchSourcesBundle>("gather_research_sources", { topic, depth });
 }

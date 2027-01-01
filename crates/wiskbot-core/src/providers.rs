@@ -454,6 +454,20 @@ impl fmt::Debug for ProviderRequestConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderErrorKind {
+    NotReachable,
+    NoModels,
+    MissingKey,
+    InvalidKey,
+    RateLimited,
+    Timeout,
+    NetworkFailure,
+    ModelUnavailable,
+    ServerError,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderHealth {
     pub provider: String,
@@ -465,6 +479,71 @@ pub struct ProviderHealth {
     pub requires_api_key: bool,
     pub has_api_key: bool,
     pub key_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_hint: Option<String>,
+}
+
+fn classify_http_error(status: u16, label: &str, gemini_auth: bool) -> (ProviderErrorKind, bool, String, String) {
+    if status == 401 || status == 403 || (gemini_auth && status == 400) {
+        (
+            ProviderErrorKind::InvalidKey,
+            true,
+            format!("{label} authentication failed (HTTP {status})"),
+            "Check that your API key is valid, active, and has not been revoked.".to_string(),
+        )
+    } else if status == 429 {
+        (
+            ProviderErrorKind::RateLimited,
+            false,
+            format!("{label} rate limit reached (HTTP 429)"),
+            "Wait a moment and retry, or switch to another model or provider.".to_string(),
+        )
+    } else if status == 404 {
+        (
+            ProviderErrorKind::ModelUnavailable,
+            false,
+            format!("{label} returned HTTP 404"),
+            "Verify the provider endpoint URL or select a different model.".to_string(),
+        )
+    } else {
+        (
+            ProviderErrorKind::ServerError,
+            false,
+            format!("{label} returned HTTP {status}"),
+            "The provider had a temporary error. Retry in a few seconds.".to_string(),
+        )
+    }
+}
+
+fn classify_reqwest_error(err: &reqwest::Error, provider: &str, label: &str) -> (ProviderErrorKind, String, String) {
+    if err.is_timeout() {
+        return (
+            ProviderErrorKind::Timeout,
+            format!("{label} connection timed out"),
+            "Check your internet connection or verify the server endpoint is responsive.".to_string(),
+        );
+    }
+    if provider == "ollama" {
+        return (
+            ProviderErrorKind::NotReachable,
+            "Ollama server not reachable on localhost".to_string(),
+            "Start Ollama if installed (or install from ollama.com). Unreachable does not mean uninstalled.".to_string(),
+        );
+    }
+    if provider == "lmstudio" {
+        return (
+            ProviderErrorKind::NotReachable,
+            "LM Studio server not reachable on port 1234".to_string(),
+            "Open LM Studio, load a model, and start the Local Server. Unreachable does not mean uninstalled.".to_string(),
+        );
+    }
+    (
+        ProviderErrorKind::NetworkFailure,
+        format!("Could not reach {label} endpoint"),
+        "Check your internet connection, firewall, or proxy settings.".to_string(),
+    )
 }
 
 pub fn builtin_provider_spec(provider: &str) -> Option<&'static BuiltinProviderSpec> {
@@ -807,6 +886,8 @@ pub async fn check_provider_health_with_options(
             requires_api_key: true,
             has_api_key: false,
             key_source: key_source.to_string(),
+            error_kind: Some(ProviderErrorKind::MissingKey),
+            recovery_hint: Some("Enter an API key from your provider dashboard. Stored securely in your OS keyring.".to_string()),
         });
     }
 
@@ -834,10 +915,18 @@ pub async fn check_provider_health_with_options(
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
-                    let status_message = if models.is_empty() {
-                        "Ollama is running, but no models are pulled yet (run `ollama pull llama3.2`).".to_string()
+                    let (status_message, error_kind, recovery_hint) = if models.is_empty() {
+                        (
+                            "Ollama is running, but no models are pulled yet.".to_string(),
+                            Some(ProviderErrorKind::NoModels),
+                            Some("Run `ollama pull qwen2.5:7b` or `ollama pull llama3.2`, then refresh.".to_string()),
+                        )
                     } else {
-                        format!("Ollama online ({} local models)", models.len())
+                        (
+                            format!("Ollama online ({} local models)", models.len()),
+                            None,
+                            None,
+                        )
                     };
                     Ok(ProviderHealth {
                         provider: provider.to_string(),
@@ -849,31 +938,43 @@ pub async fn check_provider_health_with_options(
                         requires_api_key: false,
                         has_api_key: false,
                         key_source: "none".to_string(),
+                        error_kind,
+                        recovery_hint,
                     })
                 }
-                Ok(resp) => Ok(ProviderHealth {
-                    provider: provider.to_string(),
-                    base_url,
-                    available: false,
-                    auth_error: false,
-                    status_message: format!("Ollama returned HTTP {}", resp.status().as_u16()),
-                    models: Vec::new(),
-                    requires_api_key: false,
-                    has_api_key: false,
-                    key_source: "none".to_string(),
-                }),
-                Err(_) => Ok(ProviderHealth {
-                    provider: provider.to_string(),
-                    base_url,
-                    available: false,
-                    auth_error: false,
-                    status_message: "Ollama offline — start Ollama locally to list models"
-                        .to_string(),
-                    models: Vec::new(),
-                    requires_api_key: false,
-                    has_api_key: false,
-                    key_source: "none".to_string(),
-                }),
+                Ok(resp) => {
+                    let (kind, is_auth, msg, hint) =
+                        classify_http_error(resp.status().as_u16(), "Ollama", false);
+                    Ok(ProviderHealth {
+                        provider: provider.to_string(),
+                        base_url,
+                        available: false,
+                        auth_error: is_auth,
+                        status_message: msg,
+                        models: Vec::new(),
+                        requires_api_key: false,
+                        has_api_key: false,
+                        key_source: "none".to_string(),
+                        error_kind: Some(kind),
+                        recovery_hint: Some(hint),
+                    })
+                }
+                Err(err) => {
+                    let (kind, msg, hint) = classify_reqwest_error(&err, "ollama", "Ollama");
+                    Ok(ProviderHealth {
+                        provider: provider.to_string(),
+                        base_url,
+                        available: false,
+                        auth_error: false,
+                        status_message: msg,
+                        models: Vec::new(),
+                        requires_api_key: false,
+                        has_api_key: false,
+                        key_source: "none".to_string(),
+                        error_kind: Some(kind),
+                        recovery_hint: Some(hint),
+                    })
+                }
             }
         }
         ProviderApiFormat::Gemini => {
@@ -918,38 +1019,43 @@ pub async fn check_provider_health_with_options(
                         requires_api_key: requires_key,
                         has_api_key: has_key,
                         key_source: key_source.to_string(),
+                        error_kind: None,
+                        recovery_hint: None,
                     })
                 }
                 Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let is_auth = status == 400 || status == 401 || status == 403;
+                    let (kind, is_auth, msg, hint) =
+                        classify_http_error(resp.status().as_u16(), label, true);
                     Ok(ProviderHealth {
                         provider: provider.to_string(),
                         base_url,
                         available: false,
                         auth_error: is_auth,
-                        status_message: if is_auth {
-                            format!("{label} authentication failed (HTTP {status})")
-                        } else {
-                            format!("{label} returned HTTP {status}")
-                        },
+                        status_message: msg,
                         models: fallback_models,
                         requires_api_key: requires_key,
                         has_api_key: has_key,
                         key_source: key_source.to_string(),
+                        error_kind: Some(kind),
+                        recovery_hint: Some(hint),
                     })
                 }
-                Err(_) => Ok(ProviderHealth {
-                    provider: provider.to_string(),
-                    base_url,
-                    available: false,
-                    auth_error: false,
-                    status_message: format!("Could not reach {label} endpoint"),
-                    models: fallback_models,
-                    requires_api_key: requires_key,
-                    has_api_key: has_key,
-                    key_source: key_source.to_string(),
-                }),
+                Err(err) => {
+                    let (kind, msg, hint) = classify_reqwest_error(&err, provider, label);
+                    Ok(ProviderHealth {
+                        provider: provider.to_string(),
+                        base_url,
+                        available: false,
+                        auth_error: false,
+                        status_message: msg,
+                        models: fallback_models,
+                        requires_api_key: requires_key,
+                        has_api_key: has_key,
+                        key_source: key_source.to_string(),
+                        error_kind: Some(kind),
+                        recovery_hint: Some(hint),
+                    })
+                }
             }
         }
         ProviderApiFormat::Anthropic => {
@@ -999,11 +1105,12 @@ pub async fn check_provider_health_with_options(
                         requires_api_key: requires_key,
                         has_api_key: has_key,
                         key_source: key_source.to_string(),
+                        error_kind: None,
+                        recovery_hint: None,
                     })
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
-                    let is_auth = status == 401 || status == 403;
                     // Some Anthropic-compatible third-party gateways omit `/v1/models` and return 404/405.
                     if !is_builtin && (status == 404 || status == 405) {
                         return Ok(ProviderHealth {
@@ -1018,35 +1125,41 @@ pub async fn check_provider_health_with_options(
                             requires_api_key: requires_key,
                             has_api_key: has_key,
                             key_source: key_source.to_string(),
+                            error_kind: None,
+                            recovery_hint: None,
                         });
                     }
+                    let (kind, is_auth, msg, hint) = classify_http_error(status, label, false);
                     Ok(ProviderHealth {
                         provider: provider.to_string(),
                         base_url,
                         available: false,
                         auth_error: is_auth,
-                        status_message: if is_auth {
-                            format!("{label} authentication failed (HTTP {status}) — check your API key")
-                        } else {
-                            format!("{label} returned HTTP {status}")
-                        },
+                        status_message: msg,
                         models: fallback_models,
                         requires_api_key: requires_key,
                         has_api_key: has_key,
                         key_source: key_source.to_string(),
+                        error_kind: Some(kind),
+                        recovery_hint: Some(hint),
                     })
                 }
-                Err(_) => Ok(ProviderHealth {
-                    provider: provider.to_string(),
-                    base_url,
-                    available: false,
-                    auth_error: false,
-                    status_message: format!("Could not reach {label} endpoint"),
-                    models: fallback_models,
-                    requires_api_key: requires_key,
-                    has_api_key: has_key,
-                    key_source: key_source.to_string(),
-                }),
+                Err(err) => {
+                    let (kind, msg, hint) = classify_reqwest_error(&err, provider, label);
+                    Ok(ProviderHealth {
+                        provider: provider.to_string(),
+                        base_url,
+                        available: false,
+                        auth_error: false,
+                        status_message: msg,
+                        models: fallback_models,
+                        requires_api_key: requires_key,
+                        has_api_key: has_key,
+                        key_source: key_source.to_string(),
+                        error_kind: Some(kind),
+                        recovery_hint: Some(hint),
+                    })
+                }
             }
         }
         ProviderApiFormat::Openai => {
@@ -1085,14 +1198,26 @@ pub async fn check_provider_health_with_options(
                     } else {
                         merge_models(discovered, &fallback_models, provider, 48)
                     };
-                    let status_message = if models.is_empty() {
+                    let (status_message, error_kind, recovery_hint) = if models.is_empty() {
                         if provider == "lmstudio" {
-                            "LM Studio online (load a model in LM Studio to chat)".to_string()
+                            (
+                                "LM Studio is running, but no model is loaded yet.".to_string(),
+                                Some(ProviderErrorKind::NoModels),
+                                Some("Load a model in LM Studio so it appears on the local server, then refresh.".to_string()),
+                            )
                         } else {
-                            format!("{label} online (no models returned)")
+                            (
+                                format!("{label} online (no models returned)"),
+                                Some(ProviderErrorKind::NoModels),
+                                Some("Check that your account or endpoint exposes at least one chat model.".to_string()),
+                            )
                         }
                     } else {
-                        format!("{label} online ({} models)", models.len())
+                        (
+                            format!("{label} online ({} models)", models.len()),
+                            None,
+                            None,
+                        )
                     };
                     Ok(ProviderHealth {
                         provider: provider.to_string(),
@@ -1104,11 +1229,12 @@ pub async fn check_provider_health_with_options(
                         requires_api_key: requires_key,
                         has_api_key: has_key,
                         key_source: key_source.to_string(),
+                        error_kind,
+                        recovery_hint,
                     })
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
-                    let is_auth = status == 401 || status == 403;
                     if !is_builtin && (status == 404 || status == 405) {
                         return Ok(ProviderHealth {
                             provider: provider.to_string(),
@@ -1122,18 +1248,17 @@ pub async fn check_provider_health_with_options(
                             requires_api_key: requires_key,
                             has_api_key: has_key,
                             key_source: key_source.to_string(),
+                            error_kind: None,
+                            recovery_hint: None,
                         });
                     }
+                    let (kind, is_auth, msg, hint) = classify_http_error(status, label, false);
                     Ok(ProviderHealth {
                         provider: provider.to_string(),
                         base_url,
                         available: false,
                         auth_error: is_auth,
-                        status_message: if is_auth {
-                            format!("Authentication failed (HTTP {status}) — check your API key")
-                        } else {
-                            format!("{label} returned HTTP {status}")
-                        },
+                        status_message: msg,
                         models: if provider == "lmstudio" {
                             Vec::new()
                         } else {
@@ -1142,27 +1267,30 @@ pub async fn check_provider_health_with_options(
                         requires_api_key: requires_key,
                         has_api_key: has_key,
                         key_source: key_source.to_string(),
+                        error_kind: Some(kind),
+                        recovery_hint: Some(hint),
                     })
                 }
-                Err(_) => Ok(ProviderHealth {
-                    provider: provider.to_string(),
-                    base_url,
-                    available: false,
-                    auth_error: false,
-                    status_message: if provider == "lmstudio" {
-                        "LM Studio offline — enable Local Server on port 1234".to_string()
-                    } else {
-                        format!("Could not reach {label} endpoint")
-                    },
-                    models: if provider == "lmstudio" {
-                        Vec::new()
-                    } else {
-                        fallback_models
-                    },
-                    requires_api_key: requires_key,
-                    has_api_key: has_key,
-                    key_source: key_source.to_string(),
-                }),
+                Err(err) => {
+                    let (kind, msg, hint) = classify_reqwest_error(&err, provider, label);
+                    Ok(ProviderHealth {
+                        provider: provider.to_string(),
+                        base_url,
+                        available: false,
+                        auth_error: false,
+                        status_message: msg,
+                        models: if provider == "lmstudio" {
+                            Vec::new()
+                        } else {
+                            fallback_models
+                        },
+                        requires_api_key: requires_key,
+                        has_api_key: has_key,
+                        key_source: key_source.to_string(),
+                        error_kind: Some(kind),
+                        recovery_hint: Some(hint),
+                    })
+                }
             }
         }
     }
@@ -3284,5 +3412,98 @@ mod tests {
         assert_eq!(ol.len(), 2);
         assert_eq!(ol[0]["role"], "tool");
         assert_eq!(ol[1]["images"][0], "iVBORw0KGgo=");
+    }
+
+    #[tokio::test]
+    async fn health_check_classifies_error_kinds_and_recovery_hints() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // Missing API key
+        let missing = check_provider_health("openai", None, None, "none")
+            .await
+            .unwrap();
+        assert_eq!(missing.error_kind, Some(ProviderErrorKind::MissingKey));
+        assert!(missing.recovery_hint.is_some());
+
+        // Local Ollama unreachable
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let offline = check_provider_health("ollama", Some(&closed_url), None, "none")
+            .await
+            .unwrap();
+        assert_eq!(offline.error_kind, Some(ProviderErrorKind::NotReachable));
+        assert!(offline.status_message.contains("not reachable"));
+        assert!(offline.recovery_hint.unwrap().contains("does not mean uninstalled"));
+
+        // Helper for mock HTTP status responses
+        let mock_status = |status_line: &'static str, body: &'static str| -> String {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let u = format!("http://{}", l.local_addr().unwrap());
+            std::thread::spawn(move || {
+                if let Ok((mut s, _)) = l.accept() {
+                    let mut buf = [0u8; 2048];
+                    let _ = s.read(&mut buf);
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            u
+        };
+
+        // Empty Ollama models
+        let empty_ollama = mock_status("200 OK", r#"{"models":[]}"#);
+        let eo = check_provider_health("ollama", Some(&empty_ollama), None, "none")
+            .await
+            .unwrap();
+        assert!(eo.available);
+        assert_eq!(eo.error_kind, Some(ProviderErrorKind::NoModels));
+
+        // Rate limit (429) on custom OpenAI-compatible endpoint
+        let rl_url = mock_status("429 Too Many Requests", r#"{"error":"rate limit"}"#);
+        let rl = check_provider_health_with_options(
+            "custom_rl",
+            Some(ProviderApiFormat::Openai),
+            Some(&rl_url),
+            Some("test-key"),
+            Some(true),
+            &["m1".into()],
+            Some("MockRL"),
+            "keyring",
+        )
+        .await
+        .unwrap();
+        assert_eq!(rl.error_kind, Some(ProviderErrorKind::RateLimited));
+
+        // Auth error (401)
+        let auth_url = mock_status("401 Unauthorized", r#"{"error":"bad key"}"#);
+        let auth = check_provider_health_with_options(
+            "custom_auth",
+            Some(ProviderApiFormat::Openai),
+            Some(&auth_url),
+            Some("bad-key"),
+            Some(true),
+            &["m1".into()],
+            Some("MockAuth"),
+            "keyring",
+        )
+        .await
+        .unwrap();
+        assert!(auth.auth_error);
+        assert_eq!(auth.error_kind, Some(ProviderErrorKind::InvalidKey));
+
+        // Heuristic tool support never claims "verified"
+        assert_eq!(
+            crate::ModelSettings::tool_support_estimate("ollama", "qwen2.5:7b"),
+            "likely"
+        );
+        assert_eq!(
+            crate::ModelSettings::tool_support_estimate("ollama", "tiny-custom-model:1b"),
+            "unverified"
+        );
     }
 }
