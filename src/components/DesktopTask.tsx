@@ -197,7 +197,10 @@ export function DesktopTask({ bot, available, initialGoal = "" }: { bot: string;
           {run && (
             <>
               <p className="break-words">{run.goal}</p>
-              <p role="status" className="bot-computer__notes">{busy && run.status === "running" ? "Inspecting the window…" : run.message}</p>
+              <p role="status" className="bot-computer__notes">
+                {run.status === "completed" && "Vision model observation · "}
+                {busy && run.status === "running" ? "Inspecting the window…" : run.message}
+              </p>
               {run.steps.length > 0 && (
                 <details>
                   <summary>{run.steps.length} approved actions</summary>

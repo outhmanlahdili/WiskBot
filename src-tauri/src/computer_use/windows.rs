@@ -196,6 +196,22 @@ pub fn execute(window: &Window, action: &Action, width: i32, height: i32) -> Res
             )
         }
         Action::Type { text } => {
+            // Clicking Approve transfers focus to WiskBot. Restore only the reviewed window.
+            if unsafe { GetForegroundWindow() } != hwnd {
+                let mut foreground_pid = 0;
+                unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground_pid) };
+                if foreground_pid != std::process::id()
+                    || unsafe { SetForegroundWindow(hwnd) } == 0
+                {
+                    return Err("Activate the selected window, then review the action again.".into());
+                }
+                for _ in 0..20 {
+                    if unsafe { GetForegroundWindow() } == hwnd {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
             let thread = unsafe { GetWindowThreadProcessId(hwnd, null_mut()) };
             let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
             info.cbSize = size_of::<GUITHREADINFO>() as u32;
@@ -204,7 +220,14 @@ pub fn execute(window: &Window, action: &Action, width: i32, height: i32) -> Res
                 return Err("Focus the text field in the selected window and resume.".into());
             }
             for unit in text.encode_utf16() {
-                post(info.hwndFocus, WM_CHAR, unit as usize, 1)?;
+                let target = info.hwndFocus;
+                if unsafe { GetForegroundWindow() } != hwnd
+                    || unsafe { GetGUIThreadInfo(thread, &mut info) } == 0
+                    || info.hwndFocus != target
+                {
+                    return Err("Focus changed. Check the text before resuming.".into());
+                }
+                post(target, WM_CHAR, unit as usize, 1)?;
             }
             Ok(())
         }
