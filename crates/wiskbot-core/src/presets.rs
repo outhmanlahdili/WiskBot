@@ -28,7 +28,7 @@ pub fn starter_bot_templates() -> Vec<StarterBotTemplate> {
                     .to_string(),
                 role: "General Assistant & Coordinator".to_string(),
                 execution_target: ExecutionTarget::Local,
-                model: ModelSettings::default(),
+                model: ModelSettings::inherit_default(0.7),
                 permissions: ToolPermissions::default(),
                 schedule: ScheduleConfig::default(),
                 created_at: timestamp.clone(),
@@ -82,11 +82,7 @@ pub fn starter_bot_templates() -> Vec<StarterBotTemplate> {
                     .to_string(),
                 role: "Software Engineer & Debugger".to_string(),
                 execution_target: ExecutionTarget::Local,
-                model: ModelSettings {
-                    model_id: "qwen2.5-coder".to_string(),
-                    temperature: 0.2,
-                    ..ModelSettings::default()
-                },
+                model: ModelSettings::inherit_default(0.2),
                 permissions: ToolPermissions::default(),
                 schedule: ScheduleConfig::default(),
                 created_at: timestamp.clone(),
@@ -142,10 +138,7 @@ pub fn starter_bot_templates() -> Vec<StarterBotTemplate> {
                     .to_string(),
                 role: "Analyst & Knowledge Synthesizer".to_string(),
                 execution_target: ExecutionTarget::Local,
-                model: ModelSettings {
-                    temperature: 0.4,
-                    ..ModelSettings::default()
-                },
+                model: ModelSettings::inherit_default(0.4),
                 permissions: ToolPermissions::default(),
                 schedule: ScheduleConfig::default(),
                 created_at: timestamp.clone(),

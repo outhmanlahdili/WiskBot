@@ -41,6 +41,7 @@ import type {
   ChatMessage,
   ChatPlanState,
   CitationValidationReport,
+  DaemonStatusResponse,
   Reaction,
   ContextBudget,
   InspectorTab,
@@ -49,9 +50,15 @@ import type {
   QueuedApproval,
   ToolApprovalRequest,
   ToolCallRecord,
+  WorkspaceDefaultModel,
 } from "../types/bot";
 import { getBotAccent } from "../utils/botAccent";
-import { defaultModelFor, providerLabel, providerOptions } from "../utils/providers";
+import {
+  defaultModelFor,
+  providerLabel,
+  providerOptions,
+  resolveDisplayRoute,
+} from "../utils/providers";
 import { ContextMeter } from "@/components/ui/chatcn/context-meter";
 import {
   GlassLayer,
@@ -596,6 +603,8 @@ interface CenterWorkspaceProps {
   streamError: { message: string; lastPrompt: string } | null;
   contextBudget: ContextBudget | null;
   providers?: ProviderSettingsSummary[];
+  workspaceDefaultModel?: WorkspaceDefaultModel | null;
+  daemonStatus?: DaemonStatusResponse | null;
   providerHealth: ProviderHealth | null;
   checkingHealth: boolean;
   inspectorOpen: boolean;
@@ -622,6 +631,7 @@ interface CenterWorkspaceProps {
   onStopGeneration: () => Promise<void>;
   onClearHistory: () => Promise<void>;
   onSwitchModel: (provider: string, modelId: string, reasoningEffort?: ReasoningEffort) => Promise<void>;
+  onUseWorkspaceDefault?: () => void;
   onRefreshProviderHealth: () => Promise<void>;
   onResolveApproval: (
     requestId: string,
@@ -661,6 +671,8 @@ export function CenterWorkspace({
   streamError,
   contextBudget,
   providers,
+  workspaceDefaultModel = null,
+  daemonStatus = null,
   providerHealth,
   checkingHealth,
   inspectorOpen,
@@ -687,6 +699,7 @@ export function CenterWorkspace({
   onStopGeneration,
   onClearHistory,
   onSwitchModel,
+  onUseWorkspaceDefault,
   onRefreshProviderHealth,
   onResolveApproval,
   onResolveQueuedApproval,
@@ -1076,8 +1089,15 @@ export function CenterWorkspace({
   const displayName = room ? speaker?.name ?? room.name : config?.name || bot?.id || "";
   const displayRole = config?.role || "Configuration needs repair";
   const avatarId = speaker?.avatar_id || config?.avatar_id || "wisk";
-  const activeProvider = config?.model.provider || "ollama";
-  const activeModel = config?.model.model_id?.trim() || "llama3.2";
+  const displayRoute = resolveDisplayRoute(
+    config?.model,
+    config?.execution_target ?? "local",
+    workspaceDefaultModel,
+    daemonStatus,
+    providers,
+  );
+  const activeProvider = displayRoute.provider;
+  const activeModel = displayRoute.modelId;
 
   const accent = getBotAccent(avatarId);
   const botThemeStyle = {
@@ -1233,13 +1253,15 @@ export function CenterWorkspace({
               <Popover.Trigger
                 disabled={hasConfigError}
                 className="topbar-model-btn"
-                title={`${activeProvider} · ${activeModel} (${healthLabel})`}
+                title={`${displayRoute.label} (${displayRoute.badge} · ${healthLabel})`}
               >
                 <span className={`status-dot ${healthDotClass}`} aria-hidden="true" />
-                <ProviderLogo provider={activeProvider} size={13} />
-                <span className="composer-pill__model-name">{compactModelLabel(activeModel)}</span>
+                {activeProvider && <ProviderLogo provider={activeProvider} size={13} />}
+                <span className="composer-pill__model-name">
+                  {activeModel ? compactModelLabel(activeModel) : displayRoute.badge}
+                </span>
                 <span className="topbar-model-btn__provider">
-                  {providerLabel(providers, activeProvider)}
+                  {activeProvider ? displayRoute.badge : providerLabel(providers, "")}
                 </span>
                 <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
               </Popover.Trigger>
@@ -1276,6 +1298,36 @@ export function CenterWorkspace({
                   </div>
 
                   <div className="model-popover__fields">
+                    {config && onUseWorkspaceDefault && (
+                      <div className="flex items-center justify-between gap-2 pb-1">
+                        <span className="text-[11px] text-[var(--text-muted)] truncate">
+                          {displayRoute.source === "workspace_default"
+                            ? "Using desktop cloud default"
+                            : displayRoute.source === "daemon_default"
+                              ? daemonStatus?.online
+                                ? "Using daemon cloud default"
+                                : "Daemon offline — default unknown"
+                              : displayRoute.source === "unconfigured"
+                                ? "No cloud default configured"
+                                : "Custom bot model"}
+                        </span>
+                        {displayRoute.source === "bot_override" && (
+                          <button
+                            type="button"
+                            className="quiet-link shrink-0"
+                            disabled={hasConfigError || isStreaming || busy}
+                            onClick={() => {
+                              onUseWorkspaceDefault();
+                              setModelPopoverOpen(false);
+                            }}
+                          >
+                            {config.execution_target === "remote"
+                              ? "Use daemon default"
+                              : "Use workspace default"}
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <ModelPickerField
                       label="Provider"
                       providers={providers}
@@ -1339,7 +1391,7 @@ export function CenterWorkspace({
                         size="sm"
                         variant="tray"
                         fullWidth
-                        disabled={hasConfigError || isStreaming || busy}
+                        disabled={hasConfigError || isStreaming || busy || !activeProvider || !activeModel}
                         aria-label="Thinking effort"
                         value={bot?.config?.model.reasoning_effort ?? "low"}
                         onChange={(next) =>

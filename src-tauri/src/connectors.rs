@@ -91,21 +91,6 @@ pub fn connectors_settings_set(
     Ok(ConnectorsSettings { allow_cloud_models })
 }
 
-/// Checks whether a bot may access private connector content (Notion, Calendar, Gmail).
-/// Returns Ok(()) if cloud models are opted in, or if the bot uses a verified local model.
-pub(crate) async fn ensure_private_model_allowed(
-    state: &AppState,
-    config: &BotConfig,
-) -> Result<()> {
-    let meta = load_meta(&state.data_dir)?;
-    if meta.allow_cloud_models {
-        return Ok(());
-    }
-    crate::local_inference::local_model(state, config.clone())
-        .await
-        .map(|_| ())
-}
-
 fn bot_config_for(state: &AppState, bot_id: &str) -> Result<BotConfig> {
     state
         .store
@@ -464,6 +449,7 @@ pub(crate) async fn execute_connector_tool(
     state: &AppState,
     bot_id: &str,
     call: &ToolCall,
+    effective_route: Option<&wiskbot_core::PinnedModelRoute>,
     cancel: CancellationToken,
 ) -> std::result::Result<String, wiskbot_core::CoreError> {
     if cancel.is_cancelled() {
@@ -487,29 +473,29 @@ pub(crate) async fn execute_connector_tool(
             ToolCall::GithubCommentIssue { number, body } => {
                 crate::github::tool_comment_issue(state, bot_id, *number, body).await
             }
-            ToolCall::NotionListPages => crate::notion::tool_list_pages(state, bot_id)
+            ToolCall::NotionListPages => crate::notion::tool_list_pages(state, bot_id, effective_route)
                 .await
                 .map(|s| frame_external("Notion", s)),
-            ToolCall::NotionReadPage { page } => crate::notion::tool_read_page(state, bot_id, page)
+            ToolCall::NotionReadPage { page } => crate::notion::tool_read_page(state, bot_id, page, effective_route)
                 .await
                 .map(|s| frame_external("Notion", s)),
             ToolCall::CalendarListEvents { days, max_results } => {
-                crate::google::tool_calendar_events(state, bot_id, *days, *max_results)
+                crate::google::tool_calendar_events(state, bot_id, *days, *max_results, effective_route)
                     .await
                     .map(|s| frame_external("Google Calendar", s))
             }
             ToolCall::GmailListMessages { query, max_results } => {
-                crate::google::tool_gmail_list_messages(state, bot_id, query.as_deref(), *max_results)
+                crate::google::tool_gmail_list_messages(state, bot_id, query.as_deref(), *max_results, effective_route)
                     .await
                     .map(|s| frame_external("Gmail", s))
             }
             ToolCall::GmailReadMessage { message_id } => {
-                crate::google::tool_gmail_read_message(state, bot_id, message_id)
+                crate::google::tool_gmail_read_message(state, bot_id, message_id, effective_route)
                     .await
                     .map(|s| frame_external("Gmail", s))
             }
             ToolCall::GmailSendMessage { to, subject, body } => {
-                crate::google::tool_gmail_send_message(state, bot_id, to, subject, body).await
+                crate::google::tool_gmail_send_message(state, bot_id, to, subject, body, effective_route).await
             }
             _ => Err("Not a connector tool.".into()),
         }

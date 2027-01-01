@@ -40,8 +40,13 @@ import type {
   BotRoutineStatus,
   ScheduleValidationResult,
   UpdateBotConfigRequest,
+  WorkspaceDefaultModel,
 } from "../types/bot";
-import { defaultModelFor, providerLabel, providerOptions } from "../utils/providers";
+import {
+  defaultModelFor,
+  providerOptions,
+  resolveDisplayRoute,
+} from "../utils/providers";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { ProviderLogo } from "./ProviderLogo";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
@@ -137,6 +142,7 @@ interface RightInspectorProps {
   busy: boolean;
   rawConfigError: string | null;
   providers?: ProviderSettingsSummary[];
+  workspaceDefaultModel?: WorkspaceDefaultModel | null;
   daemonStatus: DaemonStatusResponse | null;
   daemonSyncing: boolean;
   runningRoutines: Record<string, boolean>;
@@ -168,6 +174,7 @@ export function RightInspector({
   busy,
   rawConfigError,
   providers,
+  workspaceDefaultModel = null,
   daemonStatus,
   daemonSyncing,
   runningRoutines,
@@ -194,9 +201,10 @@ export function RightInspector({
   const [description, setDescription] = useState("");
   const [avatarId, setAvatarId] = useState("wisk");
   const [executionTarget, setExecutionTarget] = useState<ExecutionTarget>("local");
-  const [provider, setProvider] = useState("ollama");
-  const [modelId, setModelId] = useState("llama3.2");
-  const [baseUrl, setBaseUrl] = useState("http://localhost:11434");
+  const [inheritWorkspaceDefault, setInheritWorkspaceDefault] = useState(false);
+  const [provider, setProvider] = useState("");
+  const [modelId, setModelId] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
   const [contextWindow, setContextWindow] = useState("8192");
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("low");
   const [allowedRoot, setAllowedRoot] = useState("");
@@ -303,8 +311,9 @@ export function RightInspector({
     setDescription(cfg?.description ?? "");
     setAvatarId(cfg?.avatar_id ?? "wisk");
     setExecutionTarget(cfg?.execution_target ?? "local");
-    setProvider(cfg?.model.provider ?? "ollama");
-    setModelId(cfg?.model.model_id ?? "llama3.2");
+    setInheritWorkspaceDefault(Boolean(cfg?.model.inherit_workspace_default));
+    setProvider(cfg?.model.provider ?? "");
+    setModelId(cfg?.model.model_id ?? "");
     setBaseUrl(cfg?.model.base_url ?? "");
     setContextWindow(String(cfg?.model.context_window ?? 8192));
     setReasoningEffort(cfg?.model.reasoning_effort ?? "low");
@@ -414,6 +423,7 @@ export function RightInspector({
       description !== cfg.description ||
       avatarId !== cfg.avatar_id ||
       executionTarget !== cfg.execution_target ||
+      inheritWorkspaceDefault !== Boolean(cfg.model.inherit_workspace_default) ||
       provider !== cfg.model.provider ||
       modelId !== cfg.model.model_id ||
       baseUrl !== (cfg.model.base_url ?? "") ||
@@ -440,6 +450,7 @@ export function RightInspector({
     description,
     avatarId,
     executionTarget,
+    inheritWorkspaceDefault,
     provider,
     modelId,
     baseUrl,
@@ -556,9 +567,10 @@ export function RightInspector({
       execution_target: executionTarget,
       model: {
         ...bot.config.model,
-        provider: provider.trim() || "ollama",
-        model_id: modelId.trim() || "llama3.2",
-        base_url: baseUrl.trim() ? baseUrl.trim() : null,
+        inherit_workspace_default: inheritWorkspaceDefault,
+        provider: inheritWorkspaceDefault ? "" : provider.trim(),
+        model_id: inheritWorkspaceDefault ? "" : modelId.trim(),
+        base_url: inheritWorkspaceDefault ? null : baseUrl.trim() ? baseUrl.trim() : null,
         context_window: clampedCtx,
         reasoning_effort: reasoningEffort,
       },
@@ -872,13 +884,36 @@ export function RightInspector({
                       Model
                     </span>
                     <span className="inspector-summary-row__right">
-                      <span
-                        className="inspector-summary-row__val inspector-summary-row__val--mono inline-flex items-center gap-1.5"
-                        title={providerLabel(providers, provider) + " · " + modelId}
-                      >
-                        <ProviderLogo provider={provider} size={13} />
-                        <span className="truncate">{modelId}</span>
-                      </span>
+                      {(() => {
+                        const effective = resolveDisplayRoute(
+                          bot.config
+                            ? {
+                                ...bot.config.model,
+                                inherit_workspace_default: inheritWorkspaceDefault,
+                                provider: inheritWorkspaceDefault ? "" : provider,
+                                model_id: inheritWorkspaceDefault ? "" : modelId,
+                                base_url: inheritWorkspaceDefault ? null : baseUrl || null,
+                              }
+                            : null,
+                          executionTarget,
+                          workspaceDefaultModel,
+                          daemonStatus,
+                          providers,
+                        );
+                        return (
+                          <span
+                            className="inspector-summary-row__val inspector-summary-row__val--mono inline-flex items-center gap-1.5"
+                            title={`${effective.label} (${effective.badge})`}
+                          >
+                            {effective.provider && (
+                              <ProviderLogo provider={effective.provider} size={13} />
+                            )}
+                            <span className="truncate">
+                              {effective.modelId || effective.badge}
+                            </span>
+                          </span>
+                        );
+                      })()}
                       {expandedGroup === "model" ? (
                         <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
                       ) : (
@@ -886,8 +921,75 @@ export function RightInspector({
                       )}
                     </span>
                   </button>
-                  {expandedGroup === "model" && (
+                  {expandedGroup === "model" && (() => {
+                    const effective = resolveDisplayRoute(
+                      bot.config
+                        ? {
+                            ...bot.config.model,
+                            inherit_workspace_default: inheritWorkspaceDefault,
+                            provider: inheritWorkspaceDefault ? "" : provider,
+                            model_id: inheritWorkspaceDefault ? "" : modelId,
+                            base_url: inheritWorkspaceDefault ? null : baseUrl || null,
+                          }
+                        : null,
+                      executionTarget,
+                      workspaceDefaultModel,
+                      daemonStatus,
+                      providers,
+                    );
+                    return (
                     <div className="inspector-section__body">
+                      <div className="flex items-center justify-between gap-2 pb-1">
+                        <span className="text-[12px] text-[var(--text-muted)] truncate" title={effective.label}>
+                          {inheritWorkspaceDefault
+                            ? effective.source === "daemon_default"
+                              ? daemonStatus?.online
+                                ? `Daemon default · ${effective.label}`
+                                : "Daemon offline — default unknown"
+                              : effective.source === "workspace_default"
+                                ? `Desktop default · ${effective.label}`
+                                : effective.label
+                            : `Custom override · ${effective.badge}`}
+                        </span>
+                        {!inheritWorkspaceDefault ? (
+                          <button
+                            type="button"
+                            className="quiet-link shrink-0"
+                            onClick={() => {
+                              setInheritWorkspaceDefault(true);
+                              setProvider("");
+                              setModelId("");
+                              setBaseUrl("");
+                            }}
+                          >
+                            {executionTarget === "remote"
+                              ? "Use daemon default"
+                              : "Use workspace default"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="quiet-link shrink-0"
+                            onClick={() => {
+                              const seedProvider =
+                                effective.provider ||
+                                allProviders.find((p) => p.category === "cloud")?.value ||
+                                allProviders[0]?.value ||
+                                "";
+                              const seedModel =
+                                effective.modelId || defaultModelFor(providers, seedProvider);
+                              setInheritWorkspaceDefault(false);
+                              setProvider(seedProvider);
+                              setModelId(seedModel);
+                            }}
+                          >
+                            Override model
+                          </button>
+                        )}
+                      </div>
+
+                      {!inheritWorkspaceDefault && (
+                      <>
                       <div className="field-row">
                         <div className="field">
                           <label className="field__label" htmlFor="bot-provider-select">
@@ -897,6 +999,7 @@ export function RightInspector({
                             value={provider}
                             onValueChange={(nextProvider) => {
                               const prevDefault = defaultModelFor(providers, provider);
+                              setInheritWorkspaceDefault(false);
                               setProvider(nextProvider);
                               if (!modelId.trim() || modelId === prevDefault) {
                                 setModelId(defaultModelFor(providers, nextProvider));
@@ -934,8 +1037,11 @@ export function RightInspector({
                           <Input
                             id="bot-model-input"
                             value={modelId}
-                            onChange={(e) => setModelId(e.target.value)}
-                            placeholder="llama3.2"
+                            onChange={(e) => {
+                              setInheritWorkspaceDefault(false);
+                              setModelId(e.target.value);
+                            }}
+                            placeholder="model-id"
                           />
                         </div>
                       </div>
@@ -948,7 +1054,10 @@ export function RightInspector({
                           <Input
                             id="bot-baseurl-input"
                             value={baseUrl}
-                            onChange={(e) => setBaseUrl(e.target.value)}
+                            onChange={(e) => {
+                              setInheritWorkspaceDefault(false);
+                              setBaseUrl(e.target.value);
+                            }}
                             placeholder="Provider default"
                           />
                         </div>
@@ -968,6 +1077,25 @@ export function RightInspector({
                           />
                         </div>
                       </div>
+                      </>
+                      )}
+
+                      {inheritWorkspaceDefault && (
+                        <div className="field">
+                          <label className="field__label" htmlFor="bot-ctx-input">
+                            Context Window
+                          </label>
+                          <Input
+                            id="bot-ctx-input"
+                            type="number"
+                            min={1024}
+                            max={2000000}
+                            step={1024}
+                            value={contextWindow}
+                            onChange={(e) => setContextWindow(e.target.value)}
+                          />
+                        </div>
+                      )}
 
                       <div className="field">
                         <span className="field__label">Thinking</span>
@@ -987,7 +1115,8 @@ export function RightInspector({
                         />
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
 
                   <button
                     type="button"
@@ -1336,7 +1465,15 @@ export function RightInspector({
                 <BotConnectorsList
                   key={bot.id}
                   botId={bot.id}
-                  modelProvider={bot.config?.model.provider}
+                  modelProvider={
+                    resolveDisplayRoute(
+                      bot.config?.model,
+                      bot.config?.execution_target ?? "local",
+                      workspaceDefaultModel,
+                      daemonStatus,
+                      providers,
+                    ).provider || undefined
+                  }
                   onOpenConnectors={onOpenConnectors}
                 />
               </div>

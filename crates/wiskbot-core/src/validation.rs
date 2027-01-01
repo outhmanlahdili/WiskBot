@@ -406,8 +406,13 @@ pub fn validate_bot_config(cfg: &BotConfig) -> Result<(), CoreError> {
         ));
     }
 
-    validate_single_line_field("Model provider", &cfg.model.provider, 1, 120)?;
-    validate_model_id(&cfg.model.provider, &cfg.model.model_id)?;
+    let inheriting_empty = cfg.model.inherit_workspace_default
+        && cfg.model.provider.trim().is_empty()
+        && cfg.model.model_id.trim().is_empty();
+    if !inheriting_empty {
+        validate_single_line_field("Model provider", &cfg.model.provider, 1, 120)?;
+        validate_model_id(&cfg.model.provider, &cfg.model.model_id)?;
+    }
 
     if !cfg.model.temperature.is_finite() || !(0.0..=2.0).contains(&cfg.model.temperature) {
         return Err(CoreError::Validation(

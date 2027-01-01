@@ -6,11 +6,11 @@ use crate::run_state::Progress;
 use crate::scheduler::{with_store, Scheduler};
 use crate::{
     builtin_tool_specs, evaluate_tool_policy, execute_command_tool, execute_sync_tool,
-    is_builtin_provider, now_rfc3339, parse_tool_call_from_response, prepare_context_messages,
-    provider_requires_api_key, resolve_and_validate_provider_url, stream_chat_turn,
+    now_rfc3339, parse_tool_call_from_response, prepare_context_messages,
+    resolve_model_route, resolve_provider_request, stream_chat_turn,
     validate_bot_id, validate_request_id, ApprovalDecision, ApprovalOutcome, AuditEntry, BotStore,
-    ChatMessage, ChatRole, CoreError, PolicyVerdict, ProviderApiFormat, ProviderMessage,
-    ProviderRequestConfig, ProviderStore, QueuedApproval, QueuedApprovalStatus,
+    ChatMessage, ChatRole, CoreError, ExecutionTarget, PinnedModelRoute, PolicyVerdict,
+    ProviderMessage, ProviderRequestConfig, QueuedApproval, QueuedApprovalStatus,
     ResolveQueuedApprovalResponse, RoutineConfig, ToolCall, ToolCallRecord, ToolRiskLevel,
     TriggerRunResponse,
 };
@@ -167,62 +167,38 @@ pub(crate) async fn execute_headless_run(
         }
     }
 
-    let provider_for_meta = cfg.model.provider.clone();
-    let bot_base_override = cfg.model.base_url.clone();
-    let data_dir_for_providers = data_dir.clone();
-    let (api_format_override, requires_key_override, effective_base_url) =
-        tokio::task::spawn_blocking(
-            move || -> Result<(Option<ProviderApiFormat>, Option<bool>, Option<String>), CoreError> {
-                let pstore = ProviderStore::new(data_dir_for_providers);
-                if let Some(custom) = pstore.get_custom_provider(&provider_for_meta)? {
-                    let base = bot_base_override
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .or(Some(custom.base_url));
-                    return Ok((Some(custom.api_format), Some(custom.requires_api_key), base));
-                }
-
-                if !is_builtin_provider(&provider_for_meta) {
-                    return Err(CoreError::Validation(format!(
-                        "Unsupported or missing provider '{}'",
-                        provider_for_meta
-                    )));
-                }
-
-                let base = if !provider_requires_api_key(&provider_for_meta) {
-                    bot_base_override
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .or(pstore.local_base_url(&provider_for_meta)?)
-                } else {
-                    bot_base_override
-                };
-                Ok((None, None, base))
-            },
+    let existing_pinned = progress.pinned_route.clone();
+    let cfg_for_route = cfg.clone();
+    let data_dir_for_route = data_dir.clone();
+    let target = host.target;
+    let pinned_route = tokio::task::spawn_blocking(move || {
+        resolve_model_route(
+            &data_dir_for_route,
+            &cfg_for_route,
+            target,
+            None,
+            existing_pinned.as_ref(),
         )
-        .await
-        .map_err(|e| CoreError::Validation(format!("Provider config lookup failed: {e}")))??;
+    })
+    .await
+    .map_err(|e| CoreError::Validation(format!("Model route resolution failed: {e}")))??;
 
-    let validated_base_url =
-        resolve_and_validate_provider_url(&cfg.model.provider, effective_base_url.as_deref())?;
-
-    let provider_for_secret = cfg.model.provider.clone();
-    let api_key = tokio::task::spawn_blocking(move || secret(&provider_for_secret))
-        .await
-        .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))??;
-
-    let requires_key =
-        requires_key_override.unwrap_or_else(|| provider_requires_api_key(&cfg.model.provider));
-    if requires_key && api_key.is_none() {
-        return Err(CoreError::Validation(format!(
-            "Missing API key for '{}' (configure in OS keyring or environment variable)",
-            cfg.model.provider
-        )));
+    // Persist the non-secret route BEFORE the first provider request so retries & approval resumes
+    // stay pinned even if workspace defaults change mid-run.
+    if progress.pinned_route.as_ref() != Some(&pinned_route) {
+        progress.pinned_route = Some(pinned_route.clone());
+        if let Some(r) = routine.as_ref() {
+            host.persist(&bot_id, r.id.clone(), progress.clone()).await?;
+        }
     }
+
+    let route_for_secret = pinned_route.clone();
+    let temp = cfg.model.temperature;
+    let req_cfg = tokio::task::spawn_blocking(move || {
+        resolve_provider_request(&route_for_secret, temp, target, secret)
+    })
+    .await
+    .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))??;
 
     let routine_id = routine.as_ref().map(|r| r.id.clone());
     let routine_name = routine.as_ref().map(|r| r.name.clone());
@@ -270,17 +246,6 @@ pub(crate) async fn execute_headless_run(
         history_with_prompt.push(user_msg.clone());
     }
     let prepared = prepare_context_messages(&bot, &history_with_prompt);
-
-    let req_cfg = ProviderRequestConfig {
-        provider: cfg.model.provider.clone(),
-        api_format: api_format_override,
-        model_id: cfg.model.model_id.clone(),
-        base_url: Some(validated_base_url),
-        api_key,
-        requires_api_key: requires_key_override,
-        temperature: cfg.model.temperature,
-        reasoning_effort: cfg.model.reasoning_effort,
-    };
 
     let base_prepared_len = prepared.messages.len();
     let mut conversation_messages: Vec<ProviderMessage> = prepared.messages;
@@ -659,11 +624,12 @@ pub(crate) async fn execute_headless_run(
                             );
                             if let Some(r) = routine.as_ref() {
                                 progress.context_tag =
-                                    Some(crate::scheduler::context_tag(&bot, r, &call)?);
+                                    Some(crate::scheduler::context_tag(&bot, r, &call, &pinned_route)?);
                             }
                             queued.trigger = Some(progress.trigger);
                             queued.execution_target = Some(host.target);
                             queued.sandbox = fresh_perms.sandbox;
+                            queued.pinned_route = Some(pinned_route.clone());
                             queued.run_id = routine_id.as_ref().and(progress.run_id.clone());
                             if progress.pending_approval_id.is_none() {
                                 progress.pending_approval_id = Some(queued.request_id.clone());
@@ -1073,77 +1039,38 @@ pub(crate) async fn resolve_and_execute_queued_approval(
     })
 }
 
-/// Resolves provider request settings (API format, key requirement, base URL, secret) for a bot.
+/// Resolves the non-secret route (reusing `existing_pinned` if present) and host credentials.
 async fn resolve_provider_request_config(
     data_dir: &Path,
+    target: ExecutionTarget,
     secret: fn(&str) -> Result<Option<String>, CoreError>,
     cfg: &crate::BotConfig,
-) -> Result<ProviderRequestConfig, CoreError> {
-    let provider_for_meta = cfg.model.provider.clone();
-    let bot_base_override = cfg.model.base_url.clone();
-    let data_dir_for_providers = data_dir.to_path_buf();
-    let (api_format_override, requires_key_override, effective_base_url) =
-        tokio::task::spawn_blocking(
-            move || -> Result<(Option<ProviderApiFormat>, Option<bool>, Option<String>), CoreError> {
-                let pstore = ProviderStore::new(data_dir_for_providers);
-                if let Some(custom) = pstore.get_custom_provider(&provider_for_meta)? {
-                    let base = bot_base_override
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .or(Some(custom.base_url));
-                    return Ok((Some(custom.api_format), Some(custom.requires_api_key), base));
-                }
-                if !is_builtin_provider(&provider_for_meta) {
-                    return Err(CoreError::Validation(format!(
-                        "Unsupported or missing provider '{}'",
-                        provider_for_meta
-                    )));
-                }
-                let base = if !provider_requires_api_key(&provider_for_meta) {
-                    bot_base_override
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .or(pstore.local_base_url(&provider_for_meta)?)
-                } else {
-                    bot_base_override
-                };
-                Ok((None, None, base))
-            },
+    existing_pinned: Option<&PinnedModelRoute>,
+) -> Result<(PinnedModelRoute, ProviderRequestConfig), CoreError> {
+    let data_dir_for_route = data_dir.to_path_buf();
+    let cfg_for_route = cfg.clone();
+    let pinned_clone = existing_pinned.cloned();
+    let route = tokio::task::spawn_blocking(move || {
+        resolve_model_route(
+            &data_dir_for_route,
+            &cfg_for_route,
+            target,
+            None,
+            pinned_clone.as_ref(),
         )
-        .await
-        .map_err(|e| CoreError::Validation(format!("Provider config lookup failed: {e}")))??;
-
-    let validated_base_url =
-        resolve_and_validate_provider_url(&cfg.model.provider, effective_base_url.as_deref())?;
-
-    let provider_for_secret = cfg.model.provider.clone();
-    let api_key = tokio::task::spawn_blocking(move || secret(&provider_for_secret))
-        .await
-        .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))??;
-
-    let requires_key =
-        requires_key_override.unwrap_or_else(|| provider_requires_api_key(&cfg.model.provider));
-    if requires_key && api_key.is_none() {
-        return Err(CoreError::Validation(format!(
-            "Missing API key for '{}' (configure in OS keyring or environment variable)",
-            cfg.model.provider
-        )));
-    }
-
-    Ok(ProviderRequestConfig {
-        provider: cfg.model.provider.clone(),
-        api_format: api_format_override,
-        model_id: cfg.model.model_id.clone(),
-        base_url: Some(validated_base_url),
-        api_key,
-        requires_api_key: requires_key_override,
-        temperature: cfg.model.temperature,
-        reasoning_effort: cfg.model.reasoning_effort,
     })
+    .await
+    .map_err(|e| CoreError::Validation(format!("Model route resolution failed: {e}")))??;
+
+    let route_for_secret = route.clone();
+    let temp = cfg.model.temperature;
+    let req_cfg = tokio::task::spawn_blocking(move || {
+        resolve_provider_request(&route_for_secret, temp, target, secret)
+    })
+    .await
+    .map_err(|e| CoreError::Validation(format!("Credential lookup task failed: {e}")))??;
+
+    Ok((route, req_cfg))
 }
 
 /// Executes one step of a durable multi-agent room workflow entirely inside Rust.
@@ -1232,7 +1159,19 @@ pub(crate) async fn execute_workflow_step(
         return Ok(WfStatus::Failed);
     }
 
-    let req_cfg = match resolve_provider_request_config(&data_dir, host.secret, &cfg).await {
+    let existing_step_pinned = wf
+        .steps
+        .get(wf.current)
+        .and_then(|s| s.pinned_route.clone());
+    let (pinned_route, req_cfg) = match resolve_provider_request_config(
+        &data_dir,
+        host.target,
+        host.secret,
+        &cfg,
+        existing_step_pinned.as_ref(),
+    )
+    .await
+    {
         Ok(c) => c,
         Err(err) => {
             let reason = err.to_string();
@@ -1252,6 +1191,17 @@ pub(crate) async fn execute_workflow_step(
             return Ok(WfStatus::Failed);
         }
     };
+
+    // Persist the step's pinned route BEFORE the first provider request.
+    if existing_step_pinned.as_ref() != Some(&pinned_route) {
+        let rid_pin = room_id.clone();
+        let k_pin = key.clone();
+        let r_pin = pinned_route.clone();
+        with_store(Arc::clone(&store), move |s| {
+            s.checkpoint_workflow_pinned_route(&rid_pin, &k_pin, r_pin)
+        })
+        .await?;
+    }
 
     // Room workflows never include personal connector tools.
     let tool_specs = builtin_tool_specs(&cfg.permissions);
@@ -1527,7 +1477,8 @@ pub(crate) async fn execute_workflow_step(
                         }
 
                         // Persist pending approval FIRST, then checkpoint workflow.json SECOND.
-                        let ctx_tag = workflow_context_tag(&fresh_room, &wf, &fresh_bot, &call)?;
+                        let ctx_tag =
+                            workflow_context_tag(&fresh_room, &wf, &fresh_bot, &call, &pinned_route)?;
                         let mut queued = QueuedApproval::new(
                             bot_id.clone(),
                             None,
@@ -1539,6 +1490,7 @@ pub(crate) async fn execute_workflow_step(
                         queued.context_tag = Some(ctx_tag.clone());
                         queued.execution_target = Some(host.target);
                         queued.sandbox = fresh_perms.sandbox;
+                        queued.pinned_route = Some(pinned_route.clone());
 
                         let saved_queued =
                             with_store(Arc::clone(&store), move |s| s.enqueue_approval(queued))

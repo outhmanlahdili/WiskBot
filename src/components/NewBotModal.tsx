@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Dice, Laptop, Server } from "@/components/icons";
-import type { CreateBotRequest, ExecutionTarget } from "../types/bot";
+import type {
+  CreateBotRequest,
+  DaemonStatusResponse,
+  ExecutionTarget,
+  ProviderSettingsSummary,
+  WorkspaceDefaultModel,
+} from "../types/bot";
+import { providerLabel } from "../utils/providers";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
 import {
@@ -43,6 +50,9 @@ interface NewBotModalProps {
   open: boolean;
   busy: boolean;
   error: string | null;
+  workspaceDefaultModel?: WorkspaceDefaultModel | null;
+  daemonStatus?: DaemonStatusResponse | null;
+  providers?: ProviderSettingsSummary[];
   onClose: () => void;
   onCreate: (request: CreateBotRequest) => Promise<void>;
 }
@@ -80,6 +90,9 @@ export function NewBotModal({
   open,
   busy,
   error,
+  workspaceDefaultModel = null,
+  daemonStatus = null,
+  providers,
   onClose,
   onCreate,
 }: NewBotModalProps) {
@@ -318,6 +331,17 @@ export function NewBotModal({
                       { value: "remote", label: "24/7 Daemon", icon: <Server size={14} strokeWidth={1.5} /> },
                     ]}
                   />
+                  <span className="field__hint">
+                    {executionTarget === "remote"
+                      ? daemonStatus?.online && daemonStatus.default_model
+                        ? `Model: Daemon default · ${providerLabel(providers, daemonStatus.default_model.provider)} · ${daemonStatus.default_model.model_id} (Cloud)`
+                        : daemonStatus?.online
+                          ? "Model: No cloud default configured on the daemon host yet"
+                          : "Model: Inherits daemon default (unknown while daemon is offline)"
+                      : workspaceDefaultModel
+                        ? `Model: Workspace default · ${providerLabel(providers, workspaceDefaultModel.provider)} · ${workspaceDefaultModel.model_id} (Cloud)`
+                        : "Model: Inherits workspace cloud default (set one in Providers & Keys)"}
+                  </span>
                 </div>
               </div>
             )}

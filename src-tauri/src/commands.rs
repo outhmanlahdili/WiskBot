@@ -21,13 +21,13 @@ use wiskbot_core::{
     next_run_after, parse_schedule_expr,
     parse_tool_call_from_response, prepare_chat, provider_requires_api_key,
     resolve_and_validate_provider_url, stream_chat_turn,
-    strip_verbatim_prefix, validate_bot_id, validate_model_id, validate_request_id,
+    strip_verbatim_prefix, validate_bot_id, validate_request_id,
     verify_workspace_root_with_data_dir, ApprovalDecision, ApprovalOutcome, AuditEntry, BotDetails,
     BotLoadStatus, BotStore, BotSummary, ChatMessage, ChatRole, ContextBudget, CoreError,
     CreateBotRequest, CustomProviderConfig, DaemonBotStatus, DaemonRoutineStatus,
     DaemonStatusResponse, ErrorPayload, ExecutionTarget, LocalBrowserInfo, McpServerConfig,
     McpServerTestResult, McpStore, McpToolInfo, NativeToolCall, PlanStep, PolicyVerdict, ProviderApiFormat,
-    ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, ProviderStore,
+    ProviderCategory, ProviderHealth, ProviderMessage, ProviderStore,
     QueuedApproval, ResolveQueuedApprovalResponse, ScheduleValidationResult, StreamDelta, ToolCall,
     ToolCallRecord, ToolRiskLevel, ToolSpec, TriggerRunResponse, UpdateBotConfigRequest,
     UpsertCustomProviderRequest, UpsertMcpServerRequest, WorkspaceInfo, KNOWN_PROVIDERS,
@@ -1402,6 +1402,7 @@ pub async fn send_chat_message(
     room_id: Option<String>,
     handoff_from: Option<String>,
     workflow_key: Option<String>,
+    model_override: Option<wiskbot_core::ModelOverride>,
     state: State<'_, AppState>,
 ) -> Result<SendMessageAck, ErrorPayload> {
     let trimmed = content.trim().to_string();
@@ -1423,45 +1424,34 @@ pub async fn send_chat_message(
         ))
     })?;
 
-    validate_model_id(&cfg.model.provider, &cfg.model.model_id).map_err(ErrorPayload::from)?;
-
-    let provider_store = Arc::clone(&state.provider_store);
-    let provider_for_exec = cfg.model.provider.clone();
-    let bot_override = cfg.model.base_url.clone();
-    let (resolved, api_key) = tauri::async_runtime::spawn_blocking(move || {
-        let resolved = resolve_provider_execution(
-            &provider_for_exec,
-            bot_override.as_deref(),
-            &provider_store,
+    let data_dir_for_route = state.data_dir.clone();
+    let cfg_for_route = cfg.clone();
+    let target_for_route = cfg.execution_target;
+    let override_for_route = model_override;
+    let (resolved_route, req_cfg) = tauri::async_runtime::spawn_blocking(move || {
+        let route = wiskbot_core::resolve_model_route(
+            &data_dir_for_route,
+            &cfg_for_route,
+            target_for_route,
+            override_for_route.as_ref(),
+            None,
         )
         .map_err(ErrorPayload::from)?;
-        let (api_key, _) =
-            resolve_provider_secret(&provider_for_exec).map_err(ErrorPayload::from)?;
-        Ok::<_, ErrorPayload>((resolved, api_key))
+        let req = wiskbot_core::resolve_provider_request(
+            &route,
+            cfg_for_route.model.temperature,
+            target_for_route,
+            |p| resolve_provider_secret(p).map(|(k, _)| k),
+        )
+        .map_err(ErrorPayload::from)?;
+        Ok::<_, ErrorPayload>((route, req))
     })
     .await
     .map_err(|e| ErrorPayload {
         code: "TASK_JOIN_ERROR".to_string(),
-        message: format!("Failed to read provider settings from OS keyring: {e}"),
+        message: format!("Failed to resolve model route or credentials: {e}"),
         details: None,
     })??;
-
-    let validated_base_url =
-        resolve_and_validate_provider_url(&cfg.model.provider, resolved.base_url.as_deref())
-            .map_err(ErrorPayload::from)?;
-
-    let requires_key = resolved
-        .requires_api_key
-        .unwrap_or_else(|| provider_requires_api_key(&cfg.model.provider));
-    if requires_key && api_key.is_none() {
-        return Err(ErrorPayload::from(CoreError::Provider {
-            provider: cfg.model.provider.clone(),
-            message: format!(
-                "Missing API key for '{}'. Open Providers & Keys to store one in the OS keyring.",
-                cfg.model.provider
-            ),
-        }));
-    }
 
     // Room workflows are owned exclusively by Rust's shared Scheduler (no React dispatch).
     if workflow_key.is_some() {
@@ -1513,25 +1503,18 @@ pub async fn send_chat_message(
     let sandbox_enabled = cfg.permissions.sandbox;
     let computer = (sandbox_enabled, cfg.execution_target);
     let started_model = (
-        cfg.model.provider.clone(),
-        cfg.model.model_id.clone(),
-        cfg.model.base_url.clone(),
+        resolved_route.provider.clone(),
+        resolved_route.model_id.clone(),
+        Some(resolved_route.base_url.clone()),
     );
     let started_context_window = cfg.model.context_window.max(1024);
-    let capability_profile = cfg.model.capability_profile();
+    let capability_profile = wiskbot_core::ModelCapabilityProfile::for_model(
+        &resolved_route.provider,
+        &resolved_route.model_id,
+        started_context_window,
+    );
     let max_turns = capability_profile.max_tool_turns;
     let max_tool_output_chars = capability_profile.max_tool_output_chars;
-
-    let req_cfg = ProviderRequestConfig {
-        provider: cfg.model.provider.clone(),
-        api_format: resolved.api_format,
-        model_id: cfg.model.model_id.clone(),
-        base_url: Some(validated_base_url),
-        api_key,
-        requires_api_key: resolved.requires_api_key,
-        temperature: cfg.model.temperature,
-        reasoning_effort: cfg.model.reasoning_effort,
-    };
 
     let stream_id = format!("stream_{}", STREAM_SEQ.fetch_add(1, Ordering::Relaxed));
     let cancel_token = CancellationToken::new();
@@ -2536,6 +2519,7 @@ pub async fn send_chat_message(
                                 &app.state::<AppState>(),
                                 &bot_id_bg,
                                 &call,
+                                Some(&resolved_route),
                                 cancel_token.clone(),
                             )
                             .await
@@ -3246,6 +3230,7 @@ pub async fn send_chat_message(
                             &app.state::<AppState>(),
                             &bot_id_bg,
                             &parsed.call,
+                            Some(&resolved_route),
                             cancel_token.clone(),
                         )
                         .await
@@ -3858,6 +3843,7 @@ async fn build_offline_daemon_status(
                 .filter(|a| a.execution_target != Some(ExecutionTarget::Local))
                 .count(),
             last_tick_at: None,
+            default_model: None,
         })
     })
     .await
@@ -5531,4 +5517,39 @@ pub fn validate_research_citations(
     sources: Vec<wiskbot_core::CollectedCitationSource>,
 ) -> wiskbot_core::CitationValidationReport {
     wiskbot_core::validate_research_citations(&report, &sources)
+}
+
+#[tauri::command]
+pub async fn get_workspace_default_model(
+    state: State<'_, AppState>,
+) -> Result<Option<wiskbot_core::WorkspaceDefaultModel>, ErrorPayload> {
+    let provider_store = Arc::clone(&state.provider_store);
+    tauri::async_runtime::spawn_blocking(move || {
+        provider_store.default_model().map_err(ErrorPayload::from)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to read workspace default model: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn set_workspace_default_model(
+    default_model: Option<wiskbot_core::WorkspaceDefaultModel>,
+    state: State<'_, AppState>,
+) -> Result<Option<wiskbot_core::WorkspaceDefaultModel>, ErrorPayload> {
+    let provider_store = Arc::clone(&state.provider_store);
+    tauri::async_runtime::spawn_blocking(move || {
+        provider_store
+            .set_default_model(default_model)
+            .map_err(ErrorPayload::from)
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save workspace default model: {e}"),
+        details: None,
+    })?
 }

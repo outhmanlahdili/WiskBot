@@ -51,6 +51,9 @@ pub struct WorkflowStep {
     pub tool_calls_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Non-secret model route pinned before the first provider request for this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_route: Option<crate::routing::PinnedModelRoute>,
 }
 
 impl WorkflowStep {
@@ -65,6 +68,7 @@ impl WorkflowStep {
             missing_deliverables: Vec::new(),
             tool_calls_count: 0,
             error: None,
+            pinned_route: None,
         }
     }
 }
@@ -139,12 +143,15 @@ pub fn workflow_context_tag(
     wf: &Workflow,
     bot: &BotDetails,
     call: &ToolCall,
+    pinned_route: &crate::routing::PinnedModelRoute,
 ) -> Result<String, CoreError> {
     let cfg = bot
         .config
         .as_ref()
         .ok_or_else(|| invalid("Invalid bot configuration"))?;
     // Strictly omits private `bot.memory_md` — rooms never depend on or expose private memory.
+    // Binds to the exact pinned route (provider, model_id, base_url, api_format) rather than raw `cfg.model`.
+    let route_binding = crate::routing::route_binding_json(pinned_route);
     let canonical = serde_json::to_string(&(
         &room.id,
         &room.members,
@@ -153,7 +160,7 @@ pub fn workflow_context_tag(
         &wf.task,
         &bot.id,
         cfg.execution_target,
-        &cfg.model,
+        &route_binding,
         &cfg.permissions,
         &bot.skill_md,
         call,
@@ -268,6 +275,7 @@ impl Workflow {
                             missing_deliverables: Vec::new(),
                             tool_calls_count: 0,
                             error: None,
+                            pinned_route: None,
                         }
                     } else if idx == self.current {
                         WorkflowStep {
@@ -280,6 +288,7 @@ impl Workflow {
                             missing_deliverables: Vec::new(),
                             tool_calls_count: 0,
                             error: self.error.clone(),
+                            pinned_route: None,
                         }
                     } else {
                         WorkflowStep::queued(member.clone())
@@ -916,6 +925,25 @@ impl BotStore {
     pub(crate) fn read_workflow_snapshot(&self, room_id: &str) -> Result<Option<Workflow>, CoreError> {
         let (_, dir) = self.read_room(room_id)?;
         Workflow::read(&dir)
+    }
+
+    pub(crate) fn checkpoint_workflow_pinned_route(
+        &self,
+        room_id: &str,
+        key: &str,
+        route: crate::routing::PinnedModelRoute,
+    ) -> Result<(), CoreError> {
+        let (_, dir) = self.read_room(room_id)?;
+        let _guard = lock(&dir)?;
+        let mut run = Workflow::read(&dir)?.ok_or_else(|| invalid("Missing workflow."))?;
+        if run.key() != key || !run.active() {
+            return Err(CoreError::Cancelled);
+        }
+        if let Some(step) = run.current_step_mut() {
+            step.pinned_route = Some(route);
+        }
+        run.save(&dir)?;
+        Ok(())
     }
 
     pub(crate) fn checkpoint_workflow_waiting_approval(

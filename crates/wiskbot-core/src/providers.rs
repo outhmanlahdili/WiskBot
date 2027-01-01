@@ -590,10 +590,14 @@ pub fn provider_requires_api_key(provider: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn env_api_key_for_provider(provider: &str) -> Option<String> {
-    let candidates = builtin_provider_spec(provider)
+pub fn provider_env_vars(provider: &str) -> &'static [&'static str] {
+    builtin_provider_spec(provider)
         .map(|s| s.env_vars)
-        .unwrap_or(&[]);
+        .unwrap_or(&[])
+}
+
+pub fn env_api_key_for_provider(provider: &str) -> Option<String> {
+    let candidates = provider_env_vars(provider);
     for name in candidates {
         if let Ok(val) = std::env::var(name) {
             let trimmed = val.trim();

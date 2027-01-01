@@ -15,10 +15,12 @@ import type {
   BotDetails,
   BotSummary,
   CollectedCitationSource,
+  DaemonStatusResponse,
   FolderOrganizationPlan,
   OrganizeMode,
   ProviderHealth,
   ResearchSourcesBundle,
+  WorkspaceDefaultModel,
 } from "../types/bot";
 import {
   AlertTriangle,
@@ -48,6 +50,8 @@ interface WorkflowLauncherModalProps {
   kind: WorkflowKind | null;
   bots: BotSummary[];
   activeBot: BotDetails | null;
+  workspaceDefaultModel?: WorkspaceDefaultModel | null;
+  daemonStatus?: DaemonStatusResponse | null;
   healthByProvider: Record<string, ProviderHealth | undefined>;
   onClose: () => void;
   onSelectBot: (botId: string) => void;
@@ -101,6 +105,8 @@ export function WorkflowLauncherModal({
   kind,
   bots,
   activeBot,
+  workspaceDefaultModel = null,
+  daemonStatus = null,
   healthByProvider,
   onClose,
   onSelectBot,
@@ -113,6 +119,7 @@ export function WorkflowLauncherModal({
   const healthyBots = useMemo(() => bots.filter((b) => b.status.kind === "ok"), [bots]);
   const [chosenBotId, setChosenBotId] = useState("");
   const [chosenBotProvider, setChosenBotProvider] = useState<string | null>(null);
+  const [chosenBotConfig, setChosenBotConfig] = useState<BotDetails["config"]>(null);
 
   // Research state
   const [topic, setTopic] = useState("");
@@ -161,27 +168,50 @@ export function WorkflowLauncherModal({
   useEffect(() => {
     if (!kind || !chosenBotId) {
       setChosenBotProvider(null);
+      setChosenBotConfig(null);
       return;
     }
+    const resolveEffective = (cfg: BotDetails["config"]): string | null => {
+      if (!cfg) return null;
+      const inherits =
+        Boolean(cfg.model.inherit_workspace_default) ||
+        (!cfg.model.provider.trim() && !cfg.model.model_id.trim());
+      if (!inherits) return cfg.model.provider;
+      return cfg.execution_target === "remote"
+        ? daemonStatus?.default_model?.provider ?? null
+        : workspaceDefaultModel?.provider ?? null;
+    };
     if (activeBot?.id === chosenBotId && activeBot.config) {
-      setChosenBotProvider(activeBot.config.model.provider);
+      setChosenBotConfig(activeBot.config);
+      setChosenBotProvider(resolveEffective(activeBot.config));
       return;
     }
     let cancelled = false;
     void getBot(chosenBotId)
       .then((d) => {
-        if (!cancelled) setChosenBotProvider(d.config?.model.provider ?? null);
+        if (!cancelled) {
+          setChosenBotConfig(d.config);
+          setChosenBotProvider(resolveEffective(d.config));
+        }
       })
       .catch(() => {
-        if (!cancelled) setChosenBotProvider(null);
+        if (!cancelled) {
+          setChosenBotConfig(null);
+          setChosenBotProvider(null);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [kind, chosenBotId, activeBot]);
-  const targetProvider = chosenBotProvider ?? activeBot?.config?.model.provider ?? null;
+  }, [kind, chosenBotId, activeBot, workspaceDefaultModel, daemonStatus]);
+  const targetProvider = chosenBotProvider ?? null;
   const targetHealth = targetProvider ? healthByProvider[targetProvider] : undefined;
-  const modelReady = Boolean(targetBot && (targetHealth?.available ?? false));
+  const modelReady = Boolean(targetBot && targetProvider && (targetHealth?.available ?? false));
+  const targetUsesLocal = Boolean(
+    targetProvider &&
+      isLocalProvider(targetProvider) &&
+      !chosenBotConfig?.model.model_id.toLowerCase().includes("cloud"),
+  );
 
   useEffect(() => {
     if (kind !== "inbox" || !chosenBotId) return;
@@ -349,7 +379,7 @@ export function WorkflowLauncherModal({
   const privacyBlocked =
     kind === "inbox" &&
     Boolean(targetBot) &&
-    !isLocalProvider(targetProvider) &&
+    !targetUsesLocal &&
     !allowCloudPrivate;
 
   return (
@@ -906,9 +936,11 @@ export function WorkflowLauncherModal({
                 <span>
                   {privacyBlocked
                     ? "Cloud model blocked for private email content unless explicitly opted in."
-                    : isLocalProvider(targetProvider)
+                    : targetUsesLocal
                       ? "Private local model selected — email content stays on your PC."
-                      : "Cloud opt-in is enabled for private connector content."}
+                      : targetProvider
+                        ? "Cloud opt-in is enabled for private connector content."
+                        : "Select a model or configure a cloud default before checking Gmail."}
                 </span>
               </div>
             </div>

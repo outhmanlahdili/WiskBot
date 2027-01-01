@@ -1002,6 +1002,7 @@ mod tests {
             let store = state.store.lock().unwrap();
             let mut wisk = store.get_bot("wisk").unwrap().config.unwrap();
             wisk.execution_target = ExecutionTarget::Remote;
+            wisk.model.inherit_workspace_default = false;
             wisk.model.provider = "ollama".into();
             wisk.model.model_id = "test".into();
             wisk.model.base_url = Some(spawn_ollama("Daemon step 1 done"));
@@ -1011,6 +1012,7 @@ mod tests {
 
             let mut code = store.get_bot("code").unwrap().config.unwrap();
             code.execution_target = ExecutionTarget::Remote;
+            code.model.inherit_workspace_default = false;
             code.model.provider = "ollama".into();
             code.model.model_id = "test".into();
             code.model.base_url = Some(spawn_ollama("Daemon step 2 done"));
@@ -1070,5 +1072,106 @@ mod tests {
         let wf = wf.expect("workflow persisted");
         assert_eq!(wf.status, wiskbot_core::workflows::Status::Completed);
         assert_eq!(wf.outputs, vec!["Daemon step 1 done", "Daemon step 2 done"]);
+    }
+
+    #[tokio::test]
+    async fn sprint3_daemon_status_exposes_non_secret_default_model() {
+        use wiskbot_core::{ProviderStore, WorkspaceDefaultModel};
+
+        let (_data_dir, _work_dir, state) = test_state();
+        let expected = WorkspaceDefaultModel {
+            provider: "openrouter".into(),
+            model_id: "openrouter/free".into(),
+            base_url: None,
+        };
+        ProviderStore::new(state.data_dir.clone())
+            .set_default_model(Some(expected.clone()))
+            .expect("set daemon default");
+
+        let app = api::build_router(Arc::clone(&state));
+        let token = state.auth_token.clone();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/status")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!raw.contains("api_key"));
+        assert!(!raw.contains("auth_token"));
+        let status: wiskbot_core::DaemonStatusResponse =
+            serde_json::from_slice(&bytes).expect("parse status");
+        assert_eq!(status.default_model, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn sprint3_daemon_inheriting_bot_missing_key_fails_closed_without_http_call() {
+        use wiskbot_core::{
+            ProviderApiFormat, ProviderStore, UpsertCustomProviderRequest, WorkspaceDefaultModel,
+        };
+
+        let (_data_dir, _work_dir, state) = test_state();
+        let pstore = ProviderStore::new(state.data_dir.clone());
+        pstore
+            .upsert_custom_provider(UpsertCustomProviderRequest {
+                id: Some("daemon-cloud-test".into()),
+                name: "Daemon Cloud Test".into(),
+                api_format: ProviderApiFormat::Openai,
+                base_url: "https://example.invalid/v1".into(),
+                default_model: "test-cloud-model".into(),
+                models: vec!["test-cloud-model".into()],
+                requires_api_key: true,
+            })
+            .expect("upsert custom cloud provider");
+        pstore
+            .set_default_model(Some(WorkspaceDefaultModel {
+                provider: "daemon-cloud-test".into(),
+                model_id: "test-cloud-model".into(),
+                base_url: None,
+            }))
+            .expect("set daemon default");
+
+        // Configure wisk to inherit daemon's workspace default.
+        let cfg = {
+            let store = state.store.lock().unwrap();
+            let mut wisk = store.get_bot("wisk").unwrap().config.unwrap();
+            wisk.execution_target = ExecutionTarget::Remote;
+            wisk.model.inherit_workspace_default = true;
+            wisk.model.provider = String::new();
+            wisk.model.model_id = String::new();
+            wisk.model.base_url = None;
+            store
+                .save_raw_config("wisk", &serde_json::to_string(&wisk).unwrap())
+                .unwrap();
+            wisk
+        };
+
+        let err = state
+            .scheduler
+            .manual("wisk", Some("daily-brief".into()), None)
+            .await
+            .unwrap_err();
+        let err_msg = err.to_string();
+        assert!(
+            err_msg.to_lowercase().contains("daemon") || err_msg.to_lowercase().contains("key"),
+            "expected actionable daemon missing-key error, got: {err_msg}"
+        );
+        state.wait_for_in_flight_tasks(Duration::from_secs(5)).await;
+
+        let rt = state.store.lock().unwrap().routine_state(&cfg).unwrap();
+        let p = rt.routines.get("daily-brief").expect("routine progress");
+        assert_eq!(p.status, wiskbot_core::run_state::Status::Failed);
+        let persisted_err = p.last_error.as_deref().unwrap_or("");
+        assert!(
+            persisted_err.to_lowercase().contains("daemon")
+                || persisted_err.to_lowercase().contains("key"),
+            "expected actionable daemon missing-key error, got: {persisted_err}"
+        );
     }
 }

@@ -5,11 +5,32 @@ export type PermissionMode = "deny" | "ask" | "allow";
 export type ReasoningEffort = "off" | "low" | "medium" | "high";
 
 export interface ModelSettings {
+  inherit_workspace_default?: boolean;
   provider: string;
   model_id: string;
   base_url: string | null;
   temperature: number;
   context_window: number;
+  reasoning_effort?: ReasoningEffort;
+}
+
+export type RouteSource = "run_override" | "bot_override" | "workspace_default";
+export type RouteTransport = "cloud" | "local";
+
+export interface WorkspaceDefaultModel {
+  provider: string;
+  model_id: string;
+  base_url?: string | null;
+}
+
+export interface PinnedModelRoute {
+  provider: string;
+  model_id: string;
+  base_url: string;
+  api_format?: ProviderApiFormat | null;
+  requires_api_key: boolean;
+  transport: RouteTransport;
+  source: RouteSource;
   reasoning_effort?: ReasoningEffort;
 }
 
@@ -91,6 +112,7 @@ export interface CreateBotRequest {
   description?: string | null;
   role?: string | null;
   execution_target?: ExecutionTarget | null;
+  model?: ModelSettings | null;
 }
 
 export interface UpdateBotConfigRequest {
@@ -584,6 +606,7 @@ export interface DaemonStatusResponse {
   active_bots: DaemonBotStatus[];
   total_pending_approvals: number;
   last_tick_at: string | null;
+  default_model?: WorkspaceDefaultModel | null;
 }
 
 export type DaemonConnectionMode = "local" | "remote";

@@ -88,6 +88,9 @@ pub struct QueuedApproval {
     pub execution_target: Option<crate::ExecutionTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<crate::run_state::Trigger>,
+    /// Non-secret model route pinned when this approval was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_route: Option<crate::routing::PinnedModelRoute>,
     pub tool_call: ToolCall,
     pub tool: String,
     pub arguments_preview: String,
@@ -122,6 +125,7 @@ impl QueuedApproval {
             context_tag: None,
             execution_target: None,
             trigger: None,
+            pinned_route: None,
             request_id: format!("qappr_{millis}_{pid}_{seq}"),
             bot_id,
             routine_id,

@@ -20,6 +20,7 @@ fn setup() -> (TempDir, BotStore, BotConfig) {
         enabled: true,
         last_run_at: None,
     }];
+    cfg.model.inherit_workspace_default = false;
     cfg.model.provider = "ollama".into();
     cfg.model.model_id = "test".into();
     (dir, store, cfg)
@@ -602,9 +603,13 @@ async fn context_tag_is_deterministic_sha256_and_legacy_hash_requires_rereview()
     assert!(tag.starts_with("sha256:"), "expected sha256 prefix, got {tag}");
     assert_eq!(tag.len(), "sha256:".len() + 64);
 
-    // Computing again produces the exact same deterministic digest.
+    // Computing again produces the exact same deterministic digest bound to pinned_route.
     let bot = s.runtime_bot("wisk").unwrap();
-    let recomputed = context_tag(&bot, &cfg.schedule.routines[0], &q.tool_call).unwrap();
+    let pinned = state.routines["brief"]
+        .pinned_route
+        .as_ref()
+        .expect("pinned_route should be persisted before approval");
+    let recomputed = context_tag(&bot, &cfg.schedule.routines[0], &q.tool_call, pinned).unwrap();
     assert_eq!(recomputed, tag);
 
     // Simulate a legacy unprefixed DefaultHasher tag on disk: ApproveOnce rejects cleanly without panicking.
@@ -791,6 +796,7 @@ fn setup_two_bot_room(
     let work = tempdir().unwrap();
     let mut wisk_cfg = s.get_bot("wisk").unwrap().config.unwrap();
     wisk_cfg.execution_target = target;
+    wisk_cfg.model.inherit_workspace_default = false;
     wisk_cfg.model.provider = "ollama".into();
     wisk_cfg.model.model_id = "test".into();
     wisk_cfg.permissions.allowed_root = Some(work.path().display().to_string());
@@ -801,6 +807,7 @@ fn setup_two_bot_room(
 
     let mut code_cfg = s.get_bot("code").unwrap().config.unwrap();
     code_cfg.execution_target = target;
+    code_cfg.model.inherit_workspace_default = false;
     code_cfg.model.provider = "ollama".into();
     code_cfg.model.model_id = "test".into();
     code_cfg.permissions.allowed_root = Some(work.path().display().to_string());
@@ -1642,4 +1649,399 @@ async fn mixed_local_remote_workflow_rejected_and_midrun_flip_fails_cleanly() {
         .as_deref()
         .unwrap_or("")
         .contains("Mixed Local/Remote"));
+}
+
+#[tokio::test]
+async fn sprint3_two_bot_room_workflow_pins_distinct_routes() {
+    use crate::routing::{RouteSource, RouteTransport};
+    use crate::workflows::{Control, Status as WfStatus};
+
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+    let (room, _work, wisk_cap, code_cap) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![mock_reply("Alpha route reply")],
+        vec![mock_reply("Beta route reply")],
+    );
+    let wisk_url = s
+        .get_bot("wisk")
+        .unwrap()
+        .config
+        .unwrap()
+        .model
+        .base_url
+        .unwrap();
+    let code_url = s
+        .get_bot("code")
+        .unwrap()
+        .config
+        .unwrap()
+        .model
+        .base_url
+        .unwrap();
+    assert_ne!(wisk_url, code_url);
+
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Route check".into(),
+        },
+    )
+    .unwrap();
+
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let wf = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(wf.status, WfStatus::Completed);
+    assert_eq!(wf.outputs, vec!["Alpha route reply", "Beta route reply"]);
+    assert_eq!(wisk_cap.lock().unwrap().len(), 1);
+    assert_eq!(code_cap.lock().unwrap().len(), 1);
+
+    let r0 = wf.steps[0].pinned_route.as_ref().expect("step 0 pinned");
+    let r1 = wf.steps[1].pinned_route.as_ref().expect("step 1 pinned");
+    assert_eq!(r0.base_url.trim_end_matches('/'), wisk_url.trim_end_matches('/'));
+    assert_eq!(r1.base_url.trim_end_matches('/'), code_url.trim_end_matches('/'));
+    assert_eq!(r0.source, RouteSource::BotOverride);
+    assert_eq!(r0.transport, RouteTransport::Local);
+}
+
+#[tokio::test]
+async fn sprint3_route_change_during_approval_wait_keeps_pinned_route_and_new_run_picks_up_new_route()
+{
+    use crate::workflows::{Control, Status as WfStatus};
+
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+
+    let write_call = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "note.txt", "content": "pinned ok" }
+                }
+            }]
+        },
+        "done": true
+    });
+    let (room, work, mock_a_cap, _code_cap) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![write_call, mock_reply("Resumed on mock A")],
+        vec![mock_reply("Step 2 done"), mock_reply("Step 2b done")],
+    );
+    let url_a = s
+        .get_bot("wisk")
+        .unwrap()
+        .config
+        .unwrap()
+        .model
+        .base_url
+        .unwrap();
+
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Write note.txt".into(),
+        },
+    )
+    .unwrap();
+
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let wf = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(wf.status, WfStatus::WaitingApproval);
+    assert_eq!(
+        wf.steps[0].pinned_route.as_ref().unwrap().base_url.trim_end_matches('/'),
+        url_a.trim_end_matches('/')
+    );
+
+    // Switch wisk to a brand-new mock B while waiting for approval.
+    let mut wisk_cfg = s.get_bot("wisk").unwrap().config.unwrap();
+    let mock_b_cap = mock_capture(&mut wisk_cfg, vec![mock_reply("New run on mock B")]);
+    let url_b = wisk_cfg.model.base_url.clone().unwrap();
+    assert_ne!(url_a, url_b);
+    s.save_raw_config("wisk", &serde_json::to_string(&wisk_cfg).unwrap())
+        .unwrap();
+
+    // Approving resumes step 0 on the ORIGINAL pinned route (mock A), NOT mock B.
+    let pending = s.load_pending_approvals(None).unwrap();
+    assert_eq!(pending.len(), 1);
+    let res = h
+        .resolve(&pending[0].bot_id, &pending[0].request_id, ApprovalDecision::ApproveOnce)
+        .await
+        .unwrap();
+    assert!(res.executed);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    assert!(work.path().join("note.txt").exists());
+    assert_eq!(mock_a_cap.lock().unwrap().len(), 2);
+    assert_eq!(mock_b_cap.lock().unwrap().len(), 0);
+    let wf_done = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(wf_done.status, WfStatus::Completed);
+
+    // A NEW workflow run picks up the updated route (mock B).
+    let room2 = s
+        .create_room("Squad2".into(), vec!["wisk".into(), "code".into()])
+        .unwrap();
+    s.workflow(
+        &room2.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Fresh run".into(),
+        },
+    )
+    .unwrap();
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let wf2 = s.workflow(&room2.id, None, Control::Read).unwrap().unwrap();
+    assert_eq!(wf2.status, WfStatus::Completed);
+    assert_eq!(wf2.outputs[0], "New run on mock B");
+    assert_eq!(mock_b_cap.lock().unwrap().len(), 1);
+    assert_eq!(
+        wf2.steps[0].pinned_route.as_ref().unwrap().base_url.trim_end_matches('/'),
+        url_b.trim_end_matches('/')
+    );
+}
+
+#[tokio::test]
+async fn sprint3_pre_upgrade_pending_approval_without_pinned_route_fails_closed() {
+    use crate::approvals::PENDING_APPROVALS_FILE;
+    use crate::workflows::{Control, Status as WfStatus};
+
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+
+    let write_call = serde_json::json!({
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "function": {
+                    "name": "write_file",
+                    "arguments": { "path": "legacy.txt", "content": "should not write" }
+                }
+            }]
+        },
+        "done": true
+    });
+    let (room, work, _wc, _cc) = setup_two_bot_room(
+        &s,
+        ExecutionTarget::Local,
+        vec![write_call],
+        vec![mock_reply("Never")],
+    );
+
+    s.workflow(
+        &room.id,
+        None,
+        Control::Start {
+            members: vec!["wisk".into(), "code".into()],
+            task: "Write legacy.txt".into(),
+        },
+    )
+    .unwrap();
+
+    let h = host(&s, ExecutionTarget::Local);
+    h.tick_workflows().await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let pending = s.load_pending_approvals(None).unwrap();
+    assert_eq!(pending.len(), 1);
+    let req_id = pending[0].request_id.clone();
+    let bot_id = pending[0].bot_id.clone();
+
+    // Simulate pre-upgrade persisted files with no pinned_route.
+    let approvals_path = s.data_dir().join(PENDING_APPROVALS_FILE);
+    let mut raw_approvals: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&approvals_path).unwrap()).unwrap();
+    if let Some(arr) = raw_approvals.as_array_mut() {
+        for item in arr {
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("pinned_route");
+            }
+        }
+    }
+    std::fs::write(&approvals_path, serde_json::to_string_pretty(&raw_approvals).unwrap()).unwrap();
+
+    let wf_path = s.data_dir().join("rooms").join(&room.id).join("workflow.json");
+    let mut raw_wf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&wf_path).unwrap()).unwrap();
+    if let Some(steps) = raw_wf.get_mut("steps").and_then(|v| v.as_array_mut()) {
+        for st in steps {
+            if let Some(obj) = st.as_object_mut() {
+                obj.remove("pinned_route");
+            }
+        }
+    }
+    std::fs::write(&wf_path, serde_json::to_string_pretty(&raw_wf).unwrap()).unwrap();
+
+    // ApproveOnce must fail closed without executing the file write.
+    let err = h
+        .resolve(&bot_id, &req_id, ApprovalDecision::ApproveOnce)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("predates model route pinning"), "got: {err}");
+    assert!(!work.path().join("legacy.txt").exists());
+
+    // Deny must still succeed cleanly so the user can clear the stale approval.
+    let denied = h
+        .resolve(&bot_id, &req_id, ApprovalDecision::Deny)
+        .await
+        .unwrap();
+    assert!(!denied.executed);
+    assert!(!work.path().join("legacy.txt").exists());
+    let wf_after = s.workflow(&room.id, None, Control::Read).unwrap().unwrap();
+    assert_ne!(wf_after.status, WfStatus::Completed);
+}
+
+#[tokio::test]
+async fn sprint3_failed_cloud_provider_never_falls_back_to_local_ollama() {
+    use crate::provider_store::{ProviderStore, UpsertCustomProviderRequest};
+    use crate::providers::ProviderApiFormat;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempdir().unwrap();
+    let s = BotStore::new(dir.path().to_owned());
+    s.init_and_seed().unwrap();
+
+    // Spawn a mock loopback Ollama that counts any unexpected fallback hit.
+    let ollama_hits = Arc::new(AtomicUsize::new(0));
+    let ollama_hits_bg = Arc::clone(&ollama_hits);
+    let ollama_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+    ollama_srv.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Wait::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Ok((_sock, _)) = ollama_srv.accept() {
+                ollama_hits_bg.fetch_add(1, Ordering::SeqCst);
+            } else {
+                std::thread::sleep(Wait::from_millis(20));
+            }
+        }
+    });
+
+    // Spawn a custom OpenAI-compatible mock returning HTTP 500.
+    let fail_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+    let fail_url = format!("http://{}/v1", fail_srv.local_addr().unwrap());
+    let fail_hits = Arc::new(AtomicUsize::new(0));
+    let fail_hits_bg = Arc::clone(&fail_hits);
+    std::thread::spawn(move || {
+        if let Ok((mut sock, _)) = fail_srv.accept() {
+            fail_hits_bg.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 8192];
+            let _ = sock.read(&mut buf);
+            let body = r#"{"error":{"message":"rate limited"}}"#;
+            let _ = write!(
+                sock,
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    ProviderStore::new(s.data_dir().to_owned())
+        .upsert_custom_provider(UpsertCustomProviderRequest {
+            id: Some("mock-cloud".into()),
+            name: "Mock Cloud".into(),
+            api_format: ProviderApiFormat::Openai,
+            base_url: fail_url.clone(),
+            default_model: "mock-model".into(),
+            models: vec!["mock-model".into()],
+            requires_api_key: true,
+        })
+        .unwrap();
+
+    let mut cfg = s.get_bot("wisk").unwrap().config.unwrap();
+    cfg.schedule.enabled = true;
+    cfg.schedule.routines = vec![RoutineConfig {
+        id: "brief".into(),
+        name: "Brief".into(),
+        cron: "@every 1m".into(),
+        prompt: "Run cloud routine".into(),
+        enabled: true,
+        last_run_at: None,
+    }];
+    cfg.model.inherit_workspace_default = false;
+    cfg.model.provider = "mock-cloud".into();
+    cfg.model.model_id = "mock-model".into();
+    cfg.model.base_url = Some(fail_url);
+    save(&s, &cfg);
+
+    let h = Scheduler::new(
+        Arc::new(Mutex::new(s.clone())),
+        s.data_dir().into(),
+        ExecutionTarget::Local,
+        |p| {
+            if p == "mock-cloud" {
+                Ok(Some("fake-test-key".into()))
+            } else {
+                Ok(None)
+            }
+        },
+        |_, _| {},
+    );
+    let err = h
+        .manual("wisk", Some("brief".into()), None)
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().is_empty());
+    h.drain(Wait::from_secs(5)).await;
+
+    let rt = s.routine_state(&cfg).unwrap();
+    let p = rt.routines.get("brief").unwrap();
+    assert_eq!(p.status, crate::run_state::Status::Failed);
+    assert_eq!(fail_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(ollama_hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn sprint3_explicit_local_bot_runs_offline_despite_cloud_workspace_default() {
+    use crate::provider_store::{ProviderStore, WorkspaceDefaultModel};
+    use crate::routing::{RouteSource, RouteTransport};
+
+    let (_dir, s, mut cfg) = setup();
+    ProviderStore::new(s.data_dir().to_owned())
+        .set_default_model(Some(WorkspaceDefaultModel {
+            provider: "openrouter".into(),
+            model_id: "openrouter/free".into(),
+            base_url: None,
+        }))
+        .unwrap();
+
+    // Bot explicitly opts into local Ollama; no cloud keys are supplied.
+    cfg.model.inherit_workspace_default = false;
+    cfg.model.provider = "ollama".into();
+    cfg.model.model_id = "test".into();
+    mock(&mut cfg, vec!["Offline local reply"]);
+    save(&s, &cfg);
+
+    let h = host(&s, ExecutionTarget::Local);
+    h.manual("wisk", Some("brief".into()), None).await.unwrap();
+    h.drain(Wait::from_secs(5)).await;
+
+    let rt = s.routine_state(&cfg).unwrap();
+    let p = rt.routines.get("brief").unwrap();
+    assert_eq!(p.status, crate::run_state::Status::Completed);
+    let pinned = p.pinned_route.as_ref().expect("pinned route persisted");
+    assert_eq!(pinned.transport, RouteTransport::Local);
+    assert_eq!(pinned.source, RouteSource::BotOverride);
+    assert_eq!(pinned.provider, "ollama");
 }

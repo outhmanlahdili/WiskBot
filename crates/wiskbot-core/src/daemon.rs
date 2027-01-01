@@ -215,6 +215,9 @@ pub struct DaemonStatusResponse {
     pub active_bots: Vec<DaemonBotStatus>,
     pub total_pending_approvals: usize,
     pub last_tick_at: Option<String>,
+    /// Non-secret cloud workspace default configured in the daemon host's `providers.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<crate::provider_store::WorkspaceDefaultModel>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

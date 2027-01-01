@@ -187,8 +187,14 @@ fn build_tools_instructions(cfg: &crate::models::BotConfig) -> String {
             available.join("\n")
         )
     } else {
+        let mut gated = vec!["`write_file`", "`edit_file`", "`run_command`"];
+        if perms.update_memory != crate::models::PermissionMode::Deny {
+            gated.push("`update_memory`");
+        }
+        gated.extend(["`gmail_send_message`", "`github_comment_issue`"]);
+        let gated_list = gated.join(", ");
         format!(
-            "## Local Tools\nUse your native function/tool calling capability directly (you may call multiple tools in one step). Never write tool calls as plain text, JSON blocks, or [[wiskbot_tool]] tags. Never narrate 'I will now call the tools' in plain text and stop — emit the actual native tool call(s) immediately in the same turn. Do not ask for permission in plain text before calling approval-gated tools (like `write_file`, `edit_file`, `run_command`, `update_memory`, `gmail_send_message`, or `github_comment_issue`) — call the tool directly and WiskBot will show the inline approval card automatically. For multi-step tasks (3+ steps), share progress with `update_plan`.\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
+            "## Local Tools\nUse your native function/tool calling capability directly (you may call multiple tools in one step). Never write tool calls as plain text, JSON blocks, or [[wiskbot_tool]] tags. Never narrate 'I will now call the tools' in plain text and stop — emit the actual native tool call(s) immediately in the same turn. Do not ask for permission in plain text before calling approval-gated tools (like {gated_list}) — call the tool directly and WiskBot will show the inline approval card automatically. For multi-step tasks (3+ steps), share progress with `update_plan`.\nAvailable tools (all file/command paths must be relative to the bot's Allowed Workspace Folder):\n{}",
             available.join("\n")
         )
     }

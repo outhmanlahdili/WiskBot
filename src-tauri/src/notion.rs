@@ -1,6 +1,6 @@
 use crate::{
     connectors::{load_meta, update_meta},
-    local_inference::resolve_effective_model,
+    local_inference::{resolve_effective_model, resolve_effective_model_for_route},
     AppState,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -410,12 +410,16 @@ fn page_text(data: &Value) -> String {
     lines.join("\n").chars().take(10_000).collect()
 }
 
-pub(crate) async fn tool_list_pages(state: &AppState, bot: &str) -> Result<String> {
+pub(crate) async fn tool_list_pages(
+    state: &AppState,
+    bot: &str,
+    effective_route: Option<&wiskbot_core::PinnedModelRoute>,
+) -> Result<String> {
     let config = bot_config(state, bot)?;
     if config.execution_target != ExecutionTarget::Local || !config.notion_read_only {
         return Err("Turn on Notion Read only for this local bot first.".into());
     }
-    resolve_effective_model(state, &config, true).await?;
+    resolve_effective_model_for_route(state, &config, effective_route, true).await?;
     let meta = load_meta(&state.data_dir)?;
     if meta.notion_pages.is_empty() {
         return Ok("No Notion pages are allowlisted yet. Add shared page URLs in Settings → Connectors → Notion.".into());
@@ -431,12 +435,17 @@ pub(crate) async fn tool_list_pages(state: &AppState, bot: &str) -> Result<Strin
     Ok(format!("Allowed Notion pages:\n{}", lines.join("\n")))
 }
 
-pub(crate) async fn tool_read_page(state: &AppState, bot: &str, input: &str) -> Result<String> {
+pub(crate) async fn tool_read_page(
+    state: &AppState,
+    bot: &str,
+    input: &str,
+    effective_route: Option<&wiskbot_core::PinnedModelRoute>,
+) -> Result<String> {
     let config = bot_config(state, bot)?;
     if config.execution_target != ExecutionTarget::Local || !config.notion_read_only {
         return Err("Turn on Notion Read only for this local bot first.".into());
     }
-    resolve_effective_model(state, &config, true).await?;
+    resolve_effective_model_for_route(state, &config, effective_route, true).await?;
     let meta = load_meta(&state.data_dir)?;
     let id = resolve_allowed_by_id_or_title(&meta, input)?;
     let token = token()?.ok_or("Save a Notion token in Settings → Connectors → Notion first.")?;

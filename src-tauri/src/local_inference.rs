@@ -3,7 +3,8 @@ use reqwest::{Client, Url};
 use serde_json::Value;
 use std::time::Duration;
 use wiskbot_core::{
-    is_builtin_provider, provider_requires_api_key, BotConfig, ProviderRequestConfig,
+    is_loopback_endpoint, resolve_model_route, resolve_provider_request, BotConfig,
+    PinnedModelRoute, ProviderRequestConfig, RouteTransport,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -32,39 +33,28 @@ pub(crate) fn local_endpoint(provider: &str, model_id: &str, base: Option<&str>)
 }
 
 pub(crate) fn is_local_endpoint_candidate(state: &AppState, cfg: &BotConfig) -> bool {
-    let m = &cfg.model;
-    let configured = m
-        .base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| state.provider_store.local_base_url(&m.provider).ok().flatten());
-    local_endpoint(&m.provider, &m.model_id, configured.as_deref()).is_ok()
+    let Ok(route) = resolve_model_route(&state.data_dir, cfg, cfg.execution_target, None, None)
+    else {
+        return false;
+    };
+    route.transport == RouteTransport::Local
+        && local_endpoint(&route.provider, &route.model_id, Some(&route.base_url)).is_ok()
 }
 
-pub(crate) async fn local_model(
-    state: &AppState,
-    config: BotConfig,
+pub(crate) async fn verify_local_route(
+    route: &PinnedModelRoute,
+    temperature: f32,
 ) -> Result<ProviderRequestConfig> {
-    let m = config.model;
-    if !matches!(m.provider.as_str(), "ollama" | "lmstudio") {
+    if !matches!(route.provider.as_str(), "ollama" | "lmstudio") {
         return Err(
             "Choose a local Ollama or LM Studio model for private connector content.".into(),
         );
     }
-    let configured = m
-        .base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or(state
-            .provider_store
-            .local_base_url(&m.provider)
-            .map_err(|e| e.to_string())?);
-    let url = local_endpoint(&m.provider, &m.model_id, configured.as_deref())?;
-    if m.provider == "ollama" {
+    let url = local_endpoint(&route.provider, &route.model_id, Some(&route.base_url))?;
+    if !is_loopback_endpoint(&url) {
+        return Err("Private connector content requires a model endpoint on localhost.".into());
+    }
+    if route.provider == "ollama" {
         // Ollama can proxy cloud models even from loopback. Require local metadata.
         let client = Client::builder()
             .no_proxy()
@@ -74,7 +64,7 @@ pub(crate) async fn local_model(
             .map_err(|_| "Could not start a connection to Ollama.")?;
         let response = client
             .post(format!("{url}/api/show"))
-            .json(&serde_json::json!({"model":m.model_id}))
+            .json(&serde_json::json!({"model": route.model_id}))
             .send()
             .await
             .map_err(|_| "Could not verify the local Ollama model.")?;
@@ -99,39 +89,41 @@ pub(crate) async fn local_model(
         }
     }
     Ok(ProviderRequestConfig {
-        provider: m.provider,
-        api_format: None,
+        provider: route.provider.clone(),
+        api_format: route.api_format,
         requires_api_key: Some(false),
-        model_id: m.model_id,
+        model_id: route.model_id.clone(),
         base_url: Some(url),
         api_key: None,
-        temperature: 0.2,
-        reasoning_effort: m.reasoning_effort,
+        temperature,
+        reasoning_effort: route.reasoning_effort,
     })
 }
 
-/// Unified WB-03 privacy-gated model resolver across Initiative, Gmail, Google, Notion, and GitHub.
-///
-/// - Verifies local endpoints + Ollama `/api/show` (blocking Ollama cloud-proxy models).
-/// - Fails closed before reading private Gmail/Calendar/Notion when the target is cloud and
-///   `allow_cloud_models == false`.
-/// - Allows cloud models (built-in and custom `provider_store`) when `has_private_signals == false`
-///   OR `allow_cloud_models == true`.
-pub(crate) async fn resolve_effective_model(
-    state: &AppState,
+/// Core testable privacy resolver that enforces `allow_cloud_models` against the ACTUAL route
+/// sending the data (pinned route, run override, bot override, or inherited cloud default).
+pub(crate) async fn resolve_route_with_privacy_policy(
+    data_dir: &std::path::Path,
     bot: &BotConfig,
+    route_override: Option<&PinnedModelRoute>,
     has_private_signals: bool,
+    secret: impl FnOnce(&str) -> std::result::Result<Option<String>, wiskbot_core::CoreError>,
 ) -> Result<ProviderRequestConfig> {
-    let meta = crate::connectors::load_meta(&state.data_dir)?;
-    let m = &bot.model;
+    let meta = crate::connectors::load_meta(data_dir)?;
+    let route = resolve_model_route(
+        data_dir,
+        bot,
+        bot.execution_target,
+        None,
+        route_override,
+    )
+    .map_err(|e| e.to_string())?;
 
-    // 1. Check built-in local runners first (Ollama / LM Studio).
-    if matches!(m.provider.as_str(), "ollama" | "lmstudio") {
-        match local_model(state, bot.clone()).await {
+    // 1. Built-in local runners: never trust provider label alone. Verify loopback + Ollama `/api/show`.
+    if matches!(route.provider.as_str(), "ollama" | "lmstudio") {
+        match verify_local_route(&route, 0.2).await {
             Ok(req) => return Ok(req),
             Err(local_err) => {
-                // If local verification failed (e.g. non-localhost URL or Ollama cloud-proxy),
-                // treat as cloud/remote and enforce the privacy gate strictly.
                 if !is_model_allowed_by_privacy_gate(
                     meta.allow_cloud_models,
                     has_private_signals,
@@ -139,36 +131,13 @@ pub(crate) async fn resolve_effective_model(
                 ) {
                     return Err(local_err);
                 }
-                let configured = m
-                    .base_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .or(state
-                        .provider_store
-                        .local_base_url(&m.provider)
-                        .map_err(|e| e.to_string())?);
-                let url = wiskbot_core::resolve_and_validate_provider_url(
-                    &m.provider,
-                    configured.as_deref(),
-                )
-                .map_err(|e| e.to_string())?;
-                return Ok(ProviderRequestConfig {
-                    provider: m.provider.clone(),
-                    api_format: None,
-                    requires_api_key: Some(false),
-                    model_id: m.model_id.clone(),
-                    base_url: Some(url),
-                    api_key: None,
-                    temperature: 0.2,
-                    reasoning_effort: m.reasoning_effort.clone(),
-                });
+                return resolve_provider_request(&route, 0.2, bot.execution_target, secret)
+                    .map_err(|e| e.to_string());
             }
         }
     }
 
-    // 2. Cloud built-in or custom provider: enforce fail-closed privacy gate first.
+    // 2. Cloud built-in or custom provider: fail closed BEFORE loading secrets or reading private content.
     if !is_model_allowed_by_privacy_gate(meta.allow_cloud_models, has_private_signals, false) {
         return Err(
             "Private connector content requires a local Ollama or LM Studio model on localhost, or enable 'Allow cloud models' in Settings → Connectors."
@@ -176,71 +145,165 @@ pub(crate) async fn resolve_effective_model(
         );
     }
 
-    let provider_clean = m.provider.trim();
-    let (api_format, requires_api_key, configured_base_url) = if let Some(custom) = state
-        .provider_store
-        .get_custom_provider(provider_clean)
-        .map_err(|e| e.to_string())?
-    {
-        let base_url = m
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or(Some(custom.base_url));
-        (Some(custom.api_format), Some(custom.requires_api_key), base_url)
-    } else if is_builtin_provider(provider_clean) {
-        let base_url = m
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        (None, Some(provider_requires_api_key(provider_clean)), base_url)
-    } else {
-        return Err(format!("Unsupported provider '{provider_clean}'."));
-    };
+    resolve_provider_request(&route, 0.2, bot.execution_target, secret).map_err(|e| e.to_string())
+}
 
-    let url = wiskbot_core::resolve_and_validate_provider_url(
-        provider_clean,
-        configured_base_url.as_deref(),
+/// Unified privacy-gated model resolver across Initiative, Gmail, Google, Notion, and GitHub.
+/// Re-reads `connectors.json` fresh on every call so disabling cloud access during a paused run
+/// blocks immediately upon resume.
+pub(crate) async fn resolve_effective_model_for_route(
+    state: &AppState,
+    bot: &BotConfig,
+    route_override: Option<&PinnedModelRoute>,
+    has_private_signals: bool,
+) -> Result<ProviderRequestConfig> {
+    resolve_route_with_privacy_policy(
+        &state.data_dir,
+        bot,
+        route_override,
+        has_private_signals,
+        |p| crate::secrets::resolve_provider_secret(p).map(|(k, _)| k),
     )
-    .map_err(|e| e.to_string())?;
-    let (api_key, _) = crate::secrets::resolve_provider_secret(provider_clean)
-        .map_err(|e| e.to_string())?;
-    if requires_api_key.unwrap_or(true) && api_key.is_none() {
-        return Err(format!(
-            "Missing API key for '{provider_clean}'. Open Providers & Keys to store one."
-        ));
-    }
+    .await
+}
 
-    Ok(ProviderRequestConfig {
-        provider: provider_clean.to_string(),
-        api_format,
-        requires_api_key,
-        model_id: m.model_id.clone(),
-        base_url: Some(url),
-        api_key,
-        temperature: 0.2,
-        reasoning_effort: m.reasoning_effort.clone(),
-    })
+pub(crate) async fn resolve_effective_model(
+    state: &AppState,
+    bot: &BotConfig,
+    has_private_signals: bool,
+) -> Result<ProviderRequestConfig> {
+    resolve_effective_model_for_route(state, bot, None, has_private_signals).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use wiskbot_core::{ProviderStore, RouteSource, WorkspaceDefaultModel};
 
     #[test]
     fn allow_cloud_models_gate_enforces_private_signal_policy() {
-        // Private signals + cloud model + allow_cloud_models=false -> DENIED (fail closed).
         assert!(!is_model_allowed_by_privacy_gate(false, true, false));
-        // Private signals + cloud model + allow_cloud_models=true -> ALLOWED.
         assert!(is_model_allowed_by_privacy_gate(true, true, false));
-        // Non-private signals + cloud model + allow_cloud_models=false -> ALLOWED.
         assert!(is_model_allowed_by_privacy_gate(false, false, false));
-        // Verified local model -> ALWAYS ALLOWED.
         assert!(is_model_allowed_by_privacy_gate(false, true, true));
         assert!(is_model_allowed_by_privacy_gate(false, false, true));
+    }
+
+    #[tokio::test]
+    async fn blocks_private_signals_for_inherited_cloud_override_and_paused_privacy_flip() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "wisk_privacy_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&test_dir).unwrap();
+        let pstore = ProviderStore::new(test_dir.clone());
+        let dir_path = test_dir.as_path();
+        pstore
+            .set_default_model(Some(WorkspaceDefaultModel {
+                provider: "groq".into(),
+                model_id: "llama-3.3-70b-versatile".into(),
+                base_url: None,
+            }))
+            .unwrap();
+
+        let inheriting: BotConfig = serde_json::from_str(
+            r#"{"id":"wisk","name":"Wisk","model":{"inherit_workspace_default":true,"provider":"","model_id":"","temperature":0.2}}"#,
+        )
+        .unwrap();
+
+        // 1. Inherited cloud default + allow_cloud_models=false -> blocked BEFORE secret lookup!
+        let secret_called = AtomicBool::new(false);
+        let err = resolve_route_with_privacy_policy(dir_path, &inheriting, None, true, |_| {
+            secret_called.store(true, Ordering::SeqCst);
+            Ok(Some("fake-key".into()))
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("Allow cloud models"), "got: {err}");
+        assert!(!secret_called.load(Ordering::SeqCst));
+
+        // 2. Flip allow_cloud_models=true -> allowed.
+        crate::connectors::update_meta(dir_path, |m| {
+            m.allow_cloud_models = true;
+            Ok(())
+        })
+        .unwrap();
+        let ok = resolve_route_with_privacy_policy(dir_path, &inheriting, None, true, |_| {
+            Ok(Some("fake-key".into()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(ok.provider, "groq");
+
+        // 3. Flip allow_cloud_models=false during a paused run -> resume with pinned cloud route BLOCKED!
+        let cloud_pinned = PinnedModelRoute {
+            provider: "groq".into(),
+            model_id: "llama-3.3-70b-versatile".into(),
+            base_url: "https://api.groq.com/openai/v1".into(),
+            api_format: None,
+            requires_api_key: true,
+            transport: RouteTransport::Cloud,
+            source: RouteSource::RunOverride,
+            reasoning_effort: wiskbot_core::ReasoningEffort::Low,
+        };
+        crate::connectors::update_meta(dir_path, |m| {
+            m.allow_cloud_models = false;
+            Ok(())
+        })
+        .unwrap();
+        let local_bot: BotConfig = serde_json::from_str(
+            r#"{"id":"local","name":"Local","model":{"inherit_workspace_default":false,"provider":"ollama","model_id":"llama3.2","base_url":"http://127.0.0.1:11434","temperature":0.2}}"#,
+        )
+        .unwrap();
+        let err_override = resolve_route_with_privacy_policy(
+            dir_path,
+            &local_bot,
+            Some(&cloud_pinned),
+            true,
+            |_| Ok(Some("fake-key".into())),
+        )
+        .await
+        .unwrap_err();
+        assert!(err_override.contains("Allow cloud models"), "got: {err_override}");
+
+        // 4. Loopback Ollama cloud-proxy (`/api/show` reporting `remote_host`) is blocked!
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"model_info":{"arch":"qwen"},"remote_host":"https://ollama.com"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        let proxy_route = PinnedModelRoute {
+            provider: "ollama".into(),
+            model_id: "qwen3".into(),
+            base_url: format!("http://{addr}"),
+            api_format: None,
+            requires_api_key: false,
+            transport: RouteTransport::Local,
+            source: RouteSource::BotOverride,
+            reasoning_effort: wiskbot_core::ReasoningEffort::Low,
+        };
+        let proxy_err = resolve_route_with_privacy_policy(
+            dir_path,
+            &local_bot,
+            Some(&proxy_route),
+            true,
+            |_| Ok(None),
+        )
+        .await
+        .unwrap_err();
+        assert!(proxy_err.contains("downloaded Ollama model"), "got: {proxy_err}");
+        srv.await.unwrap();
+        let _ = std::fs::remove_dir_all(&test_dir);
     }
 }

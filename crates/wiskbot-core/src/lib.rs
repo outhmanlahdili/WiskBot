@@ -22,6 +22,7 @@ pub mod organizer;
 pub mod presets;
 pub mod provider_store;
 pub mod providers;
+pub mod routing;
 pub mod schedule;
 pub mod storage;
 pub mod sandbox;
@@ -72,18 +73,23 @@ pub use models::{
     UpdateBotConfigRequest, WorkspaceInfo,
 };
 pub use provider_store::{
-    validate_custom_provider_id, CustomProviderConfig, ProviderStore, ProvidersFile,
-    UpsertCustomProviderRequest, PROVIDERS_FILE,
+    validate_cloud_workspace_default, validate_custom_provider_id, CustomProviderConfig,
+    ProviderStore, ProvidersFile, UpsertCustomProviderRequest, WorkspaceDefaultModel,
+    PROVIDERS_FILE,
 };
 pub use providers::{
     api_format_for_provider, builtin_provider_spec, category_for_provider,
     check_provider_health, check_provider_health_with_options, curated_models_for_provider,
     default_base_url_for_provider, default_model_for_provider, display_name_for_provider,
     env_api_key_for_provider, is_builtin_provider, official_host_for_provider,
-    provider_requires_api_key, resolve_and_validate_provider_url, stream_chat,
+    provider_env_vars, provider_requires_api_key, resolve_and_validate_provider_url, stream_chat,
     stream_chat_turn, stream_chat_with_events, BuiltinProviderSpec, ProviderApiFormat,
-    ProviderCategory, ProviderHealth, ProviderImage, ProviderMessage, ProviderRequestConfig, StreamDelta,
-    StreamResult, KNOWN_PROVIDERS,
+    ProviderCategory, ProviderHealth, ProviderImage, ProviderMessage, ProviderRequestConfig,
+    StreamDelta, StreamResult, KNOWN_PROVIDERS,
+};
+pub use routing::{
+    classify_route_transport, is_loopback_endpoint, resolve_model_route, resolve_provider_request,
+    route_binding_json, ModelOverride, PinnedModelRoute, RouteSource, RouteTransport,
 };
 pub use schedule::{
     describe_schedule, is_routine_due, next_run_after, parse_schedule_expr, validate_routine,

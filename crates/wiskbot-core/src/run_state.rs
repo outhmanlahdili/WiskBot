@@ -66,6 +66,9 @@ pub struct Progress {
     pub missing_deliverables: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_note: Option<String>,
+    /// Non-secret model route pinned before the first provider request for this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_route: Option<crate::routing::PinnedModelRoute>,
 }
 
 impl Progress {
@@ -95,6 +98,7 @@ impl Progress {
             resume_context: Vec::new(),
             missing_deliverables: Vec::new(),
             verification_note: None,
+            pinned_route: None,
         }
     }
 

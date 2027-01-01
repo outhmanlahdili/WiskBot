@@ -83,6 +83,11 @@ pub async fn build_daemon_status(state: &DaemonState) -> Result<DaemonStatusResp
             });
         }
 
+        let default_model = wiskbot_core::ProviderStore::new(guard.data_dir().to_path_buf())
+            .default_model()
+            .ok()
+            .flatten();
+
         Ok(DaemonStatusResponse {
             online: true,
             uptime_secs,
@@ -94,6 +99,7 @@ pub async fn build_daemon_status(state: &DaemonState) -> Result<DaemonStatusResp
                 .filter(|a| a.execution_target != Some(ExecutionTarget::Local))
                 .count(),
             last_tick_at,
+            default_model,
         })
     })
     .await

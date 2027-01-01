@@ -88,17 +88,19 @@ pub(crate) fn context_tag(
     bot: &BotDetails,
     r: &RoutineConfig,
     call: &ToolCall,
+    pinned_route: &crate::routing::PinnedModelRoute,
 ) -> Result<String, CoreError> {
     let cfg = bot
         .config
         .as_ref()
         .ok_or_else(|| invalid("Invalid bot configuration"))?;
-    // Deterministic cross-process change detection. Tool validation and permission checks remain mandatory.
+    // Deterministic cross-process change detection bound to the pinned route (never raw `cfg.model`).
+    let route_binding = crate::routing::route_binding_json(pinned_route);
     let canonical = serde_json::to_string(&(
         &r.name,
         &r.prompt,
         &r.cron,
-        &cfg.model,
+        &route_binding,
         &cfg.permissions.allowed_root,
         &bot.skill_md,
         &bot.memory_md,
@@ -161,6 +163,7 @@ fn collect_due(
                             p.status = Status::AwaitingApproval;
                             p.pending_approval_id = Some(pa.request_id.clone());
                             p.context_tag = pa.context_tag.clone().or_else(|| p.context_tag.clone());
+                            p.pinned_route = pa.pinned_route.clone().or_else(|| p.pinned_route.clone());
                             p.last_error = None;
                         } else if let Some(stuck) = matching
                             .iter()
@@ -662,6 +665,7 @@ impl Scheduler {
                 p.trigger_message_id = None;
                 p.paused_message_id = None;
                 p.context_tag = None;
+                p.pinned_route = None;
                 p.remaining_tool_turns = MAX_HEADLESS_TOOL_TURNS;
                 p.last_error = None;
                 Ok(p.clone())
@@ -745,6 +749,10 @@ impl Scheduler {
                 }
             }
             Err(CoreError::Cancelled) => p.status = Status::Cancelled,
+            Err(CoreError::Provider { message, .. }) if message.starts_with("Missing API key") => {
+                p.status = Status::Failed;
+                p.last_error = Some(message.chars().take(240).collect());
+            }
             Err(CoreError::Provider { .. })
                 if p.remaining_tool_turns == MAX_HEADLESS_TOOL_TURNS - 1
                     && p.scheduled_for.is_some()
@@ -763,9 +771,14 @@ impl Scheduler {
                 p.status = Status::Failed;
                 p.last_error = Some(match result {
                     Err(CoreError::Validation(m))
-                        if m.starts_with("Approval queue") || m.starts_with("Missing API key") =>
+                        if m.starts_with("Approval queue")
+                            || m.starts_with("Missing API key")
+                            || m.starts_with("No ")
+                            || m.starts_with("Provider '")
+                            || m.contains("API key")
+                            || m.contains("daemon host") =>
                     {
-                        m.chars().take(150).collect()
+                        m.chars().take(240).collect()
                     }
                     Ok(_) => "Routine reached its tool limit.".into(),
                     _ => "Execution failed. Check provider settings and history.".into(),
@@ -857,9 +870,21 @@ impl Scheduler {
                             "Approval context used a legacy hash format. Reject this stale action and review the routine.",
                         ));
                     }
+                    let (Some(item_route), Some(progress_route)) =
+                        (item.pinned_route.as_ref(), p.pinned_route.as_ref())
+                    else {
+                        return Err(invalid(
+                            "Pending approval predates model route pinning and its original route cannot be verified. Reject this action and restart the routine for fresh approval.",
+                        ));
+                    };
+                    if item_route != progress_route {
+                        return Err(invalid(
+                            "Approval model route does not match the running routine route. Reject this stale action and restart the routine.",
+                        ));
+                    }
                     if cfg.execution_target != target
                         || p.execution_target != target
-                        || p.context_tag.as_ref() != Some(&context_tag(&bot, r, &item.tool_call)?)
+                        || p.context_tag.as_ref() != Some(&context_tag(&bot, r, &item.tool_call, progress_route)?)
                         || !history
                             .iter()
                             .any(|m| Some(&m.id) == p.trigger_message_id.as_ref())
@@ -990,7 +1015,26 @@ impl Scheduler {
                         "Execution environment changed. Reject this stale action.",
                     ));
                 }
-                let expected_tag = workflow_context_tag(&room, &wf, &bot_details, &expected.tool_call)?;
+                let step_route = wf.steps.get(wf.current).and_then(|st| st.pinned_route.as_ref());
+                let (Some(item_route), Some(pinned_step_route)) =
+                    (expected.pinned_route.as_ref(), step_route)
+                else {
+                    return Err(invalid(
+                        "Pending approval predates model route pinning and its original route cannot be verified. Reject this action and restart the workflow for fresh approval.",
+                    ));
+                };
+                if item_route != pinned_step_route {
+                    return Err(invalid(
+                        "Approval model route does not match the workflow step route. Reject this stale action and restart the workflow.",
+                    ));
+                }
+                let expected_tag = workflow_context_tag(
+                    &room,
+                    &wf,
+                    &bot_details,
+                    &expected.tool_call,
+                    pinned_step_route,
+                )?;
                 if wf.context_tag.as_deref() != Some(expected_tag.as_str())
                     || expected
                         .context_tag

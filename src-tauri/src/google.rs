@@ -4,7 +4,7 @@ pub(crate) mod gmail_watch;
 
 use crate::{
     connectors::{load_meta, update_meta},
-    local_inference::resolve_effective_model,
+    local_inference::resolve_effective_model_for_route,
     AppState,
 };
 use base64::{
@@ -620,10 +620,11 @@ pub(crate) async fn tool_calendar_events(
     bot: &str,
     days: Option<u32>,
     max_results: Option<usize>,
+    effective_route: Option<&wiskbot_core::PinnedModelRoute>,
 ) -> Result<String> {
     let service = Service::Calendar;
     let config = authorized(state, bot, service)?;
-    resolve_effective_model(state, &config, true).await?;
+    resolve_effective_model_for_route(state, &config, effective_route, true).await?;
     let _operation = service.operation().await?;
     let http = client()?;
     let now = chrono::Utc::now();
@@ -743,10 +744,11 @@ pub(crate) async fn tool_gmail_list_messages(
     bot: &str,
     query: Option<&str>,
     max_results: Option<usize>,
+    effective_route: Option<&wiskbot_core::PinnedModelRoute>,
 ) -> Result<String> {
     let service = Service::Gmail;
     let config = authorized(state, bot, service)?;
-    resolve_effective_model(state, &config, true).await?;
+    resolve_effective_model_for_route(state, &config, effective_route, true).await?;
     let _operation = service.operation().await?;
     let http = client()?;
     let limit = max_results.unwrap_or(8).clamp(1, 15);
@@ -835,10 +837,11 @@ pub(crate) async fn tool_gmail_read_message(
     state: &AppState,
     bot: &str,
     raw_id: &str,
+    effective_route: Option<&wiskbot_core::PinnedModelRoute>,
 ) -> Result<String> {
     let service = Service::Gmail;
     let config = authorized(state, bot, service)?;
-    resolve_effective_model(state, &config, true).await?;
+    resolve_effective_model_for_route(state, &config, effective_route, true).await?;
     let id = message_id(raw_id.trim())?;
     let _operation = service.operation().await?;
     let http = client()?;
@@ -930,10 +933,11 @@ pub(crate) async fn tool_gmail_send_message(
     to: &str,
     subject: &str,
     body: &str,
+    effective_route: Option<&wiskbot_core::PinnedModelRoute>,
 ) -> Result<String> {
     let service = Service::Gmail;
     let config = authorized(state, bot, service)?;
-    resolve_effective_model(state, &config, true).await?;
+    resolve_effective_model_for_route(state, &config, effective_route, true).await?;
     let to = to.trim();
     let subject = subject.trim();
     let body = body.trim();
@@ -1076,11 +1080,11 @@ async fn draft_reply(
         ),
     )
     .await
-    .map_err(|_| "The local model timed out.")?
-    .map_err(|_| "Could not draft a reply with the local model.")?;
+    .map_err(|_| "The model timed out.")?
+    .map_err(|_| "Could not draft a reply with the configured model.")?;
     let draft = draft.trim();
     if draft.is_empty() || draft.len() > 16_000 {
-        return Err("The local model returned an empty or oversized draft.".into());
+        return Err("The model returned an empty or oversized draft.".into());
     }
     Ok(draft.into())
 }

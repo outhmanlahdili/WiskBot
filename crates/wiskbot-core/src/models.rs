@@ -172,6 +172,10 @@ impl ModelCapabilityProfile {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelSettings {
+    /// When `true`, resolve model from `providers.json` workspace cloud default on the execution host.
+    /// Defaults to `false` so existing/upgraded `config.json` overrides are preserved verbatim.
+    #[serde(default)]
+    pub inherit_workspace_default: bool,
     #[serde(default = "default_provider")]
     pub provider: String,
     #[serde(default = "default_model_id")]
@@ -187,6 +191,19 @@ pub struct ModelSettings {
 }
 
 impl ModelSettings {
+    /// Fresh starter / new-bot model settings that inherit the host's cloud workspace default.
+    pub fn inherit_default(temperature: f32) -> Self {
+        Self {
+            inherit_workspace_default: true,
+            provider: String::new(),
+            model_id: String::new(),
+            base_url: None,
+            temperature,
+            context_window: default_context_window(),
+            reasoning_effort: ReasoningEffort::default(),
+        }
+    }
+
     pub fn capability_profile(&self) -> ModelCapabilityProfile {
         ModelCapabilityProfile::for_model(&self.provider, &self.model_id, self.context_window)
     }
@@ -282,6 +299,7 @@ impl ModelSettings {
 impl Default for ModelSettings {
     fn default() -> Self {
         Self {
+            inherit_workspace_default: false,
             provider: default_provider(),
             model_id: default_model_id(),
             base_url: default_base_url(),
@@ -468,6 +486,8 @@ pub struct CreateBotRequest {
     pub role: Option<String>,
     #[serde(default)]
     pub execution_target: Option<ExecutionTarget>,
+    #[serde(default)]
+    pub model: Option<ModelSettings>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

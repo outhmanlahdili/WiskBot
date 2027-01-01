@@ -285,7 +285,7 @@ impl BotStore {
             description,
             role: role.clone(),
             execution_target,
-            model: ModelSettings::default(),
+            model: req.model.unwrap_or_else(|| ModelSettings::inherit_default(0.7)),
             notion_read_only: false,
             google_calendar_read_only: false,
             gmail_read_only: false,
@@ -1146,6 +1146,7 @@ mod tests {
                 description: Some("Local devops helper".to_string()),
                 role: Some("DevOps".to_string()),
                 execution_target: Some(ExecutionTarget::Remote),
+                model: None,
             })
             .expect("create bot");
 
@@ -1271,6 +1272,7 @@ mod tests {
             description: None,
             role: None,
             execution_target: None,
+            model: None,
         });
         assert!(matches!(empty, Err(CoreError::Validation(_))));
 
@@ -1282,6 +1284,7 @@ mod tests {
             description: None,
             role: None,
             execution_target: None,
+            model: None,
         });
         assert!(matches!(dup, Err(CoreError::BotAlreadyExists(_))));
 
@@ -1293,6 +1296,7 @@ mod tests {
             description: None,
             role: None,
             execution_target: None,
+            model: None,
         });
         assert!(matches!(traversal, Err(CoreError::InvalidBotId { .. })));
     }

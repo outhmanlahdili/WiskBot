@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::CoreError;
 use crate::models::{now_rfc3339, CURRENT_SCHEMA_VERSION};
 use crate::providers::{
-    is_builtin_provider, resolve_and_validate_provider_url, ProviderApiFormat,
+    category_for_provider, is_builtin_provider, resolve_and_validate_provider_url,
+    ProviderApiFormat, ProviderCategory,
 };
 use crate::storage::{
     ensure_dir, read_optional_string_bounded, with_file_lock, write_string_safely,
@@ -44,6 +45,15 @@ pub struct CustomProviderConfig {
     pub updated_at: String,
 }
 
+/// Cloud-only workspace default model stored in `providers.json` (never holds credentials).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceDefaultModel {
+    pub provider: String,
+    pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProvidersFile {
     #[serde(default = "default_schema_version")]
@@ -52,6 +62,8 @@ pub struct ProvidersFile {
     pub local_base_urls: HashMap<String, String>,
     #[serde(default)]
     pub custom_providers: Vec<CustomProviderConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<WorkspaceDefaultModel>,
 }
 
 impl Default for ProvidersFile {
@@ -60,8 +72,75 @@ impl Default for ProvidersFile {
             schema_version: CURRENT_SCHEMA_VERSION,
             local_base_urls: HashMap::new(),
             custom_providers: Vec::new(),
+            default_model: None,
         }
     }
+}
+
+/// Validates that a workspace default model points to a cloud (non-loopback) provider.
+/// Enforced in shared Rust so both desktop IPC and hand-edited daemon `providers.json` obey it.
+pub fn validate_cloud_workspace_default(
+    data: &ProvidersFile,
+    def: &WorkspaceDefaultModel,
+) -> Result<WorkspaceDefaultModel, CoreError> {
+    let provider = def.provider.trim();
+    let model_id = def.model_id.trim();
+    if provider.is_empty() {
+        return Err(CoreError::Validation(
+            "Workspace default provider cannot be empty.".to_string(),
+        ));
+    }
+    if matches!(provider, "ollama" | "lmstudio") {
+        return Err(CoreError::Validation(
+            "Workspace default must be a cloud provider. Choose Ollama or LM Studio on individual bots instead.".to_string(),
+        ));
+    }
+    validate_model_id(provider, model_id)?;
+
+    let raw_override = def
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let normalized_base = if let Some(custom) = data.custom_providers.iter().find(|p| p.id == provider) {
+        let eff = raw_override.unwrap_or(custom.base_url.as_str());
+        validate_base_url(eff)?;
+        let validated = eff.to_string();
+        if crate::routing::is_loopback_endpoint(&validated) {
+            return Err(CoreError::Validation(
+                "Workspace default must be a cloud provider (non-localhost endpoint). Choose local endpoints on individual bots instead.".to_string(),
+            ));
+        }
+        raw_override.map(|_| validated)
+    } else if is_builtin_provider(provider) {
+        if category_for_provider(provider) != ProviderCategory::Cloud {
+            return Err(CoreError::Validation(
+                "Workspace default must be a cloud provider. Choose Ollama or LM Studio on individual bots instead.".to_string(),
+            ));
+        }
+        if let Some(url) = raw_override {
+            let validated = resolve_and_validate_provider_url(provider, Some(url))?;
+            if crate::routing::is_loopback_endpoint(&validated) {
+                return Err(CoreError::Validation(
+                    "Workspace default must use a non-localhost cloud endpoint.".to_string(),
+                ));
+            }
+            Some(validated)
+        } else {
+            None
+        }
+    } else {
+        return Err(CoreError::Validation(format!(
+            "Unsupported workspace default provider '{provider}'."
+        )));
+    };
+
+    Ok(WorkspaceDefaultModel {
+        provider: provider.to_string(),
+        model_id: model_id.to_string(),
+        base_url: normalized_base,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -141,6 +220,26 @@ impl ProviderStore {
             .get(provider.trim())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()))
+    }
+
+    pub fn default_model(&self) -> Result<Option<WorkspaceDefaultModel>, CoreError> {
+        Ok(self.load()?.default_model)
+    }
+
+    pub fn set_default_model(
+        &self,
+        next: Option<WorkspaceDefaultModel>,
+    ) -> Result<Option<WorkspaceDefaultModel>, CoreError> {
+        with_file_lock(&self.lock_path, || {
+            let mut data = self.load()?;
+            let normalized = match next {
+                Some(def) => Some(validate_cloud_workspace_default(&data, &def)?),
+                None => None,
+            };
+            data.default_model = normalized.clone();
+            self.write_file_unlocked(&data)?;
+            Ok(normalized)
+        })
     }
 
     pub fn set_local_base_url(

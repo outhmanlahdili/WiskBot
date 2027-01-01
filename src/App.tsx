@@ -16,9 +16,11 @@ import {
 import {
   deleteRoom,
   getOnboardingState,
+  getWorkspaceDefaultModel,
   listRooms,
   loadRoomHistory,
   saveOnboardingState,
+  setWorkspaceDefaultModel,
   updateRoom,
   validateResearchCitations,
 } from "./api/bots";
@@ -31,6 +33,7 @@ import type {
   Room,
   SyncConflict,
   SyncConflictResolution,
+  WorkspaceDefaultModel,
 } from "./types/bot";
 import { CatchUpBanner } from "./components/CatchUpBanner";
 import { listen } from "@tauri-apps/api/event";
@@ -232,6 +235,8 @@ export function App() {
   const [streamAnnouncement, setStreamAnnouncement] = useState("");
 
   const [providerSettings, setProviderSettings] = useState<ProviderSettingsSummary[]>([]);
+  const [workspaceDefaultModel, setWorkspaceDefaultModelState] =
+    useState<WorkspaceDefaultModel | null>(null);
   const [healthByProvider, setHealthByProvider] = useState<
     Record<string, ProviderHealth | undefined>
   >({});
@@ -378,11 +383,12 @@ export function App() {
       setRawConfigError(null);
       setLoading(true);
       try {
-        const [info, botList, providers, groups] = await Promise.all([
+        const [info, botList, providers, groups, wsDefault] = await Promise.all([
           getWorkspaceInfo(),
           listBots(),
           getProviderSettings(),
           listRooms().catch((err) => ({ rooms: [], errors: [formatBackendError(err)] })),
+          getWorkspaceDefaultModel().catch(() => null),
         ]);
         if (reqId !== selectReqRef.current) return;
 
@@ -391,6 +397,7 @@ export function App() {
         setRooms(groups.rooms);
         if (groups.errors.length) showToast("warning", groups.errors.join(" · "));
         setProviderSettings(providers);
+        setWorkspaceDefaultModelState(wsDefault);
 
         const targetId =
           preferredBotId && botList.some((b) => b.id === preferredBotId)
@@ -1367,6 +1374,55 @@ export function App() {
     }
   }, [activeBot, showToast]);
 
+  const handleSaveWorkspaceDefault = useCallback(
+    async (next: WorkspaceDefaultModel | null): Promise<boolean> => {
+      if (!isTauriRuntime()) return false;
+      setBusy(true);
+      try {
+        const saved = await setWorkspaceDefaultModel(next);
+        setWorkspaceDefaultModelState(saved);
+        if (saved) {
+          void refreshProviderHealth(saved.provider, saved.base_url ?? null);
+          showToast("success", `Workspace default set to ${saved.provider} · ${saved.model_id}`);
+        } else {
+          showToast("info", "Workspace cloud default cleared");
+        }
+        return true;
+      } catch (err) {
+        showToast("error", formatBackendError(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refreshProviderHealth, showToast],
+  );
+
+  const handleUseWorkspaceDefault = useCallback(
+    async (reasoningEffort?: ReasoningEffort) => {
+      if (!activeBot?.config || !isTauriRuntime()) return;
+      const cfg = activeBot.config;
+      await handleSaveConfig(activeBot.id, {
+        name: cfg.name,
+        avatar_id: cfg.avatar_id,
+        description: cfg.description,
+        role: cfg.role,
+        execution_target: cfg.execution_target,
+        model: {
+          ...cfg.model,
+          inherit_workspace_default: true,
+          provider: "",
+          model_id: "",
+          base_url: null,
+          reasoning_effort: reasoningEffort ?? cfg.model.reasoning_effort ?? "low",
+        },
+        permissions: cfg.permissions,
+        schedule: cfg.schedule,
+      });
+    },
+    [activeBot, handleSaveConfig],
+  );
+
   const handleSwitchModel = useCallback(
     async (provider: string, modelId: string, reasoningEffort?: ReasoningEffort) => {
       if (!activeBot?.config || !isTauriRuntime()) return;
@@ -1382,6 +1438,7 @@ export function App() {
         execution_target: cfg.execution_target,
         model: {
           ...cfg.model,
+          inherit_workspace_default: false,
           provider,
           model_id: modelId,
           base_url: nextBaseUrl,
@@ -1886,9 +1943,19 @@ export function App() {
       ? queuedApprovals.filter((q) => q.bot_id === activeBot.id && !q.room_id)
       : [];
   const activeBudget = budgetByBot[thread] ?? null;
-  const activeProviderName = activeBot?.config?.model.provider ?? "ollama";
-  const activeProviderHealth = healthByProvider[activeProviderName] ?? null;
-  const activeCheckingHealth = Boolean(checkingHealthByProvider[activeProviderName]);
+  const activeInheritsDefault = Boolean(
+    activeBot?.config?.model.inherit_workspace_default ||
+      (activeBot?.config &&
+        !activeBot.config.model.provider.trim() &&
+        !activeBot.config.model.model_id.trim()),
+  );
+  const activeProviderName = activeInheritsDefault
+    ? activeBot?.config?.execution_target === "remote"
+      ? daemonStatus?.default_model?.provider ?? ""
+      : workspaceDefaultModel?.provider ?? ""
+    : activeBot?.config?.model.provider ?? "";
+  const activeProviderHealth = activeProviderName ? healthByProvider[activeProviderName] ?? null : null;
+  const activeCheckingHealth = Boolean(activeProviderName && checkingHealthByProvider[activeProviderName]);
   const streamingBotIds = Object.keys(streamingByBot);
   const pendingApprovalBotIds = Array.from(
     new Set([
@@ -1964,26 +2031,37 @@ export function App() {
       const targetBot =
         healthyBots.find((b) => b.id === preferredId) ?? healthyBots[0] ?? null;
 
-      // Apply selected model ONLY to the target bot, preserving permissions, SKILL.md, MEMORY.md, and unrelated bots.
-      if (selectedModel && targetBot && isTauriRuntime()) {
+      // Cloud onboarding sets the workspace cloud default so all inheriting starter & new bots follow it.
+      // Local onboarding applies strictly to the selected bot and leaves any existing cloud default intact.
+      if (selectedModel && isTauriRuntime()) {
         try {
-          const details = await getBot(targetBot.id);
-          if (details.config) {
-            await updateBotConfig(targetBot.id, {
-              name: details.config.name,
-              avatar_id: details.config.avatar_id,
-              description: details.config.description,
-              role: details.config.role,
-              execution_target: details.config.execution_target,
-              model: {
-                ...details.config.model,
-                provider: selectedModel.provider,
-                model_id: selectedModel.modelId,
-              },
-              permissions: details.config.permissions,
-              schedule: details.config.schedule,
+          if (selectedModel.mode === "cloud") {
+            const saved = await setWorkspaceDefaultModel({
+              provider: selectedModel.provider,
+              model_id: selectedModel.modelId,
             });
-            await refreshWorkspace();
+            setWorkspaceDefaultModelState(saved);
+            void refreshProviderHealth(selectedModel.provider, null);
+          } else if (targetBot) {
+            const details = await getBot(targetBot.id);
+            if (details.config) {
+              await updateBotConfig(targetBot.id, {
+                name: details.config.name,
+                avatar_id: details.config.avatar_id,
+                description: details.config.description,
+                role: details.config.role,
+                execution_target: details.config.execution_target,
+                model: {
+                  ...details.config.model,
+                  inherit_workspace_default: false,
+                  provider: selectedModel.provider,
+                  model_id: selectedModel.modelId,
+                },
+                permissions: details.config.permissions,
+                schedule: details.config.schedule,
+              });
+              await refreshWorkspace();
+            }
           }
         } catch (err) {
           showToast("error", formatBackendError(err));
@@ -2148,6 +2226,8 @@ export function App() {
         streamError={activeStreamError}
         contextBudget={activeBudget}
         providers={providerSettings}
+        workspaceDefaultModel={workspaceDefaultModel}
+        daemonStatus={daemonStatus}
         providerHealth={activeProviderHealth}
         checkingHealth={activeCheckingHealth}
         inspectorOpen={inspectorOpen}
@@ -2195,8 +2275,14 @@ export function App() {
           handleDismissStreamError(thread);
           await handleSwitchModel(provider, modelId, reasoningEffort);
         }}
+        onUseWorkspaceDefault={() => void handleUseWorkspaceDefault()}
         onRefreshProviderHealth={() =>
-          refreshProviderHealth(activeProviderName, activeBot?.config?.model.base_url)
+          activeProviderName
+            ? refreshProviderHealth(
+                activeProviderName,
+                activeInheritsDefault ? null : activeBot?.config?.model.base_url,
+              )
+            : Promise.resolve()
         }
         onResolveApproval={handleResolveApproval}
         onResolveQueuedApproval={handleResolveQueuedApproval}
@@ -2208,6 +2294,7 @@ export function App() {
       {inspectorOpen && !activeRoom && (
         <RightInspector
           daemonSyncing={daemonSyncing}
+          workspaceDefaultModel={workspaceDefaultModel}
           mood={moodFor(thread)}
           bot={activeBot}
           reloadVersion={reloadVersion}
@@ -2242,6 +2329,9 @@ export function App() {
         open={modalOpen}
         busy={busy}
         error={modalError}
+        workspaceDefaultModel={workspaceDefaultModel}
+        daemonStatus={daemonStatus}
+        providers={providerSettings}
         onClose={() => setModalOpen(false)}
         onCreate={handleCreateBot}
       />
@@ -2258,6 +2348,8 @@ export function App() {
         workspaceInfo={workspaceInfo}
         bots={bots}
         providers={providerSettings}
+        workspaceDefaultModel={workspaceDefaultModel}
+        onSaveWorkspaceDefault={handleSaveWorkspaceDefault}
         healthByProvider={healthByProvider}
         daemonStatus={daemonStatus}
         daemonConnection={daemonConnection}
@@ -2305,6 +2397,8 @@ export function App() {
         kind={openWorkflow}
         bots={bots}
         activeBot={activeBot}
+        workspaceDefaultModel={workspaceDefaultModel}
+        daemonStatus={daemonStatus}
         healthByProvider={healthByProvider}
         onClose={() => setOpenWorkflow(null)}
         onSelectBot={handleRequestSelectBot}

@@ -39,6 +39,7 @@ import { SegmentedControl } from "./ui/segmented-control-clean";
 export interface SelectedOnboardingModel {
   provider: string;
   modelId: string;
+  mode: "cloud" | "local";
 }
 
 interface OnboardingModalProps {
@@ -107,8 +108,8 @@ const GOALS: Array<{
 ];
 
 const AI_MODE_OPTIONS = [
-  { value: "local" as const, label: "Local" },
   { value: "cloud" as const, label: "Cloud API" },
+  { value: "local" as const, label: "Local" },
   { value: "explore" as const, label: "Explore first" },
 ];
 
@@ -122,7 +123,7 @@ export function OnboardingModal({
   onProvidersChanged,
 }: OnboardingModalProps) {
   const [step, setStep] = useState<OnboardingStep>(initialState.last_step || "welcome");
-  const [providerMode, setProviderMode] = useState<"local" | "cloud" | "explore">("local");
+  const [providerMode, setProviderMode] = useState<"local" | "cloud" | "explore">("cloud");
   const [ollamaHealth, setOllamaHealth] = useState<ProviderHealth | null>(null);
   const [lmStudioHealth, setLmStudioHealth] = useState<ProviderHealth | null>(null);
   const [detectingLocal, setDetectingLocal] = useState(false);
@@ -228,10 +229,10 @@ export function OnboardingModal({
   const cloudReady = Boolean(cloudHealth?.available && selectedCloudModel);
 
   const resolvedModel: SelectedOnboardingModel | null =
-    providerMode === "local" && localReady
-      ? { provider: selectedLocalProvider, modelId: selectedLocalModel }
-      : providerMode === "cloud" && cloudReady
-        ? { provider: selectedCloudProvider, modelId: selectedCloudModel }
+    providerMode === "cloud" && cloudReady
+      ? { provider: selectedCloudProvider, modelId: selectedCloudModel, mode: "cloud" }
+      : providerMode === "local" && localReady
+        ? { provider: selectedLocalProvider, modelId: selectedLocalModel, mode: "local" }
         : null;
 
   const canContinueFromProvider =

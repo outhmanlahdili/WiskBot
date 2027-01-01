@@ -46,6 +46,7 @@ import type {
   OrganizeMode,
   ResearchSourcesBundle,
   UpsertMcpServerRequest,
+  WorkspaceDefaultModel,
   WorkspaceInfo,
 } from "../types/bot";
 
@@ -622,4 +623,14 @@ export function validateResearchCitations(
   sources: CollectedCitationSource[],
 ): Promise<CitationValidationReport> {
   return invoke<CitationValidationReport>("validate_research_citations", { report, sources });
+}
+
+export function getWorkspaceDefaultModel(): Promise<WorkspaceDefaultModel | null> {
+  return invoke<WorkspaceDefaultModel | null>("get_workspace_default_model");
+}
+
+export function setWorkspaceDefaultModel(
+  defaultModel: WorkspaceDefaultModel | null,
+): Promise<WorkspaceDefaultModel | null> {
+  return invoke<WorkspaceDefaultModel | null>("set_workspace_default_model", { defaultModel });
 }

@@ -41,13 +41,22 @@ import type {
   SyncConflict,
   SyncConflictResolution,
   UpsertCustomProviderRequest,
+  WorkspaceDefaultModel,
   WorkspaceInfo,
 } from "../types/bot";
+import { defaultModelFor, providerLabel } from "../utils/providers";
 import { ProviderLogo } from "./ProviderLogo";
 import { CustomProviderForm } from "./settings/CustomProviderForm";
 import { McpServersSection } from "./settings/McpServersSection";
 import { ConnectorsSection } from "./settings/ConnectorsSection";
 import { Button as ActionButton } from "@/components/ui/button-clean";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -97,6 +106,8 @@ interface SettingsModalProps {
   workspaceInfo: WorkspaceInfo | null;
   bots: BotSummary[];
   providers: ProviderSettingsSummary[];
+  workspaceDefaultModel?: WorkspaceDefaultModel | null;
+  onSaveWorkspaceDefault?: (next: WorkspaceDefaultModel | null) => Promise<boolean>;
   healthByProvider: Record<string, ProviderHealth | undefined>;
   daemonStatus: DaemonStatusResponse | null;
   daemonConnection: DaemonConnectionSummary | null;
@@ -289,6 +300,8 @@ export function SettingsModal({
   workspaceInfo,
   bots,
   providers,
+  workspaceDefaultModel = null,
+  onSaveWorkspaceDefault,
   healthByProvider,
   daemonStatus,
   daemonConnection,
@@ -335,6 +348,9 @@ export function SettingsModal({
   const [customFormMode, setCustomFormMode] = useState<null | "new" | ProviderSettingsSummary>(null);
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [defaultProviderDraft, setDefaultProviderDraft] = useState("");
+  const [defaultModelDraft, setDefaultModelDraft] = useState("");
+  const [savingDefault, setSavingDefault] = useState(false);
 
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -538,6 +554,66 @@ export function SettingsModal({
   const localProviders = providers.filter((p) => p.category === "local");
   const cloudProviders = providers.filter((p) => p.category === "cloud");
   const customProviders = providers.filter((p) => p.category === "custom");
+  const cloudDefaultCandidates = providers.filter(
+    (p) =>
+      p.category === "cloud" ||
+      (p.category === "custom" &&
+        p.base_url.trim().length > 0 &&
+        !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(p.base_url.trim())),
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    if (workspaceDefaultModel?.provider) {
+      setDefaultProviderDraft(workspaceDefaultModel.provider);
+      setDefaultModelDraft(workspaceDefaultModel.model_id);
+      return;
+    }
+    const fallbackProv =
+      cloudDefaultCandidates.find((p) => p.has_api_key)?.provider ??
+      cloudDefaultCandidates[0]?.provider ??
+      "";
+    setDefaultProviderDraft(fallbackProv);
+    setDefaultModelDraft(fallbackProv ? defaultModelFor(providers, fallbackProv) : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, workspaceDefaultModel?.provider, workspaceDefaultModel?.model_id, providers.length]);
+
+  const selectedDefaultCandidate = cloudDefaultCandidates.find(
+    (p) => p.provider === defaultProviderDraft,
+  );
+  const defaultModelSuggestions = useMemo(() => {
+    const healthModels = healthByProvider[defaultProviderDraft]?.models ?? [];
+    const presetModels = selectedDefaultCandidate?.models ?? [];
+    return Array.from(new Set([...healthModels, ...presetModels].filter((m) => m.trim().length > 0)));
+  }, [defaultProviderDraft, healthByProvider, selectedDefaultCandidate]);
+
+  const defaultDirty =
+    defaultProviderDraft !== (workspaceDefaultModel?.provider ?? "") ||
+    defaultModelDraft.trim() !== (workspaceDefaultModel?.model_id ?? "");
+
+  async function handleSaveDefaultClick() {
+    if (!onSaveWorkspaceDefault || !defaultProviderDraft || !defaultModelDraft.trim()) return;
+    setSavingDefault(true);
+    try {
+      await onSaveWorkspaceDefault({
+        provider: defaultProviderDraft,
+        model_id: defaultModelDraft.trim(),
+        base_url: null,
+      });
+    } finally {
+      setSavingDefault(false);
+    }
+  }
+
+  async function handleClearDefaultClick() {
+    if (!onSaveWorkspaceDefault) return;
+    setSavingDefault(true);
+    try {
+      await onSaveWorkspaceDefault(null);
+    } finally {
+      setSavingDefault(false);
+    }
+  }
 
   const isCloudConfigured = (p: ProviderSettingsSummary) =>
     p.has_api_key || Boolean(healthByProvider[p.provider]?.available);
@@ -1355,14 +1431,92 @@ export function SettingsModal({
                       </div>
                     ) : (
                       <>
-                        {localProviders.length > 0 && (
+                        {onSaveWorkspaceDefault && cloudDefaultCandidates.length > 0 && (
                           <div className="settings-group">
                             <div className="settings-group__head">
-                              <h4 className="settings-group__heading">Local</h4>
-                              <span className="settings-group__meta">Runs on this PC</span>
+                              <h4 className="settings-group__heading">Workspace default (Cloud)</h4>
+                              <span className="settings-group__meta">
+                                {workspaceDefaultModel
+                                  ? `${providerLabel(providers, workspaceDefaultModel.provider)} · ${workspaceDefaultModel.model_id}`
+                                  : "Not configured"}
+                              </span>
                             </div>
-                            <div className="settings-card provider-acc-list">
-                              {localProviders.map(renderProviderRow)}
+                            <div className="settings-card">
+                              <div className="settings-row">
+                                <div className="settings-row__info">
+                                  <p className="settings-row__desc">
+                                    New and inheriting desktop bots use this cloud model. Ollama and
+                                    LM Studio stay explicit per-bot choices.
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="settings-row flex-wrap gap-2">
+                                <div className="min-w-[180px] flex-1">
+                                  <Select
+                                    value={defaultProviderDraft}
+                                    onValueChange={(next) => {
+                                      setDefaultProviderDraft(next);
+                                      setDefaultModelDraft(defaultModelFor(providers, next));
+                                    }}
+                                  >
+                                    <SelectTrigger aria-label="Workspace default cloud provider" className="w-full">
+                                      <SelectValue placeholder="Choose cloud provider" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {cloudDefaultCandidates.map((opt) => (
+                                        <SelectItem key={opt.provider} value={opt.provider}>
+                                          <span className="provider-option-row">
+                                            <ProviderLogo provider={opt.provider} size={14} />
+                                            <span className="truncate">{opt.name || opt.provider}</span>
+                                          </span>
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </div>
+                                <div className="min-w-[200px] flex-[1.4]">
+                                  <Input
+                                    aria-label="Workspace default model ID"
+                                    list="workspace-default-model-list"
+                                    value={defaultModelDraft}
+                                    onChange={(e) => setDefaultModelDraft(e.target.value)}
+                                    placeholder="model-id"
+                                  />
+                                  <datalist id="workspace-default-model-list">
+                                    {defaultModelSuggestions.map((m) => (
+                                      <option key={m} value={m} />
+                                    ))}
+                                  </datalist>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <ActionButton
+                                    type="button"
+                                    variant="primary"
+                                    size="md"
+                                    disabled={
+                                      busy ||
+                                      savingDefault ||
+                                      !defaultProviderDraft ||
+                                      !defaultModelDraft.trim() ||
+                                      !defaultDirty
+                                    }
+                                    onClick={() => void handleSaveDefaultClick()}
+                                  >
+                                    Save default
+                                  </ActionButton>
+                                  {workspaceDefaultModel && (
+                                    <ActionButton
+                                      type="button"
+                                      variant="secondary"
+                                      size="md"
+                                      disabled={busy || savingDefault}
+                                      onClick={() => void handleClearDefaultClick()}
+                                    >
+                                      Clear
+                                    </ActionButton>
+                                  )}
+                                </div>
+                              </div>
                             </div>
                           </div>
                         )}
@@ -1395,6 +1549,18 @@ export function SettingsModal({
                                 )}
                               </div>
                             )}
+                          </div>
+                        )}
+
+                        {localProviders.length > 0 && (
+                          <div className="settings-group">
+                            <div className="settings-group__head">
+                              <h4 className="settings-group__heading">Local</h4>
+                              <span className="settings-group__meta">Runs on this PC</span>
+                            </div>
+                            <div className="settings-card provider-acc-list">
+                              {localProviders.map(renderProviderRow)}
+                            </div>
                           </div>
                         )}
 
