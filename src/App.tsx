@@ -498,6 +498,17 @@ export function App() {
       });
   }, [refreshWorkspace]);
 
+  const refreshRoomHistory = useCallback(async (roomId: string) => {
+    const key = "room:" + roomId;
+    // Room selection and workflow events can overlap. Only publish the latest read.
+    const epoch = (historyEpochByBotRef.current[key] ?? 0) + 1;
+    historyEpochByBotRef.current[key] = epoch;
+    const history = await loadRoomHistory(roomId);
+    if (epoch === historyEpochByBotRef.current[key]) {
+      setMessagesByBot((prev) => ({ ...prev, [key]: history }));
+    }
+  }, []);
+
   useEffect(() => {
     if (!isTauriRuntime()) return;
     void refreshDaemonState();
@@ -507,12 +518,8 @@ export function App() {
     const unlisten = listen<string>("routine-state-changed", () => void refreshDaemonState());
     const unworkflow = listen<string>("workflow-state-changed", ({ payload: rid }) => {
       void refreshDaemonState();
-      if (rid && selectedBotIdRef.current === `room:${rid}`) {
-        void loadRoomHistory(rid)
-          .then((history) => {
-            setMessagesByBot((prev) => ({ ...prev, [`room:${rid}`]: history }));
-          })
-          .catch(() => {});
+      if (rid) {
+        void refreshRoomHistory(rid).catch((err) => showToast("error", formatBackendError(err)));
       }
     });
     const unwatch = listen<string>("folder-watch-finished", ({ payload: id }) => {
@@ -526,7 +533,7 @@ export function App() {
       void unworkflow.then((stop) => stop());
       void unwatch.then((stop) => stop());
     };
-  }, [refreshDaemonState, loadBotChatState]);
+  }, [refreshDaemonState, loadBotChatState, refreshRoomHistory, showToast]);
 
   // Listen for streamed chat tokens & completion events from Tauri backend (StrictMode leak-safe).
   useEffect(() => {
@@ -853,15 +860,10 @@ export function App() {
   }, [pulse, showToast]);
 
   const openRoom = useCallback(async (room: Room) => {
-    const key = "room:" + room.id;
-    const epoch = historyEpochByBotRef.current[key];
     const reqId = ++selectReqRef.current;
     try {
-      const history = await loadRoomHistory(room.id);
+      await refreshRoomHistory(room.id);
       if (reqId !== selectReqRef.current) return;
-      if (epoch === historyEpochByBotRef.current[key]) {
-        setMessagesByBot((prev) => ({ ...prev, [key]: history }));
-      }
       setActiveRoom(room);
       setSearchQuery("");
     } catch (err) {
@@ -869,7 +871,7 @@ export function App() {
     } finally {
       if (reqId === selectReqRef.current) setLoading(false);
     }
-  }, [showToast]);
+  }, [refreshRoomHistory, showToast]);
 
   function requestRoom(room: Room) {
     if (inspectorDirty) setPendingNav({ type: "room", room });
