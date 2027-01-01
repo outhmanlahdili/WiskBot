@@ -47,6 +47,21 @@ pub(crate) async fn local_model(
     state: &AppState,
     config: BotConfig,
 ) -> Result<ProviderRequestConfig> {
+    verified_local_model(state, config, false).await
+}
+
+pub(crate) async fn local_vision_model(
+    state: &AppState,
+    config: BotConfig,
+) -> Result<ProviderRequestConfig> {
+    verified_local_model(state, config, true).await
+}
+
+async fn verified_local_model(
+    state: &AppState,
+    config: BotConfig,
+    require_vision: bool,
+) -> Result<ProviderRequestConfig> {
     let m = config.model;
     if !matches!(m.provider.as_str(), "ollama" | "lmstudio") {
         return Err(
@@ -64,14 +79,14 @@ pub(crate) async fn local_model(
             .local_base_url(&m.provider)
             .map_err(|e| e.to_string())?);
     let url = local_endpoint(&m.provider, &m.model_id, configured.as_deref())?;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Could not connect to the local model server.")?;
     if m.provider == "ollama" {
         // Ollama can proxy cloud models even from loopback. Require local metadata.
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| "Could not start a connection to Ollama.")?;
         let response = client
             .post(format!("{url}/api/show"))
             .json(&serde_json::json!({"model":m.model_id}))
@@ -96,6 +111,46 @@ pub(crate) async fn local_model(
             })
         {
             return Err("Choose a downloaded Ollama model.".into());
+        }
+        if require_vision
+            && !info["capabilities"].as_array().is_some_and(|capabilities| {
+                capabilities
+                    .iter()
+                    .any(|item| item.as_str() == Some("vision"))
+            })
+        {
+            return Err("Choose a downloaded Ollama model with vision support.".into());
+        }
+    }
+    if require_vision && m.provider == "lmstudio" {
+        let base = url.trim_end_matches('/');
+        let base = base.strip_suffix("/v1").unwrap_or(base);
+        let models: Value = client
+            .get(format!("{base}/api/v1/models"))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| "Could not verify the downloaded LM Studio model.")?
+            .json()
+            .await
+            .map_err(|_| "Could not read LM Studio model capabilities.")?;
+        let vision = models["models"].as_array().is_some_and(|models| {
+            models.iter().any(|model| {
+                model["type"].as_str() == Some("llm")
+                    && model["size_bytes"].as_u64().is_some_and(|size| size > 0)
+                    && model["capabilities"]["vision"].as_bool() == Some(true)
+                    && (model["key"].as_str() == Some(m.model_id.as_str())
+                        || model["loaded_instances"]
+                            .as_array()
+                            .is_some_and(|instances| {
+                                instances.iter().any(|instance| {
+                                    instance["id"].as_str() == Some(m.model_id.as_str())
+                                })
+                            }))
+            })
+        });
+        if !vision {
+            return Err("Choose a downloaded LM Studio model with vision support.".into());
         }
     }
     Ok(ProviderRequestConfig {

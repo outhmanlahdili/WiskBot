@@ -4638,6 +4638,7 @@ dependencies = [
  "chrono",
  "getrandom 0.3.4",
  "keyring",
+ "png",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
