@@ -211,6 +211,7 @@ export function App() {
   >({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [desktopPreviewOpen, setDesktopPreviewOpen] = useState(false);
 
   const [reloadVersion, setReloadVersion] = useState(0);
   const [configSyncVersion, setConfigSyncVersion] = useState(0);
@@ -247,6 +248,10 @@ export function App() {
   useEffect(() => {
     selectedBotIdRef.current = selectedBotId;
   }, [selectedBotId]);
+
+  useEffect(() => {
+    setDesktopPreviewOpen(false);
+  }, [thread]);
 
   useEffect(() => {
     streamingByBotRef.current = streamingByBot;
@@ -1891,6 +1896,9 @@ export function App() {
 
       <CenterWorkspace
         onOpenConnectors={() => openSettings("connectors")}
+        desktopPreviewOpen={desktopPreviewOpen}
+        onOpenDesktopPreview={() => setDesktopPreviewOpen(true)}
+        onCloseDesktopPreview={() => setDesktopPreviewOpen(false)}
         moodFor={moodFor}
         room={activeRoom}
         members={members}
@@ -1991,6 +1999,7 @@ export function App() {
           runtime={activeBot ? routineStatus[activeBot.id] : undefined}
           onRoutineControl={handleRoutineControl}
           onOpenConnectors={() => openSettings("connectors")}
+          onOpenDesktopPreview={() => setDesktopPreviewOpen(true)}
           onClose={handleToggleInspector}
           onTabChange={setInspectorTab}
           onDirtyChange={setInspectorDirty}

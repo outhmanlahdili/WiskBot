@@ -20,3 +20,14 @@ The computer is opt-in. Existing bots keep their current workspace behavior. Ena
 ## Verify on a Docker host
 
 Run `cargo test -p wiskbot-core docker_isolation_and_persistence -- --ignored` in a checkout with a Linux Docker engine. The test starts two temporary computers, checks isolation and persistence, then removes the containers and volumes it created.
+
+## Graphical Desktop (Computer Use)
+
+Each local bot can optionally enable **Graphical desktop (Computer Use)** under **Details → Computer** (`permissions.sandbox_desktop: true`).
+
+- **Isolated 1280×800 Linux Desktop:** Runs `wiskbot-desktop:v1` (built automatically from `crates/wiskbot-core/docker/desktop.Dockerfile`) with `Xvfb`, `XFCE4`, `x11vnc` (loopback-only + per-session password), `noVNC`, `xdotool`, `scrot`, and `Chromium`. Your Windows mouse, keyboard, and host files are never touched.
+- **Persistent Per-Bot Volumes:** Keeps `/work` (`wisk-<id>-<key>-work`) and `/home/wisk` (`wisk-desktop-<id>-<key>-home`) isolated per bot.
+- **Filtered HTTPS Egress Proxy:** Outbound browser traffic passes through an authenticated loopback CONNECT proxy that allows only public HTTPS on port 443, blocks localhost/LAN/private/link-local IPs, and enforces an optional comma-separated **Allowed HTTPS domains** list (`permissions.sandbox_allowed_domains`).
+- **Docked Live Preview & Take over:** Open **Live desktop** from the chat top bar or **Details → Computer**. The noVNC viewer runs `view_only=true` while the bot drives and switches to interactive mode (`view_only=false`) when you click **Take over**.
+- **Approvals & Auto-Pause:** Desktop tool calls require a vision-capable model (e.g. Gemini, GPT-4o/5, Claude, or Qwen-VL/LLaVA). You can **Approve once** or **Approve desktop session**. Login, 2FA, CAPTCHA, payment/checkout, and download screens automatically pause the bot and ask you to take over.
+- **Cleanup:** Deleting a bot or switching off desktop mode stops and cleans up its desktop container and proxy.

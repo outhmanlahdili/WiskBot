@@ -154,6 +154,15 @@ function toolMeta(tool: string, linuxSandbox = false): ToolMeta {
         contentKind: "code",
         scopeNote: "One action on this page",
       };
+    case "computer":
+      return {
+        label: "Desktop computer",
+        approveLabel: "Approve once",
+        submittingLabel: "Running…",
+        icon: Terminal,
+        contentKind: "code",
+        scopeNote: "Isolated Linux desktop · Filtered HTTPS",
+      };
     case "web_browse":
       return {
         label: "Browse webpage",
@@ -385,7 +394,11 @@ export function ApprovalCard({
   const riskLabel = isHigh ? "High impact" : isMedium ? "Medium impact" : "Read only";
   const riskTone = isHigh ? "high" : isMedium ? "medium" : "low";
   const sessionLabel =
-    request.tool === "list_dir" ? "Allow listing (session)" : "Allow reads (session)";
+    request.tool === "computer"
+      ? "Approve desktop session"
+      : request.tool === "list_dir"
+        ? "Allow listing (session)"
+        : "Allow reads (session)";
   const copyValue = body || request.arguments_preview;
   const modKey = isMacPlatform() ? "⌘" : "Ctrl";
   const effectiveContentKind =

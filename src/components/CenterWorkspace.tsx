@@ -78,6 +78,9 @@ import { RoomWorkflow } from "./RoomWorkflow";
 import { RoomHandoff } from "./RoomHandoff";
 import { ApprovalCard } from "./ApprovalCard";
 import { GitHubWorkflow } from "./GitHubWorkflow";
+import { listen } from "@tauri-apps/api/event";
+import { desktopStatus, isTauriRuntime } from "../api/bots";
+import { DesktopPreviewPanel } from "./DesktopPreviewPanel";
 import { BrowserControls } from "./BrowserControls";
 import type { MoodFor } from "./bot-avatar/moods";
 import { BotAvatar, type BotMood } from "./BotAvatar";
@@ -544,6 +547,9 @@ interface CenterWorkspaceProps {
   onOpenInspectorTab: (tab: InspectorTab) => void;
   onOpenWorkspaceSettings: () => void;
   onOpenPermissionsSettings: () => void;
+  desktopPreviewOpen?: boolean;
+  onOpenDesktopPreview?: () => void;
+  onCloseDesktopPreview?: () => void;
   onReact: ReactToMessage;
   onSendMessage: (content: string, handoffFrom?: string, workflowKey?: string) => Promise<boolean>;
   onStopGeneration: () => Promise<void>;
@@ -604,6 +610,9 @@ export function CenterWorkspace({
   onOpenInspectorTab,
   onOpenWorkspaceSettings,
   onOpenPermissionsSettings,
+  desktopPreviewOpen = false,
+  onOpenDesktopPreview,
+  onCloseDesktopPreview,
   onReact,
   onSendMessage,
   onStopGeneration,
@@ -621,6 +630,7 @@ export function CenterWorkspace({
   const [editingCustomModel, setEditingCustomModel] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [desktopExpanded, setDesktopExpanded] = useState(false);
   const [sendPulse, setSendPulse] = useState(0);
   const [greetPulse, setGreetPulse] = useState(false);
 
@@ -636,6 +646,33 @@ export function CenterWorkspace({
   const cancelCustomModelRef = useRef(false);
   const greetTimerRef = useRef<number | null>(null);
   const prevStreamingRef = useRef(false);
+
+  useEffect(() => {
+    setDesktopExpanded(false);
+    if (!bot || room || !isTauriRuntime()) return;
+    if (
+      bot.config?.execution_target !== "local" ||
+      !bot.config.permissions.sandbox ||
+      !bot.config.permissions.sandbox_desktop
+    ) {
+      return;
+    }
+    let live = true;
+    const stop = listen<string>("desktop-session", (event) => {
+      if (!live || event.payload !== bot.id) return;
+      void desktopStatus(bot.id)
+        .then((st) => {
+          if (live && (st.running || st.paused_reason)) {
+            onOpenDesktopPreview?.();
+          }
+        })
+        .catch(() => {});
+    });
+    return () => {
+      live = false;
+      void stop.then((unlisten) => unlisten());
+    };
+  }, [bot?.id, bot?.config?.execution_target, bot?.config?.permissions.sandbox, bot?.config?.permissions.sandbox_desktop, room, onOpenDesktopPreview]);
 
   useEffect(() => {
     setGreetPulse(false);
@@ -1345,6 +1382,33 @@ export function CenterWorkspace({
             </div>
           )}
 
+          {!room &&
+            bot?.config?.execution_target === "local" &&
+            bot.config.permissions.sandbox &&
+            bot.config.permissions.sandbox_desktop && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant={desktopPreviewOpen ? "secondary" : "ghost"}
+                    size="icon-sm"
+                    onClick={() =>
+                      desktopPreviewOpen
+                        ? onCloseDesktopPreview?.()
+                        : onOpenDesktopPreview?.()
+                    }
+                    aria-label={desktopPreviewOpen ? "Hide live desktop" : "Open live desktop"}
+                    aria-pressed={desktopPreviewOpen}
+                  >
+                    <Laptop aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {desktopPreviewOpen ? "Hide live desktop" : "Open live desktop"}
+                </TooltipContent>
+              </Tooltip>
+            )}
+
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -1366,6 +1430,8 @@ export function CenterWorkspace({
       </header>
       )}
 
+      <div className="center-pane__workspace-split">
+        <div className="center-pane__chat-col">
       {catchUpBanner}
       <div className="center-pane__stage">
         <div
@@ -1947,6 +2013,19 @@ export function CenterWorkspace({
             </Tooltip>
           </div>
         </div>
+      </div>
+        </div>
+        {!room && bot && desktopPreviewOpen && (
+          <DesktopPreviewPanel
+            botId={bot.id}
+            expanded={desktopExpanded}
+            onToggleExpand={() => setDesktopExpanded((prev) => !prev)}
+            onClose={() => {
+              setDesktopExpanded(false);
+              onCloseDesktopPreview?.();
+            }}
+          />
+        )}
       </div>
     </main>
   );

@@ -13,6 +13,7 @@ import type {
   DaemonConnectionSummary,
   DaemonHealthResponse,
   DaemonStatusResponse,
+  DesktopSessionStatus,
   LocalBrowserInfo,
   McpServerConfig,
   McpServerSummary,
@@ -470,4 +471,47 @@ export async function setMcpServerEnabled(
 
 export async function testMcpServer(serverId: string): Promise<McpServerTestResult> {
   return invoke<McpServerTestResult>("test_mcp_server", { serverId });
+}
+
+export async function desktopStatus(botId: string): Promise<DesktopSessionStatus> {
+  return invoke<DesktopSessionStatus>("desktop_status", { botId });
+}
+
+export async function desktopControl(
+  botId: string,
+  command: "start" | "stop" | "restart" | "take_over" | "hand_back",
+): Promise<DesktopSessionStatus> {
+  return invoke<DesktopSessionStatus>("desktop_control", { botId, command });
+}
+
+/** Matches `ModelSettings::supports_vision()` in `wiskbot-core/src/models.rs`. */
+export function modelSupportsVision(provider: string, modelId: string): boolean {
+  const p = provider.trim().toLowerCase();
+  const m = modelId.trim().toLowerCase();
+  if (!m) return false;
+  if (p === "google_ai_studio" && m.includes("gemini")) return true;
+  if (
+    /llava|qwen2(?:\.5)?-vl|qwen3-vl|llama-?3\.2-vision|gemma-?3|minicpm-v|pixtral|moondream|internvl|bakllava|vision|-vl/.test(
+      m,
+    )
+  ) {
+    return true;
+  }
+  return (
+    m.startsWith("gpt-4o") ||
+    m.startsWith("gpt-4.1") ||
+    m.startsWith("gpt-5") ||
+    m.startsWith("chatgpt-4o") ||
+    m.startsWith("o3") ||
+    m.startsWith("o4") ||
+    m.startsWith("claude-3") ||
+    m.startsWith("claude-4") ||
+    m.startsWith("claude-sonnet") ||
+    m.startsWith("claude-opus") ||
+    m.startsWith("claude-haiku") ||
+    m.includes("grok-2-vision") ||
+    m.includes("grok-3") ||
+    m.includes("grok-4") ||
+    m.includes("gemini-")
+  );
 }

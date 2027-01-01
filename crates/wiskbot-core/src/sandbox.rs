@@ -108,7 +108,7 @@ fn error(msg: impl Into<String>) -> CoreError {
 }
 
 // Never adopt a previous bot's computer just because the same ID was reused.
-fn identity(data: &Path, bot: &str, create: bool) -> Result<Option<String>, CoreError> {
+pub(crate) fn identity(data: &Path, bot: &str, create: bool) -> Result<Option<String>, CoreError> {
     validate_bot_id(bot)?;
     let path = data.join("bots").join(bot).join("sandbox.id");
     let key = match fs::read_to_string(&path) {
@@ -154,7 +154,7 @@ async fn docker(args: &[&str], input: &[u8], seconds: u64) -> Result<String, Cor
     docker_with_limit(args, input, seconds, LIMIT).await
 }
 
-async fn docker_with_limit(
+pub(crate) async fn docker_with_limit(
     args: &[&str],
     input: &[u8],
     seconds: u64,
@@ -626,6 +626,11 @@ pub async fn remove_bot_resources(
         }
         Err(e) => return Err(e),
     };
+
+    // Best-effort cleanup of the optional graphical desktop container & /home/wisk volume.
+    if let Err(err) = crate::desktop_sandbox::remove_desktop_resources(data_dir, bot_id).await {
+        eprintln!("Could not confirm desktop sandbox cleanup for {bot_id}: {err}");
+    }
 
     Ok(SandboxRemovalReport {
         bot_id: bot_id.to_string(),

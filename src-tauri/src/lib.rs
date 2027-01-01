@@ -1,5 +1,6 @@
 mod commands;
 mod connectors;
+mod desktop;
 mod github;
 mod initiative;
 mod interactive;
@@ -123,9 +124,12 @@ pub fn run() {
         })
         .on_window_event(tray::on_window_event)
         .manage(interactive::Sessions::default())
+        .manage(desktop::DesktopSessions::default())
         .invoke_handler({
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             interactive::browser_control,
+            desktop::desktop_status,
+            desktop::desktop_control,
             sandbox::sandbox_control,
             sandbox::sandbox_list_files,
             sandbox::sandbox_read_file,
@@ -259,6 +263,7 @@ pub fn run() {
                 tauri::async_runtime::block_on(scheduler.drain(std::time::Duration::from_secs(3)));
                 let mcp_manager = &app.state::<AppState>().mcp_manager;
                 tauri::async_runtime::block_on(mcp_manager.stop_all());
+                tauri::async_runtime::block_on(desktop::stop_all(app));
             }
         });
 }

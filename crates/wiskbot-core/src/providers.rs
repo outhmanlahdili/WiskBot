@@ -241,6 +241,12 @@ static SHARED_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 static LOOPBACK_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderImage {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderMessage {
     pub role: ChatRole,
     pub content: String,
@@ -250,6 +256,8 @@ pub struct ProviderMessage {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ProviderImage>,
 }
 
 impl ProviderMessage {
@@ -260,6 +268,7 @@ impl ProviderMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             tool_name: None,
+            images: Vec::new(),
         }
     }
 
@@ -270,6 +279,7 @@ impl ProviderMessage {
             tool_calls,
             tool_call_id: None,
             tool_name: None,
+            images: Vec::new(),
         }
     }
 
@@ -280,6 +290,23 @@ impl ProviderMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id),
             tool_name: Some(tool_name),
+            images: Vec::new(),
+        }
+    }
+
+    pub fn tool_result_with_images(
+        tool_call_id: String,
+        tool_name: String,
+        content: String,
+        images: Vec<ProviderImage>,
+    ) -> Self {
+        Self {
+            role: ChatRole::User,
+            content,
+            tool_calls: Vec::new(),
+            tool_call_id: Some(tool_call_id),
+            tool_name: Some(tool_name),
+            images,
         }
     }
 }
@@ -1508,13 +1535,29 @@ fn is_tools_unsupported_400(err: &CoreError) -> bool {
     }
 }
 
-fn serialize_openai_message(m: &ProviderMessage) -> serde_json::Value {
+fn serialize_openai_messages(m: &ProviderMessage) -> Vec<serde_json::Value> {
     if let Some(call_id) = m.tool_call_id.as_deref() {
-        return json!({
+        let mut out = vec![json!({
             "role": "tool",
             "tool_call_id": call_id,
             "content": m.content,
-        });
+        })];
+        if !m.images.is_empty() {
+            let mut parts = vec![json!({
+                "type": "text",
+                "text": "Latest desktop screenshot attached for visual inspection."
+            })];
+            for img in &m.images {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:{};base64,{}", img.mime_type, img.data_base64)
+                    }
+                }));
+            }
+            out.push(json!({ "role": "user", "content": parts }));
+        }
+        return out;
     }
     if m.role == ChatRole::Assistant && !m.tool_calls.is_empty() {
         let calls: Vec<serde_json::Value> = m
@@ -1535,21 +1578,30 @@ fn serialize_openai_message(m: &ProviderMessage) -> serde_json::Value {
                 })
             })
             .collect();
-        return json!({
+        return vec![json!({
             "role": "assistant",
             "content": if m.content.is_empty() { serde_json::Value::Null } else { json!(m.content) },
             "tool_calls": calls,
-        });
+        })];
     }
-    json!({ "role": role_str(m.role), "content": m.content })
+    vec![json!({ "role": role_str(m.role), "content": m.content })]
 }
 
-fn serialize_ollama_message(m: &ProviderMessage) -> serde_json::Value {
+fn serialize_ollama_messages(m: &ProviderMessage) -> Vec<serde_json::Value> {
     if m.tool_call_id.is_some() {
-        return json!({
+        let mut out = vec![json!({
             "role": "tool",
             "content": m.content,
-        });
+        })];
+        if !m.images.is_empty() {
+            let imgs: Vec<&str> = m.images.iter().map(|i| i.data_base64.as_str()).collect();
+            out.push(json!({
+                "role": "user",
+                "content": "Latest desktop screenshot attached for visual inspection.",
+                "images": imgs,
+            }));
+        }
+        return out;
     }
     if m.role == ChatRole::Assistant && !m.tool_calls.is_empty() {
         let calls: Vec<serde_json::Value> = m
@@ -1564,13 +1616,13 @@ fn serialize_ollama_message(m: &ProviderMessage) -> serde_json::Value {
                 })
             })
             .collect();
-        return json!({
+        return vec![json!({
             "role": "assistant",
             "content": m.content,
             "tool_calls": calls,
-        });
+        })];
     }
-    json!({ "role": role_str(m.role), "content": m.content })
+    vec![json!({ "role": role_str(m.role), "content": m.content })]
 }
 
 async fn stream_ollama<F>(
@@ -1587,7 +1639,7 @@ where
 {
     let url = format!("{base_url}/api/chat");
     let payload_messages: Vec<serde_json::Value> =
-        messages.iter().map(serialize_ollama_message).collect();
+        messages.iter().flat_map(serialize_ollama_messages).collect();
 
     let mut body = json!({
         "model": cfg.model_id,
@@ -1652,7 +1704,7 @@ where
 {
     let url = format!("{base_url}/chat/completions");
     let payload_messages: Vec<serde_json::Value> =
-        messages.iter().map(serialize_openai_message).collect();
+        messages.iter().flat_map(serialize_openai_messages).collect();
 
     let mut body = build_openai_compat_body(cfg, payload_messages);
     if !tools.is_empty() {
@@ -1746,15 +1798,21 @@ where
             ChatRole::User | ChatRole::Assistant => {
                 let (role, mut parts) = if msg.tool_call_id.is_some() {
                     let fname = msg.tool_name.as_deref().unwrap_or("tool");
-                    (
-                        "user",
-                        vec![json!({
-                            "functionResponse": {
-                                "name": fname,
-                                "response": { "result": msg.content }
+                    let mut p = vec![json!({
+                        "functionResponse": {
+                            "name": fname,
+                            "response": { "result": msg.content }
+                        }
+                    })];
+                    for img in &msg.images {
+                        p.push(json!({
+                            "inlineData": {
+                                "mimeType": img.mime_type,
+                                "data": img.data_base64
                             }
-                        })],
-                    )
+                        }));
+                    }
+                    ("user", p)
                 } else if msg.role == ChatRole::Assistant && !msg.tool_calls.is_empty() {
                     let mut p = Vec::new();
                     if !msg.content.is_empty() {
@@ -1909,12 +1967,28 @@ where
             }
             ChatRole::User | ChatRole::Assistant => {
                 let (role, mut blocks) = if let Some(call_id) = msg.tool_call_id.as_deref() {
+                    let content_val = if msg.images.is_empty() {
+                        json!(msg.content)
+                    } else {
+                        let mut inner = vec![json!({ "type": "text", "text": msg.content })];
+                        for img in &msg.images {
+                            inner.push(json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": img.mime_type,
+                                    "data": img.data_base64
+                                }
+                            }));
+                        }
+                        serde_json::Value::Array(inner)
+                    };
                     (
                         "user",
                         vec![json!({
                             "type": "tool_result",
                             "tool_use_id": call_id,
-                            "content": msg.content,
+                            "content": content_val,
                         })],
                     )
                 } else if msg.role == ChatRole::Assistant && !msg.tool_calls.is_empty() {
@@ -3184,5 +3258,31 @@ mod tests {
         assert!(params["properties"]["target"].get("maximum").is_none());
         assert_eq!(params["properties"]["title"]["type"], "string");
         assert_eq!(params["properties"]["title"]["description"], "Page title");
+    }
+
+    #[test]
+    fn multimodal_tool_result_serializes_for_openai_and_ollama() {
+        let msg = ProviderMessage::tool_result_with_images(
+            "call_1".into(),
+            "computer".into(),
+            "Screenshot captured".into(),
+            vec![ProviderImage {
+                mime_type: "image/png".into(),
+                data_base64: "iVBORw0KGgo=".into(),
+            }],
+        );
+        let oa = serialize_openai_messages(&msg);
+        assert_eq!(oa.len(), 2);
+        assert_eq!(oa[0]["role"], "tool");
+        assert_eq!(oa[1]["role"], "user");
+        assert_eq!(
+            oa[1]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+
+        let ol = serialize_ollama_messages(&msg);
+        assert_eq!(ol.len(), 2);
+        assert_eq!(ol[0]["role"], "tool");
+        assert_eq!(ol[1]["images"][0], "iVBORw0KGgo=");
     }
 }

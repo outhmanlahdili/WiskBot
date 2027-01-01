@@ -88,6 +88,8 @@ export function formatActivityTarget(tool: string, preview: string): string | un
       return parseFirstLine(trimmed, /^Query:\s*(.+)$/i);
     case "browser":
       return trimmed.replace(/^Browser /, "");
+    case "computer":
+      return trimmed;
     case "web_browse":
     case "web_fetch": {
       const url = parseFirstLine(trimmed, /^URL:\s*(.+)$/i);
@@ -153,6 +155,8 @@ export function describeActiveTool(tool: string, preview: string): ActiveToolDis
     case "browser":
     case "web_browse":
       return { verb: "Browsing page", target, icon: Search };
+    case "computer":
+      return { verb: "Using desktop", target, icon: Terminal };
     case "web_fetch":
       return { verb: "Fetching page", target, icon: FileText };
     case "read_file":

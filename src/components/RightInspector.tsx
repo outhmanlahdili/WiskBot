@@ -144,6 +144,7 @@ interface RightInspectorProps {
   onRoutineControl: (botId: string, routineId?: string) => Promise<void>;
   onClose: () => void;
   onOpenConnectors: () => void;
+  onOpenDesktopPreview?: () => void;
   onTabChange: (tab: InspectorTab) => void;
   onDirtyChange: (dirty: boolean) => void;
   onSaveConfig: (botId: string, update: UpdateBotConfigRequest) => Promise<boolean>;
@@ -174,6 +175,7 @@ export function RightInspector({
   onRoutineControl,
   onClose,
   onOpenConnectors,
+  onOpenDesktopPreview,
   onTabChange,
   onDirtyChange,
   onSaveConfig,
@@ -199,6 +201,8 @@ export function RightInspector({
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("low");
   const [allowedRoot, setAllowedRoot] = useState("");
   const [sandbox, setSandbox] = useState(false);
+  const [sandboxDesktop, setSandboxDesktop] = useState(false);
+  const [sandboxAllowedDomains, setSandboxAllowedDomains] = useState("");
   const [readFiles, setReadFiles] = useState(true);
   const [writeFilesMode, setWriteFilesMode] = useState<PermissionMode>("ask");
   const [shellExecMode, setShellExecMode] = useState<PermissionMode>("ask");
@@ -300,6 +304,8 @@ export function RightInspector({
     setReasoningEffort(cfg?.model.reasoning_effort ?? "low");
     setAllowedRoot(cfg?.permissions.allowed_root ?? "");
     setSandbox(Boolean(cfg?.permissions.sandbox));
+    setSandboxDesktop(Boolean(cfg?.permissions.sandbox_desktop));
+    setSandboxAllowedDomains((cfg?.permissions.sandbox_allowed_domains ?? []).join(", "));
     setReadFiles(cfg?.permissions.read_files ?? true);
     setWriteFilesMode(cfg?.permissions.write_files === "deny" ? "deny" : "ask");
     setShellExecMode(cfg?.permissions.shell_exec === "deny" ? "deny" : "ask");
@@ -409,6 +415,9 @@ export function RightInspector({
       reasoningEffort !== (cfg.model.reasoning_effort ?? "low") ||
       allowedRoot !== (cfg.permissions.allowed_root ?? "") ||
       sandbox !== Boolean(cfg.permissions.sandbox) ||
+      sandboxDesktop !== Boolean(cfg.permissions.sandbox_desktop) ||
+      sandboxAllowedDomains.trim() !==
+        (cfg.permissions.sandbox_allowed_domains ?? []).join(", ").trim() ||
       readFiles !== cfg.permissions.read_files ||
       writeFilesMode !== (cfg.permissions.write_files === "deny" ? "deny" : "ask") ||
       shellExecMode !== (cfg.permissions.shell_exec === "deny" ? "deny" : "ask") ||
@@ -432,6 +441,8 @@ export function RightInspector({
     reasoningEffort,
     allowedRoot,
     sandbox,
+    sandboxDesktop,
+    sandboxAllowedDomains,
     readFiles,
     writeFilesMode,
     shellExecMode,
@@ -549,6 +560,11 @@ export function RightInspector({
         ...bot.config.permissions,
         allowed_root: allowedRoot.trim() ? allowedRoot.trim() : null,
         sandbox,
+        sandbox_desktop: sandbox && executionTarget === "local" ? sandboxDesktop : false,
+        sandbox_allowed_domains: sandboxAllowedDomains
+          .split(",")
+          .map((d) => d.trim())
+          .filter(Boolean),
         read_files: readFiles,
         write_files: writeFilesMode,
         shell_exec: shellExecMode,
@@ -1284,6 +1300,12 @@ export function RightInspector({
                   botId={bot.id}
                   sandbox={sandbox}
                   savedSandbox={Boolean(bot.config.permissions.sandbox)}
+                  sandboxDesktop={sandboxDesktop}
+                  savedSandboxDesktop={Boolean(bot.config.permissions.sandbox_desktop)}
+                  sandboxAllowedDomains={sandboxAllowedDomains}
+                  savedSandboxAllowedDomains={(bot.config.permissions.sandbox_allowed_domains ?? []).join(", ")}
+                  provider={provider}
+                  modelId={modelId}
                   executionTarget={executionTarget}
                   savedExecutionTarget={bot.config.execution_target}
                   daemonOnline={daemonStatus?.online}
@@ -1291,7 +1313,10 @@ export function RightInspector({
                   configSyncVersion={configSyncVersion}
                   disabled={busy}
                   onSandboxChange={setSandbox}
+                  onSandboxDesktopChange={setSandboxDesktop}
+                  onSandboxAllowedDomainsChange={setSandboxAllowedDomains}
                   onExecutionTargetChange={setExecutionTarget}
+                  onOpenDesktopPreview={onOpenDesktopPreview}
                 />
               </div>
 

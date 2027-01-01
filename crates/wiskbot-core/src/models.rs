@@ -190,6 +190,51 @@ impl ModelSettings {
     pub fn capability_profile(&self) -> ModelCapabilityProfile {
         ModelCapabilityProfile::for_model(&self.provider, &self.model_id, self.context_window)
     }
+
+    /// Best-effort heuristic for whether the configured model accepts screenshot images.
+    pub fn supports_vision(&self) -> bool {
+        let p = self.provider.trim().to_ascii_lowercase();
+        let m = self.model_id.trim().to_ascii_lowercase();
+        if m.is_empty() {
+            return false;
+        }
+        if p == "google_ai_studio" && m.contains("gemini") {
+            return true;
+        }
+        if m.contains("llava")
+            || m.contains("qwen2-vl")
+            || m.contains("qwen2.5-vl")
+            || m.contains("qwen3-vl")
+            || m.contains("llama3.2-vision")
+            || m.contains("llama-3.2-vision")
+            || m.contains("gemma3")
+            || m.contains("gemma-3")
+            || m.contains("minicpm-v")
+            || m.contains("pixtral")
+            || m.contains("moondream")
+            || m.contains("internvl")
+            || m.contains("bakllava")
+            || m.contains("vision")
+            || m.contains("-vl")
+        {
+            return true;
+        }
+        m.starts_with("gpt-4o")
+            || m.starts_with("gpt-4.1")
+            || m.starts_with("gpt-5")
+            || m.starts_with("chatgpt-4o")
+            || m.starts_with("o3")
+            || m.starts_with("o4")
+            || m.starts_with("claude-3")
+            || m.starts_with("claude-4")
+            || m.starts_with("claude-sonnet")
+            || m.starts_with("claude-opus")
+            || m.starts_with("claude-haiku")
+            || m.contains("grok-2-vision")
+            || m.contains("grok-3")
+            || m.contains("grok-4")
+            || m.contains("gemini-")
+    }
 }
 
 impl Default for ModelSettings {
@@ -209,6 +254,10 @@ impl Default for ModelSettings {
 pub struct ToolPermissions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox_desktop: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_allowed_domains: Vec<String>,
     #[serde(default)]
     pub allowed_root: Option<String>,
     #[serde(default = "default_true")]
@@ -227,6 +276,8 @@ impl Default for ToolPermissions {
     fn default() -> Self {
         Self {
             sandbox: false,
+            sandbox_desktop: false,
+            sandbox_allowed_domains: Vec::new(),
             allowed_root: None,
             read_files: true,
             write_files: PermissionMode::Ask,
@@ -452,5 +503,31 @@ mod tests {
             ModelCapabilityProfile::for_model("openai", "gpt-5.4-mini", 65536).tier,
             ModelCapabilityTier::Frontier
         );
+    }
+
+    #[test]
+    fn desktop_permissions_default_backwards_compatible_and_vision_detection() {
+        let perms: ToolPermissions =
+            serde_json::from_str(r#"{"read_files":true,"network":true}"#).unwrap();
+        assert!(!perms.sandbox);
+        assert!(!perms.sandbox_desktop);
+        assert!(perms.sandbox_allowed_domains.is_empty());
+
+        let mut m = ModelSettings::default();
+        m.provider = "google_ai_studio".into();
+        m.model_id = "gemini-2.5-flash".into();
+        assert!(m.supports_vision());
+        m.provider = "anthropic".into();
+        m.model_id = "claude-sonnet-4-5-20250929".into();
+        assert!(m.supports_vision());
+        m.provider = "openai".into();
+        m.model_id = "gpt-4o".into();
+        assert!(m.supports_vision());
+        m.provider = "ollama".into();
+        m.model_id = "qwen2.5-vl:7b".into();
+        assert!(m.supports_vision());
+        m.provider = "ollama".into();
+        m.model_id = "llama3.2:3b".into();
+        assert!(!m.supports_vision());
     }
 }

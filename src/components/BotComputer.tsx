@@ -20,6 +20,7 @@ import {
 import {
   formatBackendError,
   isTauriRuntime,
+  modelSupportsVision,
   sandboxControl,
   sandboxExportFile,
   sandboxListFiles,
@@ -45,6 +46,12 @@ interface BotComputerProps {
   botId: string;
   sandbox: boolean;
   savedSandbox: boolean;
+  sandboxDesktop: boolean;
+  savedSandboxDesktop: boolean;
+  sandboxAllowedDomains: string;
+  savedSandboxAllowedDomains: string;
+  provider: string;
+  modelId: string;
   executionTarget: ExecutionTarget;
   savedExecutionTarget: ExecutionTarget;
   daemonOnline?: boolean;
@@ -52,7 +59,10 @@ interface BotComputerProps {
   configSyncVersion: number;
   disabled?: boolean;
   onSandboxChange: (enabled: boolean) => void;
+  onSandboxDesktopChange: (enabled: boolean) => void;
+  onSandboxAllowedDomainsChange: (raw: string) => void;
   onExecutionTargetChange: (target: ExecutionTarget) => void;
+  onOpenDesktopPreview?: () => void;
 }
 
 function normalizeStatus(raw: string): string {
@@ -199,6 +209,12 @@ export function BotComputer({
   botId,
   sandbox,
   savedSandbox,
+  sandboxDesktop,
+  savedSandboxDesktop,
+  sandboxAllowedDomains,
+  savedSandboxAllowedDomains,
+  provider,
+  modelId,
   executionTarget,
   savedExecutionTarget,
   daemonOnline,
@@ -206,7 +222,10 @@ export function BotComputer({
   configSyncVersion,
   disabled = false,
   onSandboxChange,
+  onSandboxDesktopChange,
+  onSandboxAllowedDomainsChange,
   onExecutionTargetChange,
+  onOpenDesktopPreview,
 }: BotComputerProps) {
   const [status, setStatus] = useState<string | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
@@ -225,8 +244,14 @@ export function BotComputer({
   const filesReqRef = useRef(0);
 
   const inTauri = isTauriRuntime();
-  const needsSave = sandbox !== savedSandbox || (sandbox && executionTarget !== savedExecutionTarget);
+  const needsSave =
+    sandbox !== savedSandbox ||
+    (sandbox &&
+      (executionTarget !== savedExecutionTarget ||
+        sandboxDesktop !== savedSandboxDesktop ||
+        sandboxAllowedDomains.trim() !== savedSandboxAllowedDomains.trim()));
   const activeSaved = savedSandbox && sandbox && executionTarget === savedExecutionTarget;
+  const visionSupported = modelSupportsVision(provider, modelId);
   const remoteOffline = activeSaved && savedExecutionTarget === "remote" && daemonOnline === false;
   const canControl = inTauri && activeSaved && !disabled;
 
@@ -489,6 +514,72 @@ export function BotComputer({
                 "Sync the bot to the daemon before starting. Offline remote hosts never fall back to this PC."}
             </span>
           </div>
+
+          {executionTarget === "local" && (
+            <div className="field bot-computer__desktop-cfg">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="field__label">Graphical desktop (Computer Use)</span>
+                  <span className="field__hint block">
+                    1280×800 XFCE + Chromium with live preview &amp; Take over.
+                  </span>
+                </div>
+                <Switch
+                  id="bot-sandbox-desktop-toggle"
+                  size="sm"
+                  aria-label="Enable graphical desktop computer use"
+                  checked={sandboxDesktop}
+                  disabled={disabled}
+                  onChange={(e) => onSandboxDesktopChange(e.target.checked)}
+                />
+              </div>
+
+              {sandboxDesktop && (
+                <>
+                  <div className="field mt-2">
+                    <label className="field__label" htmlFor="bot-sandbox-domains">
+                      Allowed HTTPS domains (optional)
+                    </label>
+                    <input
+                      id="bot-sandbox-domains"
+                      type="text"
+                      className="input input--sm"
+                      placeholder="All public HTTPS (or e.g. github.com, *.wikipedia.org)"
+                      value={sandboxAllowedDomains}
+                      disabled={disabled}
+                      onChange={(e) => onSandboxAllowedDomainsChange(e.target.value)}
+                    />
+                    <span className="field__hint">
+                      Comma-separated. Leave blank to allow any public HTTPS site (LAN &amp; localhost are always blocked).
+                    </span>
+                  </div>
+
+                  {!visionSupported && (
+                    <div className="bot-computer__notice" role="status">
+                      <AlertTriangle size={13} strokeWidth={1.5} aria-hidden="true" />
+                      <span>
+                        Active model <strong>{modelId || "unknown"}</strong> may not support vision screenshots. Switch to Gemini, GPT-4o/5, Claude, or Qwen-VL/LLaVA.
+                      </span>
+                    </div>
+                  )}
+
+                  {activeSaved && savedSandboxDesktop && onOpenDesktopPreview && (
+                    <div className="mt-1">
+                      <ActionButton
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        icon={<Laptop size={12} strokeWidth={1.5} />}
+                        onClick={onOpenDesktopPreview}
+                      >
+                        Open live desktop
+                      </ActionButton>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {remoteOffline && (
             <div className="bot-computer__notice" role="alert">

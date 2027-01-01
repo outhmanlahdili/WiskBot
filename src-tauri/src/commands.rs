@@ -381,8 +381,9 @@ pub async fn create_bot(
 
 #[tauri::command]
 pub async fn update_bot_config(
+    app: AppHandle,
     bot_id: String,
-    update: UpdateBotConfigRequest,
+    mut update: UpdateBotConfigRequest,
     state: State<'_, AppState>,
 ) -> Result<BotDetails, ErrorPayload> {
     let data_dir = state.data_dir.clone();
@@ -402,6 +403,23 @@ pub async fn update_bot_config(
         .map_err(ErrorPayload::from)?;
     }
 
+    update.permissions.sandbox_allowed_domains =
+        wiskbot_core::egress_proxy::normalize_domain_list(&update.permissions.sandbox_allowed_domains)
+            .map_err(ErrorPayload::from)?;
+    let should_stop_desktop = {
+        let disable_desktop = !update.permissions.sandbox
+            || !update.permissions.sandbox_desktop
+            || update.execution_target != wiskbot_core::ExecutionTarget::Local;
+        let sessions = app.state::<crate::desktop::DesktopSessions>();
+        let guard = sessions.lock().await;
+        match guard.get(&bot_id) {
+            Some(s) => disable_desktop || s.allowed_domains != update.permissions.sandbox_allowed_domains,
+            None => false,
+        }
+    };
+    if should_stop_desktop {
+        crate::desktop::stop_session(&app, &bot_id).await;
+    }
     crate::sandbox::stop_previous(&state, &bot_id, update.permissions.sandbox.then_some(update.execution_target)).await;
     with_store(Arc::clone(&state.store), move |store| {
         store
@@ -467,6 +485,7 @@ pub async fn delete_bot(app: tauri::AppHandle, bot_id: String, state: State<'_, 
         ).into());
     }
     crate::interactive::close(&app, &bot_id).await;
+    crate::desktop::stop_session(&app, &bot_id).await;
     let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
     crate::sandbox::remove_bot_resources(&state, &bot_id).await;
     if let Ok(mut guard) = state.session_allowed_reads.lock() {
@@ -1593,6 +1612,9 @@ pub async fn send_chat_message(
                                 perms.update_memory = wiskbot_core::PermissionMode::Deny;
                             }
                             let mut specs = builtin_tool_specs_for_profile(&perms, capability_profile);
+                            if in_room || c.execution_target != wiskbot_core::ExecutionTarget::Local {
+                                specs.retain(|s| s.name != "computer");
+                            }
                             if !in_room && perms.network && c.execution_target == wiskbot_core::ExecutionTarget::Local {
                                 specs.push(wiskbot_core::browser::BrowserAction::spec());
                             }
@@ -1995,7 +2017,12 @@ pub async fn send_chat_message(
                         let (ticket, browser_policy) = crate::interactive::review(
                             &app, &bot_id_bg, room_turn.is_some(), &call,
                         ).await;
+                        let desktop_policy = crate::desktop::review(
+                            &app, &bot_id_bg, room_turn.is_some(), &call,
+                        ).await;
                         let verdict = if let Some(policy) = browser_policy {
+                            policy
+                        } else if let Some(policy) = desktop_policy {
                             policy
                         } else if call.is_connector_tool() {
                             crate::connectors::check_connector_tool_policy(
@@ -2243,6 +2270,11 @@ pub async fn send_chat_message(
                                         ApprovalOutcome::Denied
                                     }
                                     Ok(ApprovalDecision::AllowSession) if ticket.is_some() || !allow_session_option => ApprovalOutcome::Denied,
+                                    Ok(ApprovalDecision::AllowSession)
+                                        if matches!(&call, ToolCall::Computer(_)) =>
+                                    {
+                                        ApprovalOutcome::AllowedSession
+                                    }
                                     Ok(ApprovalDecision::AllowSession) if call.is_read_only() => {
                                         if let Ok(mut s) = session_reads_bg.lock() {
                                             s.insert(bot_id_bg.clone());
@@ -2370,6 +2402,14 @@ pub async fn send_chat_message(
                             PolicyVerdict::Deny { reason: "Execution environment changed. Send the request again.".into() }
                         } else if ticket.is_some() {
                             crate::interactive::recheck(latest_perms.network)
+                        } else if matches!(&call, ToolCall::Computer(_)) {
+                            match crate::desktop::review(&app, &bot_id_bg, room_turn.is_some(), &call).await {
+                                Some(PolicyVerdict::Deny { reason }) => PolicyVerdict::Deny { reason },
+                                Some(_) => PolicyVerdict::AutoAllow,
+                                None => PolicyVerdict::Deny {
+                                    reason: "Desktop computer unavailable.".into(),
+                                },
+                            }
                         } else if call.is_connector_tool() {
                             if latest_model != started_model {
                                 PolicyVerdict::Deny {
@@ -2448,8 +2488,25 @@ pub async fn send_chat_message(
                             },
                         );
 
+                        let mut tool_images: Vec<wiskbot_core::ProviderImage> = Vec::new();
                         let exec_res = if let Some(ticket) = ticket {
                             ticket.execute(&app, &bot_id_bg, outcome).await
+                        } else if let ToolCall::Computer(action) = &call {
+                            match crate::desktop::execute_desktop_tool(
+                                &app,
+                                &bot_id_bg,
+                                action,
+                                outcome,
+                                cancel_token.clone(),
+                            )
+                            .await
+                            {
+                                Ok((text, imgs)) => {
+                                    tool_images = imgs;
+                                    Ok(text)
+                                }
+                                Err(e) => Err(e),
+                            }
                         } else if call.is_connector_tool() {
                             crate::connectors::execute_connector_tool(
                                 &app.state::<AppState>(),
@@ -2648,14 +2705,25 @@ pub async fn send_chat_message(
                             },
                         );
 
-                        conversation_messages.push(ProviderMessage::tool_result(
+                        conversation_messages.push(ProviderMessage::tool_result_with_images(
                             native.id,
                             result_tool_name,
                             format!(
                                 "[{}] {model_output_text}",
                                 if ok { "success" } else { "error" }
                             ),
+                            tool_images,
                         ));
+                        // Keep at most the 2 most recent screenshot attachments in context.
+                        let mut kept_images = 0usize;
+                        for msg in conversation_messages.iter_mut().rev() {
+                            if !msg.images.is_empty() {
+                                kept_images += 1;
+                                if kept_images > 2 {
+                                    msg.images.clear();
+                                }
+                            }
+                        }
                     }
 
                     if aborted {

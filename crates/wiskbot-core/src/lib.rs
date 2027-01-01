@@ -7,8 +7,11 @@ mod runner;
 pub mod approvals;
 pub mod audit;
 pub mod browser;
+pub mod computer;
 pub mod context;
 pub mod daemon;
+pub mod desktop_sandbox;
+pub mod egress_proxy;
 pub mod error;
 pub mod history;
 pub mod mcp;
@@ -30,6 +33,7 @@ pub use approvals::{
 };
 pub use audit::{AuditEntry, AUDIT_FILE};
 pub use browser::{detect_local_browser, execute_web_browse, LocalBrowserInfo};
+pub use computer::{ComputerAction, DESKTOP_HEIGHT, DESKTOP_WIDTH};
 pub use context::{
     build_system_prompt, compute_context_budget, estimate_tokens, prepare_chat, prepare_context_messages,
     ContextBudget, PreparedContext,
@@ -76,7 +80,7 @@ pub use providers::{
     env_api_key_for_provider, is_builtin_provider, official_host_for_provider,
     provider_requires_api_key, resolve_and_validate_provider_url, stream_chat,
     stream_chat_turn, stream_chat_with_events, BuiltinProviderSpec, ProviderApiFormat,
-    ProviderCategory, ProviderHealth, ProviderMessage, ProviderRequestConfig, StreamDelta,
+    ProviderCategory, ProviderHealth, ProviderImage, ProviderMessage, ProviderRequestConfig, StreamDelta,
     StreamResult, KNOWN_PROVIDERS,
 };
 pub use schedule::{

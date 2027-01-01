@@ -436,6 +436,7 @@ pub enum ToolCall {
         max_chars: Option<usize>,
     },
     Browser(crate::browser::BrowserAction),
+    Computer(crate::computer::ComputerAction),
     WebBrowse {
         url: String,
         #[serde(default)]
@@ -603,6 +604,7 @@ fn strip_builtin_tool_namespace(name: &str) -> &str {
                 | "web_fetch"
                 | "browser"
                 | "web_browse"
+                | "computer"
                 | "mcp_call"
                 | "update_plan"
                 | "github_list_issues"
@@ -679,6 +681,7 @@ impl ToolCall {
             ToolCall::WebSearch { .. } => "web_search",
             ToolCall::WebFetch { .. } => "web_fetch",
             ToolCall::Browser(_) => "browser",
+            ToolCall::Computer(_) => "computer",
             ToolCall::WebBrowse { .. } => "web_browse",
             ToolCall::McpCall { .. } => "mcp_call",
             ToolCall::UpdatePlan { .. } => "update_plan",
@@ -727,7 +730,7 @@ impl ToolCall {
             | ToolCall::CalendarListEvents { .. }
             | ToolCall::GmailListMessages { .. }
             | ToolCall::GmailReadMessage { .. } => ToolRiskLevel::Low,
-            ToolCall::Browser(_) => ToolRiskLevel::High,
+            ToolCall::Browser(_) | ToolCall::Computer(_) => ToolRiskLevel::High,
             ToolCall::UpdateMemory { mode, .. } if mode == "replace" => ToolRiskLevel::High,
             ToolCall::UpdateMemory { .. } => ToolRiskLevel::Medium,
             ToolCall::WriteFile { .. }
@@ -979,6 +982,7 @@ impl ToolCall {
                 Ok(())
             }
             ToolCall::Browser(action) => action.validate(),
+            ToolCall::Computer(action) => action.validate(),
             ToolCall::WebFetch { url, .. } => {
                 crate::web::validate_public_web_url(url)?;
                 Ok(())
@@ -1300,6 +1304,7 @@ impl ToolCall {
             ToolCall::WebSearch { query, .. } => format!("Query: {query}"),
             ToolCall::WebFetch { url, .. } => format!("URL: {url}"),
             ToolCall::Browser(action) => format!("Browser {}", action.name()),
+            ToolCall::Computer(action) => action.arguments_preview(),
             ToolCall::WebBrowse { url, .. } => format!("URL: {url}"),
             ToolCall::McpCall {
                 server_id,
@@ -1394,7 +1399,10 @@ pub fn builtin_tool_specs_for_profile(
                 }
             }),
         });
-        if !profile.compact_prompt {
+        if perms.sandbox && perms.sandbox_desktop {
+        specs.push(crate::computer::ComputerAction::spec());
+    }
+    if !profile.compact_prompt {
             specs.push(ToolSpec {
                 name: "find_files".to_string(),
                 description: "Recursively find files matching a glob pattern (e.g. '*.ts', '*report*', '**/*.html') inside the Allowed Workspace Folder.".to_string(),
@@ -1508,7 +1516,10 @@ pub fn builtin_tool_specs_for_profile(
                 "required": ["url"]
             }),
         });
-        if !profile.compact_prompt {
+        if perms.sandbox && perms.sandbox_desktop {
+        specs.push(crate::computer::ComputerAction::spec());
+    }
+    if !profile.compact_prompt {
             specs.push(ToolSpec {
                 name: "web_browse".to_string(),
                 description: "Open and render a JavaScript-heavy public webpage in a real headless browser (Microsoft Edge/Chrome, 0 DH) and extract readable text + links. Use web_fetch for fast static pages and web_browse for SPAs, booking sites, or dynamic pages.".to_string(),
@@ -1523,6 +1534,9 @@ pub fn builtin_tool_specs_for_profile(
                 }),
             });
         }
+    }
+    if perms.sandbox && perms.sandbox_desktop {
+        specs.push(crate::computer::ComputerAction::spec());
     }
     if !profile.compact_prompt {
         specs.push(ToolSpec {
@@ -1659,6 +1673,9 @@ pub fn evaluate_tool_policy_with_task(
         ToolCall::Browser(_) => PolicyVerdict::Deny {
             reason: "Interactive browsing requires a local desktop chat.".into(),
         },
+        ToolCall::Computer(_) => PolicyVerdict::Deny {
+            reason: "Graphical desktop control requires a local desktop chat with Linux computer and Desktop enabled.".into(),
+        },
         ToolCall::WebSearch { .. }
         | ToolCall::WebFetch { .. }
         | ToolCall::WebBrowse { .. } => {
@@ -1760,10 +1777,28 @@ fn normalize_native_tool_args(tool_name: &str, args: &mut serde_json::Value) {
                 }
             }
         }
+        "computer" => {
+            if let Some(a) = map.get("action").and_then(|v| v.as_str()) {
+                let lower = a.trim().to_ascii_lowercase();
+                map.insert("action".to_string(), serde_json::json!(lower));
+            }
+            for key in ["x", "y", "button", "double", "text", "key", "direction", "amount", "url", "seconds"] {
+                if map.get(key).is_some_and(|v| v.is_null()) {
+                    map.remove(key);
+                }
+            }
+            if let Some(b) = map.get("double").and_then(|v| v.as_str()) {
+                if b.eq_ignore_ascii_case("true") {
+                    map.insert("double".to_string(), serde_json::json!(true));
+                } else if b.eq_ignore_ascii_case("false") {
+                    map.insert("double".to_string(), serde_json::json!(false));
+                }
+            }
+        }
         _ => {}
     }
 
-    for key in ["max_results", "days", "number", "start_line", "end_line", "max_chars", "target"] {
+    for key in ["max_results", "days", "number", "start_line", "end_line", "max_chars", "target", "x", "y", "amount", "seconds"] {
         let is_empty_optional = map
             .get(key)
             .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
@@ -2562,6 +2597,7 @@ pub fn execute_sync_tool_with_guard(
         | ToolCall::WebSearch { .. }
         | ToolCall::WebFetch { .. }
         | ToolCall::Browser(_)
+        | ToolCall::Computer(_)
         | ToolCall::WebBrowse { .. }
         | ToolCall::McpCall { .. }
         | ToolCall::GithubListIssues { .. }
@@ -2803,6 +2839,9 @@ pub async fn execute_tool_with_tavily_key(
         } => crate::browser::execute_web_browse(url, *wait_ms, *max_chars, cancel).await,
         ToolCall::McpCall { .. } => Err(CoreError::Validation(
             "MCP tools execute via the desktop McpManager runtime".to_string(),
+        )),
+        ToolCall::Computer(_) => Err(CoreError::Validation(
+            "Desktop computer tools execute via the desktop sandbox runtime".to_string(),
         )),
         _ => execute_sync_tool(call, allowed_root, None, bot_id, store, &cancel),
     }
@@ -3285,6 +3324,7 @@ mod tests {
             shell_exec: PermissionMode::Allow,
             update_memory: PermissionMode::Allow,
             network: false,
+            ..ToolPermissions::default()
         };
 
         // High-risk writes & shell commands MUST still require explicit approval.
@@ -3558,6 +3598,7 @@ mod tests {
             shell_exec: PermissionMode::Allow,
             update_memory: PermissionMode::Allow,
             network: false,
+            ..ToolPermissions::default()
         };
         assert!(matches!(
             evaluate_tool_policy(
@@ -3731,6 +3772,7 @@ mod tests {
             shell_exec: PermissionMode::Ask,
             update_memory: PermissionMode::Ask,
             network: false,
+            ..ToolPermissions::default()
         };
         assert_eq!(
             evaluate_tool_policy_with_task(

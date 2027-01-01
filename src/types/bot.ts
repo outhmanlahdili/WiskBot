@@ -21,6 +21,8 @@ export interface ToolPermissions {
   update_memory: PermissionMode;
   network: boolean;
   sandbox?: boolean;
+  sandbox_desktop?: boolean;
+  sandbox_allowed_domains?: string[];
 }
 
 export interface RoutineConfig {
@@ -520,6 +522,19 @@ export interface ResolveQueuedApprovalResponse {
   approval: QueuedApproval;
   executed: boolean;
   output: string;
+}
+
+export interface DesktopSessionStatus {
+  running: boolean;
+  manual: boolean;
+  session_approved: boolean;
+  novnc_url: string | null;
+  active_window: string;
+  paused_reason: string | null;
+  allowed_domains: string[];
+  docker_available: boolean;
+  vision_supported: boolean;
+  error: string | null;
 }
 
 export interface ScheduleValidationResult {
