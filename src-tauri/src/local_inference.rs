@@ -18,14 +18,21 @@ pub(crate) fn is_model_allowed_by_privacy_gate(
     is_verified_local || !has_private_signals || allow_cloud_models
 }
 
+pub(crate) fn local_endpoint(provider: &str, model_id: &str, base: Option<&str>) -> Result<String> {
+    if !matches!(provider, "ollama" | "lmstudio") || model_id.to_ascii_lowercase().contains("cloud") {
+        return Err("Choose a downloaded Ollama or LM Studio model.".into());
+    }
+    let url = wiskbot_core::resolve_and_validate_provider_url(provider, base)
+        .map_err(|e| e.to_string())?;
+    let parsed = Url::parse(&url).map_err(|_| "Invalid local model URL.")?;
+    if !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+        return Err("Private connector content requires a model endpoint on localhost.".into());
+    }
+    Ok(url)
+}
+
 pub(crate) fn is_local_endpoint_candidate(state: &AppState, cfg: &BotConfig) -> bool {
     let m = &cfg.model;
-    if !matches!(m.provider.as_str(), "ollama" | "lmstudio") {
-        return false;
-    }
-    if m.provider == "ollama" && m.model_id.to_ascii_lowercase().contains("cloud") {
-        return false;
-    }
     let configured = m
         .base_url
         .as_deref()
@@ -33,14 +40,7 @@ pub(crate) fn is_local_endpoint_candidate(state: &AppState, cfg: &BotConfig) -> 
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| state.provider_store.local_base_url(&m.provider).ok().flatten());
-    let Ok(url) = wiskbot_core::resolve_and_validate_provider_url(&m.provider, configured.as_deref())
-    else {
-        return false;
-    };
-    let Ok(parsed) = Url::parse(&url) else {
-        return false;
-    };
-    matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    local_endpoint(&m.provider, &m.model_id, configured.as_deref()).is_ok()
 }
 
 pub(crate) async fn local_model(
@@ -63,17 +63,9 @@ pub(crate) async fn local_model(
             .provider_store
             .local_base_url(&m.provider)
             .map_err(|e| e.to_string())?);
-    let url = wiskbot_core::resolve_and_validate_provider_url(&m.provider, configured.as_deref())
-        .map_err(|e| e.to_string())?;
-    let parsed = Url::parse(&url).map_err(|_| "Invalid local model URL.")?;
-    if !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
-        return Err("Private connector content requires a model endpoint on localhost.".into());
-    }
+    let url = local_endpoint(&m.provider, &m.model_id, configured.as_deref())?;
     if m.provider == "ollama" {
-        // Ollama also proxies cloud models from its loopback endpoint. Require local model metadata.
-        if m.model_id.to_ascii_lowercase().contains("cloud") {
-            return Err("Choose a downloaded Ollama model.".into());
-        }
+        // Ollama can proxy cloud models even from loopback. Require local metadata.
         let client = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(15))

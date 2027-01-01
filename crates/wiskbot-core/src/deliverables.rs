@@ -23,6 +23,16 @@ fn default_root(data: &Path, id: &str) -> Result<PathBuf, CoreError> {
     Ok(actual)
 }
 
+/// Save only at the reviewed destination, preserving any existing file.
+pub fn create_output(data: &Path, id: &str, name: &str, content: &str) -> Result<(), CoreError> {
+    let root = default_root(data, id)?;
+    let path = resolve_scoped_path(&root, name, false, true)?;
+    if !crate::storage::write_new_file_only(&path, content)? {
+        return Err(CoreError::Validation("Output already exists. Review the existing file.".into()));
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_file_root(data: &Path, id: &str, root: &Path) -> Result<PathBuf, CoreError> {
     if root == data.join("outputs").join(id) {
         return default_root(data, id);

@@ -2,8 +2,7 @@
 //! open-loop follow-ups, and adaptive topic feedback.
 //!
 //! Hard safety guarantees:
-//! - Read-only across allowed sources; never sends messages, posts comments, writes workspace
-//!   files, runs shell commands, or mutates MEMORY.md/SKILL.md/config.json.
+//! - Polling only prepares proposals. Mutations require a separate, bound user decision.
 //! - Private connectors (Gmail, Google Calendar, Notion) are gated by `allow_cloud_models` or a
 //!   verified local Ollama/LM Studio model on localhost (non-cloud).
 //! - All external text is strictly untrusted data; Rust deterministically creates proposals and
@@ -16,8 +15,6 @@ use crate::open_loops::{self, OpenLoop};
 use crate::proactive::bot_dir;
 use crate::AppState;
 use chrono::{DateTime, Duration, Utc};
-#[cfg(test)]
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -180,6 +177,14 @@ pub(crate) fn compute_proposal_digest(
     })
     .to_string();
     sha256_hex(&payload)
+}
+
+// Bind what the user sees as well as the executor arguments and signal generation.
+fn review_digest(bot: &str, item: &Proposal, action: &ProposedAction) -> String {
+    sha256_hex(&serde_json::json!([
+        compute_proposal_digest(&item.key, bot, action),
+        item.title, item.proposal, item.topic, item.signal_revision, item.created_at,
+    ]).to_string())
 }
 
 fn default_action_for_signal(sig: &Signal) -> ProposedAction {
@@ -450,8 +455,8 @@ impl InitiativeStore {
                 CoreError::Validation("This proposal is stale or no longer pending.".into())
             })?;
         let next_action = action_with_updated_text(item.action.as_ref(), item, &cleaned);
-        let digest = compute_proposal_digest(&item.key, bot_id, &next_action);
         item.proposal = cleaned;
+        let digest = review_digest(bot_id, item, &next_action);
         item.action = Some(next_action);
         item.payload_digest_sha256 = Some(digest);
         Ok(item.clone())
@@ -522,20 +527,12 @@ impl InitiativeStore {
         let bound_action = current.action.clone().unwrap_or_else(|| {
             action_with_updated_text(None, current, &current.proposal)
         });
-        let actual_digest = current
-            .payload_digest_sha256
-            .clone()
-            .unwrap_or_else(|| compute_proposal_digest(&current.key, bot_id, &bound_action));
-
-        if let Some(supplied) = expected_digest.map(str::trim).filter(|s| !s.is_empty()) {
-            if supplied != actual_digest {
-                return Err(CoreError::Validation(
-                    "Proposal digest mismatch. Refresh and re-approve the latest action.".into(),
-                ));
-            }
-        } else if action == "approve_edited" {
+        let actual_digest = review_digest(bot_id, current, &bound_action);
+        if expected_digest != Some(actual_digest.as_str())
+            || current.payload_digest_sha256.as_deref() != Some(actual_digest.as_str())
+        {
             return Err(CoreError::Validation(
-                "Approving an edited proposal requires its updated SHA-256 digest.".into(),
+                "Proposal changed. Refresh and review the latest action.".into(),
             ));
         }
 
@@ -683,15 +680,30 @@ fn load(dir: &Path) -> Result<InitiativeStore, CoreError> {
     let Some(raw) = read_optional_string_bounded(&dir.join(FILE), LIMIT)? else {
         return Ok(InitiativeStore::default());
     };
-    serde_json::from_str(&raw).map_err(|e| CoreError::InvalidJson {
+    let mut data: InitiativeStore = serde_json::from_str(&raw).map_err(|e| CoreError::InvalidJson {
         file: FILE.into(),
         message: e.to_string(),
-    })
+    })?;
+    // Upgrade only legacy action hashes verified against the owning bot.
+    if let Some(bot) = dir.file_name().and_then(|name| name.to_str()) {
+        for item in &mut data.proposals {
+            if let Some(action) = &item.action {
+                let legacy = compute_proposal_digest(&item.key, bot, action);
+                if item.payload_digest_sha256.as_deref() == Some(legacy.as_str()) {
+                    item.payload_digest_sha256 = Some(review_digest(bot, item, action));
+                }
+            }
+        }
+    }
+    Ok(data)
 }
 
 fn save(dir: &Path, data: &InitiativeStore) -> Result<(), CoreError> {
     let raw =
         serde_json::to_string_pretty(data).map_err(|e| CoreError::Validation(e.to_string()))?;
+    if raw.len() > LIMIT {
+        return Err(CoreError::Validation("Initiative storage limit exceeded.".into()));
+    }
     write_string_safely(&dir.join(FILE), &raw)
 }
 
@@ -709,22 +721,7 @@ pub(crate) fn private_model_policy_allows(
     model_id: &str,
     base_url: Option<&str>,
 ) -> bool {
-    if allow_cloud_models {
-        return true;
-    }
-    if !matches!(provider, "ollama" | "lmstudio") {
-        return false;
-    }
-    if provider == "ollama" && model_id.to_ascii_lowercase().contains("cloud") {
-        return false;
-    }
-    let Ok(resolved) = wiskbot_core::resolve_and_validate_provider_url(provider, base_url) else {
-        return false;
-    };
-    let Ok(parsed) = Url::parse(&resolved) else {
-        return false;
-    };
-    matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    allow_cloud_models || crate::local_inference::local_endpoint(provider, model_id, base_url).is_ok()
 }
 
 async fn can_read_private_connectors(state: &AppState, cfg: &BotConfig) -> bool {
@@ -749,6 +746,19 @@ fn sanitize_deliverable_filename(raw: &str) -> String {
     } else {
         format!("{trimmed}.md")
     }
+}
+
+fn validate_permission(perms: &wiskbot_core::ToolPermissions, kind: ProposedActionKind) -> Result<(), CoreError> {
+    use wiskbot_core::PermissionMode::Deny;
+    let denied = match kind {
+        ProposedActionKind::SaveMemoryNote => perms.update_memory == Deny,
+        ProposedActionKind::CreateDeliverable => perms.write_files == Deny || perms.sandbox,
+        _ => false,
+    };
+    if denied {
+        return Err(CoreError::Validation("Bot permissions or computer settings block this local write.".into()));
+    }
+    Ok(())
 }
 
 async fn execute_proposed_action(
@@ -837,16 +847,7 @@ async fn execute_proposed_action(
             let text = item.proposal.clone();
             let date_str = now.format("%Y-%m-%d").to_string();
             let res = with_store(state.store.clone(), move |store| {
-                let existing = store.get_bot(&bot_owned)?.memory_md;
-                let note_line = format!("- [{date_str}] {title}: {text}");
-                let next_memory = if existing.contains("## Initiative Notes") {
-                    format!("{}\n{note_line}\n", existing.trim_end())
-                } else if existing.trim().is_empty() {
-                    format!("## Initiative Notes\n{note_line}\n")
-                } else {
-                    format!("{}\n\n## Initiative Notes\n{note_line}\n", existing.trim_end())
-                };
-                store.save_memory(&bot_owned, &next_memory)?;
+                store.append_memory(&bot_owned, &format!("- [{date_str}] {title}: {text}"))?;
                 Ok(())
             })
             .await;
@@ -874,7 +875,8 @@ async fn execute_proposed_action(
             }
         }
         ProposedActionKind::CreateDeliverable => {
-            let outputs_dir = state.data_dir.join("outputs").join(bot_id);
+            let data_dir = state.data_dir.clone();
+            let owner = bot_id.to_owned();
             let filename = sanitize_deliverable_filename(&action.target);
             let content = format!(
                 "# {}\n\n_Created from approved WiskBot initiative proposal on {}_\n\n{}\n",
@@ -883,19 +885,8 @@ async fn execute_proposed_action(
                 item.proposal
             );
             let write_res = tauri::async_runtime::spawn_blocking(move || -> Result<String, CoreError> {
-                std::fs::create_dir_all(&outputs_dir).map_err(|source| CoreError::Io {
-                    path: outputs_dir.to_string_lossy().to_string(),
-                    source,
-                })?;
-                let mut chosen = filename.clone();
-                let mut path = outputs_dir.join(&chosen);
-                if path.exists() {
-                    let stem = chosen.trim_end_matches(".md");
-                    chosen = format!("{stem}-{}.md", now.timestamp());
-                    path = outputs_dir.join(&chosen);
-                }
-                write_string_safely(&path, &content)?;
-                Ok(chosen)
+                wiskbot_core::deliverables::create_output(&data_dir, &owner, &filename, &content)?;
+                Ok(filename)
             })
             .await
             .map_err(|e| CoreError::Validation(e.to_string()))
@@ -1046,14 +1037,11 @@ pub async fn initiative_decide(
         let mut claimed = with_store(state.store.clone(), move |store| {
             let dir = bot_dir(store, &bot_claim)?;
             with_file_lock(&dir.join(".wiskbot.lock"), || {
-                let valid_local = store
-                    .get_bot(&bot_claim)?
-                    .config
-                    .is_some_and(|c| c.execution_target == ExecutionTarget::Local);
-                if !valid_local {
-                    return Err(CoreError::Validation(
-                        "Initiative requires a local bot with a valid config.".into(),
-                    ));
+                let config = store.get_bot(&bot_claim)?.config
+                    .filter(|cfg| cfg.execution_target == ExecutionTarget::Local)
+                    .ok_or_else(|| CoreError::Validation("Initiative requires a local bot.".into()))?;
+                if !crate::proactive::initiative_enabled(&dir)? {
+                    return Err(CoreError::Validation("Initiative is disabled.".into()));
                 }
                 let mut data = load(&dir)?;
                 let item = data.claim_for_approval(
@@ -1064,6 +1052,9 @@ pub async fn initiative_decide(
                     digest_claim.as_deref(),
                     Utc::now(),
                 )?;
+                if let Some(bound) = &item.action {
+                    validate_permission(&config.permissions, bound.kind)?;
+                }
                 save(&dir, &data)?;
                 Ok(item)
             })
@@ -1106,16 +1097,17 @@ pub async fn initiative_decide(
         // Phase 3: persist outcome + append audit entry under lock.
         let bot_commit = bot.clone();
         let accepted_item = claimed.clone();
-        let _ = with_store(state.store.clone(), move |store| {
-            let _ = store.append_audit_entry(&bot_commit, &audit_entry);
+        with_store(state.store.clone(), move |store| {
+            let audit_result = store.append_audit_entry(&bot_commit, &audit_entry);
             let dir = bot_dir(store, &bot_commit)?;
             with_file_lock(&dir.join(".wiskbot.lock"), || {
                 let mut data = load(&dir)?;
                 data.record_accepted(accepted_item);
                 save(&dir, &data)
-            })
+            })?;
+            audit_result
         })
-        .await;
+        .await?;
 
         let _ = app.emit("proactive-inbox-changed", ());
         return Ok(InitiativeDecisionResult {
@@ -1283,7 +1275,7 @@ pub(crate) async fn poll(app: &AppHandle, forced_bots: &[String]) {
         // Guardrail 2: Skip LLM calls completely when there are no new signals!
         let mut polished_summary: Option<String> = None;
         if outcome.added_count > 0 && !preview.proposals.is_empty() {
-            let has_private_signals = preview
+            let has_private_signals = snap.gmail_drafts > 0 || preview
                 .proposals
                 .iter()
                 .any(|p| matches!(p.topic.as_str(), "gmail" | "calendar" | "notion"));
@@ -1477,18 +1469,20 @@ fn merge_signals_and_loops(
             open_loops::mark_nudged(&mut store.open_loops, &sig.key, now);
         }
         let action = default_action_for_signal(&sig);
-        let digest = compute_proposal_digest(&sig.key, bot_id, &action);
-        store.proposals.push(Proposal {
+        let mut item = Proposal {
             key: sig.key,
             topic: sig.topic,
             title: sig.title,
             proposal: sig.proposal,
-            action: Some(action),
-            payload_digest_sha256: Some(digest),
+            action: None,
+            payload_digest_sha256: None,
             signal_revision: sig.signal_revision,
             outcome: None,
             created_at: Some(now),
-        });
+        };
+        item.payload_digest_sha256 = Some(review_digest(bot_id, &item, &action));
+        item.action = Some(action);
+        store.proposals.push(item);
         added_count += 1;
     }
 
@@ -1826,7 +1820,6 @@ async fn synthesize_brief_with_model(
         .map(|p| {
             serde_json::json!({
                 "topic": p.topic,
-                "label": sanitize_inline(&p.title, 48, "Item"),
             })
         })
         .collect();
@@ -2166,6 +2159,48 @@ mod tests {
     }
 
     #[test]
+    fn review_rejects_missing_digest_changed_action_and_wrong_bot() {
+        let now = Utc::now();
+        let mut store = InitiativeStore::default();
+        let signal = sig("calendar:event", "calendar", "Prep", "Prepare notes");
+        merge_signals_and_loops(&mut store, "wisk", "", &[], &[signal], 0, 0, false, now, Duration::hours(2));
+        let digest = store.proposals[0].payload_digest_sha256.clone().unwrap();
+        let approve = |data: &mut InitiativeStore, bot: &str, hash: Option<&str>| {
+            data.claim_for_approval(bot, "calendar:event", "approve", "Prepare notes", hash, now)
+        };
+        assert!(approve(&mut store, "wisk", None).is_err());
+        assert!(approve(&mut store, "code", Some(&digest)).is_err());
+        let mut changed = store.clone();
+        changed.proposals[0].action.as_mut().unwrap().target = "different.md".into();
+        assert!(approve(&mut changed, "wisk", Some(&digest)).is_err());
+        changed = store.clone();
+        changed.proposals[0].signal_revision = Some("changed".into());
+        assert!(approve(&mut changed, "wisk", Some(&digest)).is_err());
+        assert!(approve(&mut store, "wisk", Some(&digest)).is_ok());
+    }
+
+    #[test]
+    fn approval_respects_denied_permissions_and_existing_outputs() {
+        let mut perms = wiskbot_core::ToolPermissions::default();
+        perms.update_memory = wiskbot_core::PermissionMode::Deny;
+        perms.write_files = wiskbot_core::PermissionMode::Deny;
+        assert!(validate_permission(&perms, ProposedActionKind::SaveMemoryNote).is_err());
+        assert!(validate_permission(&perms, ProposedActionKind::CreateDeliverable).is_err());
+        perms.write_files = wiskbot_core::PermissionMode::Ask;
+        perms.sandbox = true;
+        assert!(validate_permission(&perms, ProposedActionKind::CreateDeliverable).is_err());
+        let root = temp_workspace("output");
+        let store = BotStore::new(root.clone());
+        store.init_and_seed().unwrap();
+        use wiskbot_core::deliverables::create_output;
+        create_output(&root, "wisk", "prep.md", "first").unwrap();
+        assert!(create_output(&root, "wisk", "prep.md", "second").is_err());
+        assert!(create_output(&root, "wisk", "../outside.md", "bad").is_err());
+        assert_eq!(std::fs::read_to_string(root.join("outputs/wisk/prep.md")).unwrap(), "first");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn sha256_digest_binding_edit_reapproval_and_replay_rejection() {
         let now = Utc.with_ymd_and_hms(2026, 12, 29, 11, 0, 0).unwrap();
         let mut store = InitiativeStore::default();
@@ -2221,6 +2256,7 @@ mod tests {
     fn strict_approval_gating_saves_locally_only_and_private_model_policy_enforced() {
         // Guardrail 1: private connector policy blocks cloud models unless opted in,
         // and blocks non-localhost or Ollama cloud-proxied models.
+        assert!(!private_model_policy_allows(false, "lmstudio", "MODEL-CLOUD", None));
         assert!(!private_model_policy_allows(false, "openai", "gpt-4o", None));
         assert!(!private_model_policy_allows(false, "openrouter", "openrouter/free", None));
         assert!(!private_model_policy_allows(false, "ollama", "llama3-cloud:latest", None));

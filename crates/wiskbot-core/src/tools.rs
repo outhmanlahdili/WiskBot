@@ -2754,7 +2754,7 @@ pub async fn execute_command_tool(
     let canonical_root = verify_workspace_root_path(root, data_dir)?;
     let cwd = strip_verbatim_prefix(&canonical_root);
 
-    run_scoped_command(&cwd, command.trim(), cancel).await
+    run_scoped_command(&cwd, command.trim(), cancel, COMMAND_TIMEOUT_SECS).await
 }
 
 /// Convenience async wrapper executing any tool call (used by unit tests and CLI/daemon callers).
@@ -2812,6 +2812,7 @@ async fn run_scoped_command(
     cwd: &Path,
     command_str: &str,
     cancel: CancellationToken,
+    timeout_secs: u64,
 ) -> Result<String, CoreError> {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
@@ -2926,13 +2927,13 @@ async fn run_scoped_command(
             kill_process_tree(child_pid).await;
             return Err(CoreError::Cancelled);
         }
-        timed = tokio::time::timeout(Duration::from_secs(COMMAND_TIMEOUT_SECS), &mut wait_all) => {
+        timed = tokio::time::timeout(Duration::from_secs(timeout_secs), &mut wait_all) => {
             match timed {
                 Ok(res) => res,
                 Err(_) => {
                     kill_process_tree(child_pid).await;
                     return Err(CoreError::Validation(format!(
-                        "Command timed out after {COMMAND_TIMEOUT_SECS}s"
+                        "Command timed out after {timeout_secs}s"
                     )));
                 }
             }
@@ -3178,17 +3179,16 @@ mod tests {
             cancel.cancel();
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(6), async {
-            tokio::join!(run_scoped_command(dir.path(), command, cancel.clone()), stop)
+            tokio::join!(run_scoped_command(dir.path(), command, cancel.clone(), COMMAND_TIMEOUT_SECS), stop)
         }).await.expect("running shell should cancel promptly");
         assert!(matches!(result, Err(CoreError::Cancelled)));
     }
 
     #[tokio::test]
-    #[ignore = "exercises the real 30-second shell timeout"]
     async fn running_shell_times_out() {
         let dir = tempdir().unwrap();
-        let command = if cfg!(windows) { "ping -n 37 127.0.0.1 > nul" } else { "sleep 36" };
-        let result = run_scoped_command(dir.path(), command, CancellationToken::new()).await;
+        let command = if cfg!(windows) { "ping -n 8 127.0.0.1 > nul" } else { "sleep 8" };
+        let result = run_scoped_command(dir.path(), command, CancellationToken::new(), 1).await;
         assert!(matches!(result, Err(CoreError::Validation(msg)) if msg.contains("timed out")));
     }
 

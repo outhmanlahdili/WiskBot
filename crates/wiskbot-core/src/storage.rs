@@ -543,7 +543,7 @@ impl BotStore {
     }
 
     /// Re-read under the same lock as sync so an approved append keeps intervening edits.
-    pub(crate) fn append_memory(&self, bot_id: &str, content: &str) -> Result<bool, CoreError> {
+    pub fn append_memory(&self, bot_id: &str, content: &str) -> Result<bool, CoreError> {
         let dir = safe_bot_dir(&self.bots_dir, bot_id)?;
         ensure_contained_bot_dir(&self.bots_dir, &dir, bot_id)?;
         with_file_lock(&dir.join(".wiskbot.lock"), || {
@@ -895,7 +895,7 @@ pub fn read_optional_string_bounded(
 
 /// Exclusively creates a new file without ever truncating or overwriting an existing file.
 /// Returns `Ok(true)` if created, `Ok(false)` if the file already existed.
-fn write_new_file_only(path: &Path, content: &str) -> Result<bool, CoreError> {
+pub(crate) fn write_new_file_only(path: &Path, content: &str) -> Result<bool, CoreError> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(mut file) => {
             let write_res = file
