@@ -87,6 +87,9 @@ pub async fn build_daemon_status(state: &DaemonState) -> Result<DaemonStatusResp
             .default_model()
             .ok()
             .flatten();
+        let default_route = wiskbot_core::resolve_workspace_default_route(guard.data_dir())
+            .ok()
+            .flatten();
 
         Ok(DaemonStatusResponse {
             online: true,
@@ -100,6 +103,7 @@ pub async fn build_daemon_status(state: &DaemonState) -> Result<DaemonStatusResp
                 .count(),
             last_tick_at,
             default_model,
+            default_route,
         })
     })
     .await

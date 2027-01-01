@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Dice, Laptop, Server } from "@/components/icons";
+import { isTauriRuntime, resolveBotRouting } from "../api/bots";
 import type {
+  BotEffectiveRouting,
   CreateBotRequest,
   DaemonStatusResponse,
   ExecutionTarget,
   ProviderSettingsSummary,
   WorkspaceDefaultModel,
 } from "../types/bot";
-import { providerLabel } from "../utils/providers";
+import { formatEffectiveRoute } from "../utils/providers";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { AvatarPicker } from "./bot-avatar/AvatarPicker";
 import {
@@ -105,6 +107,7 @@ export function NewBotModal({
   const [previewMood, setPreviewMood] = useState<BotMood>("idle");
   const [executionTarget, setExecutionTarget] = useState<ExecutionTarget>("local");
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [previewRouting, setPreviewRouting] = useState<BotEffectiveRouting | null>(null);
 
   const nameRef = useRef<HTMLInputElement>(null);
   const roleRef = useRef<HTMLInputElement>(null);
@@ -123,6 +126,36 @@ export function NewBotModal({
     setExecutionTarget("local");
     setShowAdvanced(false);
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !isTauriRuntime()) {
+      setPreviewRouting(null);
+      return;
+    }
+    let cancelled = false;
+    void resolveBotRouting({
+      executionTarget,
+      daemonOnline: daemonStatus?.online ?? false,
+      daemonDefaultModel: daemonStatus?.default_model ?? null,
+      daemonDefaultRoute: daemonStatus?.default_route ?? null,
+    })
+      .then((res) => {
+        if (!cancelled) setPreviewRouting(res);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewRouting(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    open,
+    executionTarget,
+    workspaceDefaultModel,
+    daemonStatus?.online,
+    daemonStatus?.default_model,
+    daemonStatus?.default_route,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -332,15 +365,30 @@ export function NewBotModal({
                     ]}
                   />
                   <span className="field__hint">
-                    {executionTarget === "remote"
-                      ? daemonStatus?.online && daemonStatus.default_model
-                        ? `Model: Daemon default · ${providerLabel(providers, daemonStatus.default_model.provider)} · ${daemonStatus.default_model.model_id} (Cloud)`
-                        : daemonStatus?.online
-                          ? "Model: No cloud default configured on the daemon host yet"
-                          : "Model: Inherits daemon default (unknown while daemon is offline)"
-                      : workspaceDefaultModel
-                        ? `Model: Workspace default · ${providerLabel(providers, workspaceDefaultModel.provider)} · ${workspaceDefaultModel.model_id} (Cloud)`
-                        : "Model: Inherits workspace cloud default (set one in Providers & Keys)"}
+                    {(() => {
+                      const desktop = formatEffectiveRoute(
+                        previewRouting?.interactive,
+                        providers,
+                        "interactive",
+                      );
+                      const desktopLine =
+                        desktop.status === "resolved"
+                          ? `Interactive chat (this PC): ${desktop.label} (${desktop.badge})`
+                          : `Interactive chat (this PC): ${desktop.label}`;
+                      if (executionTarget !== "remote") {
+                        return desktopLine;
+                      }
+                      const daemon = formatEffectiveRoute(
+                        previewRouting?.daemon_scheduled,
+                        providers,
+                        "daemon",
+                      );
+                      const daemonLine =
+                        daemon.status === "resolved"
+                          ? `24/7 Daemon scheduled: ${daemon.label} (${daemon.badge})`
+                          : `24/7 Daemon scheduled: ${daemon.label}`;
+                      return `${desktopLine} · ${daemonLine}`;
+                    })()}
                   </span>
                 </div>
               </div>

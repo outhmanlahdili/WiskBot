@@ -1,9 +1,8 @@
 import type {
-  DaemonStatusResponse,
-  ModelSettings,
+  EffectiveRouteSummary,
   ProviderCategory,
   ProviderSettingsSummary,
-  WorkspaceDefaultModel,
+  ResolvedRouteStatus,
 } from "../types/bot";
 
 /** Static fallbacks used before `get_provider_settings` resolves (or outside Tauri). */
@@ -74,100 +73,110 @@ export function groupProviderOptions(
 export interface DisplayRouteInfo {
   provider: string;
   modelId: string;
+  baseUrl: string;
   transport: "cloud" | "local" | "unknown";
-  source: "bot_override" | "workspace_default" | "daemon_default" | "unconfigured";
+  status: ResolvedRouteStatus;
+  source: "bot_override" | "workspace_default" | "daemon_default" | "run_override" | "unconfigured";
   label: string;
   badge: string;
+  reason: string | null;
 }
 
 /**
- * Resolves the effective display route for a bot, keeping desktop defaults distinct from
- * inherited daemon defaults and never hiding when a daemon's effective route is unknown.
+ * Pure presentation formatter for Rust's authoritative `EffectiveRouteSummary`.
+ * Never guesses transport, loopback status, or cloud-proxy tags in the browser.
  */
-export function resolveDisplayRoute(
-  model: ModelSettings | null | undefined,
-  executionTarget: "local" | "remote",
-  workspaceDefault: WorkspaceDefaultModel | null | undefined,
-  daemonStatus: DaemonStatusResponse | null | undefined,
+export function formatEffectiveRoute(
+  summary: EffectiveRouteSummary | null | undefined,
   providers?: ProviderSettingsSummary[],
+  context: "interactive" | "daemon" = "interactive",
 ): DisplayRouteInfo {
-  if (!model) {
+  if (!summary) {
     return {
       provider: "",
       modelId: "",
+      baseUrl: "",
       transport: "unknown",
+      status: "unknown",
       source: "unconfigured",
-      label: "No model configured",
-      badge: "Unconfigured",
+      label: context === "daemon" ? "Daemon route unavailable" : "Route unavailable",
+      badge: "Unknown",
+      reason: null,
     };
   }
 
-  const inherits = Boolean(model.inherit_workspace_default) || (!model.provider.trim() && !model.model_id.trim());
-  if (!inherits) {
-    const prov = model.provider.trim();
-    const isLocalRunner = prov === "ollama" || prov === "lmstudio";
-    const base = model.base_url?.trim() ?? "";
-    const isLoopback = !base || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(base);
-    const isCloudProxy = model.model_id.toLowerCase().includes("cloud");
-    const transport: "cloud" | "local" = isLocalRunner && isLoopback && !isCloudProxy ? "local" : "cloud";
+  if (summary.status === "resolved" && summary.route) {
+    const r = summary.route;
+    const isDefault = r.source === "workspace_default";
+    const source = isDefault
+      ? context === "daemon"
+        ? "daemon_default"
+        : "workspace_default"
+      : r.source;
+    const badge =
+      r.transport === "local"
+        ? "Local"
+        : isDefault
+          ? context === "daemon"
+            ? "Cloud · Daemon"
+            : "Cloud · Default"
+          : "Cloud";
     return {
-      provider: prov,
-      modelId: model.model_id,
-      transport,
-      source: "bot_override",
-      label: `${providerLabel(providers, prov)} · ${model.model_id}`,
-      badge: transport === "local" ? "Local" : "Cloud",
+      provider: r.provider,
+      modelId: r.model_id,
+      baseUrl: r.base_url,
+      transport: r.transport,
+      status: "resolved",
+      source,
+      label: `${providerLabel(providers, r.provider)} · ${r.model_id}`,
+      badge,
+      reason: null,
     };
   }
 
-  if (executionTarget === "remote") {
-    if (!daemonStatus?.online) {
-      return {
-        provider: "",
-        modelId: "",
-        transport: "unknown",
-        source: "daemon_default",
-        label: "Daemon default unknown (offline)",
-        badge: "Unknown",
-      };
-    }
-    const d = daemonStatus.default_model;
-    if (!d) {
-      return {
-        provider: "",
-        modelId: "",
-        transport: "unknown",
-        source: "unconfigured",
-        label: "No daemon default configured",
-        badge: "Unconfigured",
-      };
-    }
-    return {
-      provider: d.provider,
-      modelId: d.model_id,
-      transport: "cloud",
-      source: "daemon_default",
-      label: `${providerLabel(providers, d.provider)} · ${d.model_id}`,
-      badge: "Cloud · Daemon",
-    };
-  }
-
-  if (!workspaceDefault) {
+  if (summary.status === "unconfigured") {
     return {
       provider: "",
       modelId: "",
+      baseUrl: "",
       transport: "unknown",
+      status: "unconfigured",
       source: "unconfigured",
-      label: "No cloud default configured",
+      label:
+        context === "daemon"
+          ? "No daemon cloud default configured"
+          : "No desktop cloud default configured",
       badge: "Unconfigured",
+      reason: summary.reason ?? null,
     };
   }
+
+  if (summary.status === "unavailable") {
+    return {
+      provider: "",
+      modelId: "",
+      baseUrl: "",
+      transport: "unknown",
+      status: "unavailable",
+      source: "unconfigured",
+      label: summary.reason || "Model route unavailable",
+      badge: "Unavailable",
+      reason: summary.reason ?? null,
+    };
+  }
+
   return {
-    provider: workspaceDefault.provider,
-    modelId: workspaceDefault.model_id,
-    transport: "cloud",
-    source: "workspace_default",
-    label: `${providerLabel(providers, workspaceDefault.provider)} · ${workspaceDefault.model_id}`,
-    badge: "Cloud · Default",
+    provider: "",
+    modelId: "",
+    baseUrl: "",
+    transport: "unknown",
+    status: "unknown",
+    source: context === "daemon" ? "daemon_default" : "unconfigured",
+    label:
+      context === "daemon"
+        ? "Daemon default unknown (offline)"
+        : summary.reason || "Route unknown",
+    badge: "Unknown",
+    reason: summary.reason ?? null,
   };
 }

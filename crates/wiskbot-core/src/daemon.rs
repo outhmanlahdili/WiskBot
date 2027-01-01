@@ -218,6 +218,9 @@ pub struct DaemonStatusResponse {
     /// Non-secret cloud workspace default configured in the daemon host's `providers.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<crate::provider_store::WorkspaceDefaultModel>,
+    /// Authoritative resolved non-secret route for the daemon's `default_model` (including custom endpoint & transport).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_route: Option<crate::routing::PinnedModelRoute>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

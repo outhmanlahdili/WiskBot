@@ -41,7 +41,7 @@ interface ConnectorsSettings {
 
 interface BotConnectorsListProps {
   botId: string;
-  modelProvider?: string;
+  isLocalTransport?: boolean;
   onOpenConnectors: () => void;
 }
 
@@ -49,7 +49,11 @@ interface BotConnectorsListProps {
  * Clean per-bot connector permission list for RightInspector -> Details.
  * Bots invoke enabled connectors naturally through chat AI tools instead of inline mini-forms.
  */
-export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: BotConnectorsListProps) {
+export function BotConnectorsList({
+  botId,
+  isLocalTransport = false,
+  onOpenConnectors,
+}: BotConnectorsListProps) {
   const [github, setGithub] = useState<GitHubWatchStatus | null>(null);
   const [notion, setNotion] = useState<NotionStatus | null>(null);
   const [calendar, setCalendar] = useState<GoogleStatus | null>(null);
@@ -112,10 +116,9 @@ export function BotConnectorsList({ botId, modelProvider, onOpenConnectors }: Bo
   }
 
   const assignedGh = github?.bot === botId ? github : null;
-  const isLocalProvider = modelProvider === "ollama" || modelProvider === "lmstudio";
   const privatePausedByCloudPolicy =
     !allowCloudModels &&
-    !isLocalProvider &&
+    !isLocalTransport &&
     Boolean(
       (notion?.connected && notion.read_only) ||
         (calendar?.connected && calendar.read_only) ||

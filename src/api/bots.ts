@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   ApprovalDecision,
   AuditEntry,
+  BotEffectiveRouting,
   BotDetails,
   BotRoutineStatus,
   BotSummary,
@@ -21,6 +22,7 @@ import type {
   SyncReport,
   DirectoryCheckResult,
   ErrorPayload,
+  PinnedModelRoute,
   ProviderHealth,
   ProviderSettingsSummary,
   QueuedApproval,
@@ -41,8 +43,10 @@ import type {
   CitationValidationReport,
   CollectedCitationSource,
   CustomCategoryRule,
+  ExecutionTarget,
   FolderOrganizationPlan,
   OnboardingState,
+  ModelSettings,
   OrganizeMode,
   ResearchSourcesBundle,
   UpsertMcpServerRequest,
@@ -633,4 +637,22 @@ export function setWorkspaceDefaultModel(
   defaultModel: WorkspaceDefaultModel | null,
 ): Promise<WorkspaceDefaultModel | null> {
   return invoke<WorkspaceDefaultModel | null>("set_workspace_default_model", { defaultModel });
+}
+
+export function resolveBotRouting(params: {
+  botId?: string | null;
+  draftModel?: ModelSettings | null;
+  executionTarget?: ExecutionTarget | null;
+  daemonOnline?: boolean | null;
+  daemonDefaultModel?: WorkspaceDefaultModel | null;
+  daemonDefaultRoute?: PinnedModelRoute | null;
+}): Promise<BotEffectiveRouting> {
+  return invoke<BotEffectiveRouting>("resolve_bot_routing", {
+    botId: params.botId ?? null,
+    draftModel: params.draftModel ?? null,
+    executionTarget: params.executionTarget ?? null,
+    daemonOnline: params.daemonOnline ?? null,
+    daemonDefaultModel: params.daemonDefaultModel ?? null,
+    daemonDefaultRoute: params.daemonDefaultRoute ?? null,
+  });
 }

@@ -267,6 +267,7 @@ pub fn run() {
             commands::validate_research_citations,
             commands::get_workspace_default_model,
             commands::set_workspace_default_model,
+            commands::resolve_bot_routing,
             ];
             move |invoke| {
                 // External browser windows must never call WiskBot commands.

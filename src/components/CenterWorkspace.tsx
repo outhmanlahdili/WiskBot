@@ -37,6 +37,7 @@ import type {
   ActiveToolActivity,
   ApprovalDecision,
   BotDetails,
+  BotEffectiveRouting,
   BotSummary,
   ChatMessage,
   ChatPlanState,
@@ -50,14 +51,12 @@ import type {
   QueuedApproval,
   ToolApprovalRequest,
   ToolCallRecord,
-  WorkspaceDefaultModel,
 } from "../types/bot";
 import { getBotAccent } from "../utils/botAccent";
 import {
   defaultModelFor,
-  providerLabel,
+  formatEffectiveRoute,
   providerOptions,
-  resolveDisplayRoute,
 } from "../utils/providers";
 import { ContextMeter } from "@/components/ui/chatcn/context-meter";
 import {
@@ -603,7 +602,7 @@ interface CenterWorkspaceProps {
   streamError: { message: string; lastPrompt: string } | null;
   contextBudget: ContextBudget | null;
   providers?: ProviderSettingsSummary[];
-  workspaceDefaultModel?: WorkspaceDefaultModel | null;
+  effectiveRouting?: BotEffectiveRouting | null;
   daemonStatus?: DaemonStatusResponse | null;
   providerHealth: ProviderHealth | null;
   checkingHealth: boolean;
@@ -671,7 +670,7 @@ export function CenterWorkspace({
   streamError,
   contextBudget,
   providers,
-  workspaceDefaultModel = null,
+  effectiveRouting = null,
   daemonStatus = null,
   providerHealth,
   checkingHealth,
@@ -1089,13 +1088,15 @@ export function CenterWorkspace({
   const displayName = room ? speaker?.name ?? room.name : config?.name || bot?.id || "";
   const displayRole = config?.role || "Configuration needs repair";
   const avatarId = speaker?.avatar_id || config?.avatar_id || "wisk";
-  const displayRoute = resolveDisplayRoute(
-    config?.model,
-    config?.execution_target ?? "local",
-    workspaceDefaultModel,
-    daemonStatus,
+  const displayRoute = formatEffectiveRoute(
+    effectiveRouting?.interactive,
     providers,
+    "interactive",
   );
+  const daemonRoute =
+    config?.execution_target === "remote" && effectiveRouting?.daemon_scheduled
+      ? formatEffectiveRoute(effectiveRouting.daemon_scheduled, providers, "daemon")
+      : null;
   const activeProvider = displayRoute.provider;
   const activeModel = displayRoute.modelId;
 
@@ -1261,7 +1262,7 @@ export function CenterWorkspace({
                   {activeModel ? compactModelLabel(activeModel) : displayRoute.badge}
                 </span>
                 <span className="topbar-model-btn__provider">
-                  {activeProvider ? displayRoute.badge : providerLabel(providers, "")}
+                  {displayRoute.badge}
                 </span>
                 <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
               </Popover.Trigger>
@@ -1298,33 +1299,47 @@ export function CenterWorkspace({
                   </div>
 
                   <div className="model-popover__fields">
-                    {config && onUseWorkspaceDefault && (
-                      <div className="flex items-center justify-between gap-2 pb-1">
-                        <span className="text-[11px] text-[var(--text-muted)] truncate">
-                          {displayRoute.source === "workspace_default"
-                            ? "Using desktop cloud default"
-                            : displayRoute.source === "daemon_default"
-                              ? daemonStatus?.online
-                                ? "Using daemon cloud default"
-                                : "Daemon offline — default unknown"
-                              : displayRoute.source === "unconfigured"
-                                ? "No cloud default configured"
-                                : "Custom bot model"}
-                        </span>
-                        {displayRoute.source === "bot_override" && (
-                          <button
-                            type="button"
-                            className="quiet-link shrink-0"
-                            disabled={hasConfigError || isStreaming || busy}
-                            onClick={() => {
-                              onUseWorkspaceDefault();
-                              setModelPopoverOpen(false);
-                            }}
+                    {config && (
+                      <div className="flex flex-col gap-1 pb-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-[var(--text-muted)] truncate" title={displayRoute.label}>
+                            {daemonRoute
+                              ? `Interactive chat (this PC): ${displayRoute.status === "resolved" ? displayRoute.label : displayRoute.badge}`
+                              : displayRoute.source === "workspace_default"
+                                ? "Using desktop cloud default"
+                                : displayRoute.status === "unconfigured"
+                                  ? "No desktop cloud default configured"
+                                  : displayRoute.status === "unavailable"
+                                    ? displayRoute.label
+                                    : displayRoute.status === "unknown"
+                                      ? displayRoute.label
+                                      : "Custom bot model"}
+                          </span>
+                          {onUseWorkspaceDefault && displayRoute.source === "bot_override" && (
+                            <button
+                              type="button"
+                              className="quiet-link shrink-0"
+                              disabled={hasConfigError || isStreaming || busy}
+                              onClick={() => {
+                                onUseWorkspaceDefault();
+                                setModelPopoverOpen(false);
+                              }}
+                            >
+                              Use workspace default
+                            </button>
+                          )}
+                        </div>
+                        {daemonRoute && (
+                          <span
+                            className="text-[11px] text-[var(--text-muted)] truncate"
+                            title={daemonRoute.label}
                           >
-                            {config.execution_target === "remote"
-                              ? "Use daemon default"
-                              : "Use workspace default"}
-                          </button>
+                            {`24/7 Daemon scheduled: ${
+                              daemonRoute.status === "resolved"
+                                ? `${daemonRoute.label} (${daemonRoute.badge})`
+                                : daemonRoute.label
+                            }${daemonStatus?.online ? "" : " · offline"}`}
+                          </span>
                         )}
                       </div>
                     )}

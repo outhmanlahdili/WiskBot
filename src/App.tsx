@@ -19,12 +19,14 @@ import {
   getWorkspaceDefaultModel,
   listRooms,
   loadRoomHistory,
+  resolveBotRouting,
   saveOnboardingState,
   setWorkspaceDefaultModel,
   updateRoom,
   validateResearchCitations,
 } from "./api/bots";
 import type {
+  BotEffectiveRouting,
   CitationValidationReport,
   CollectedCitationSource,
   OnboardingGoal,
@@ -237,6 +239,7 @@ export function App() {
   const [providerSettings, setProviderSettings] = useState<ProviderSettingsSummary[]>([]);
   const [workspaceDefaultModel, setWorkspaceDefaultModelState] =
     useState<WorkspaceDefaultModel | null>(null);
+  const [activeBotRouting, setActiveBotRouting] = useState<BotEffectiveRouting | null>(null);
   const [healthByProvider, setHealthByProvider] = useState<
     Record<string, ProviderHealth | undefined>
   >({});
@@ -1943,17 +1946,39 @@ export function App() {
       ? queuedApprovals.filter((q) => q.bot_id === activeBot.id && !q.room_id)
       : [];
   const activeBudget = budgetByBot[thread] ?? null;
-  const activeInheritsDefault = Boolean(
-    activeBot?.config?.model.inherit_workspace_default ||
-      (activeBot?.config &&
-        !activeBot.config.model.provider.trim() &&
-        !activeBot.config.model.model_id.trim()),
-  );
-  const activeProviderName = activeInheritsDefault
-    ? activeBot?.config?.execution_target === "remote"
-      ? daemonStatus?.default_model?.provider ?? ""
-      : workspaceDefaultModel?.provider ?? ""
-    : activeBot?.config?.model.provider ?? "";
+  useEffect(() => {
+    if (!isTauriRuntime() || !activeBot?.config) {
+      setActiveBotRouting(null);
+      return;
+    }
+    let cancelled = false;
+    void resolveBotRouting({
+      botId: activeBot.id,
+      daemonOnline: daemonStatus?.online ?? false,
+      daemonDefaultModel: daemonStatus?.default_model ?? null,
+      daemonDefaultRoute: daemonStatus?.default_route ?? null,
+    })
+      .then((res) => {
+        if (!cancelled) setActiveBotRouting(res);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveBotRouting(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeBot?.id,
+    activeBot?.config,
+    workspaceDefaultModel,
+    providerSettings,
+    daemonStatus?.online,
+    daemonStatus?.default_model,
+    daemonStatus?.default_route,
+  ]);
+
+  const activeInteractiveRoute = activeBotRouting?.interactive.route ?? null;
+  const activeProviderName = activeInteractiveRoute?.provider ?? "";
   const activeProviderHealth = activeProviderName ? healthByProvider[activeProviderName] ?? null : null;
   const activeCheckingHealth = Boolean(activeProviderName && checkingHealthByProvider[activeProviderName]);
   const streamingBotIds = Object.keys(streamingByBot);
@@ -2226,7 +2251,7 @@ export function App() {
         streamError={activeStreamError}
         contextBudget={activeBudget}
         providers={providerSettings}
-        workspaceDefaultModel={workspaceDefaultModel}
+        effectiveRouting={activeBotRouting}
         daemonStatus={daemonStatus}
         providerHealth={activeProviderHealth}
         checkingHealth={activeCheckingHealth}
@@ -2280,7 +2305,9 @@ export function App() {
           activeProviderName
             ? refreshProviderHealth(
                 activeProviderName,
-                activeInheritsDefault ? null : activeBot?.config?.model.base_url,
+                activeInteractiveRoute?.source === "bot_override"
+                  ? activeInteractiveRoute.base_url
+                  : null,
               )
             : Promise.resolve()
         }
@@ -2295,6 +2322,7 @@ export function App() {
         <RightInspector
           daemonSyncing={daemonSyncing}
           workspaceDefaultModel={workspaceDefaultModel}
+          effectiveRouting={activeBotRouting}
           mood={moodFor(thread)}
           bot={activeBot}
           reloadVersion={reloadVersion}

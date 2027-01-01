@@ -34,6 +34,19 @@ export interface PinnedModelRoute {
   reasoning_effort?: ReasoningEffort;
 }
 
+export type ResolvedRouteStatus = "resolved" | "unconfigured" | "unknown" | "unavailable";
+
+export interface EffectiveRouteSummary {
+  status: ResolvedRouteStatus;
+  route?: PinnedModelRoute | null;
+  reason?: string | null;
+}
+
+export interface BotEffectiveRouting {
+  interactive: EffectiveRouteSummary;
+  daemon_scheduled?: EffectiveRouteSummary | null;
+}
+
 export interface ToolPermissions {
   allowed_root: string | null;
   read_files: boolean;
@@ -607,6 +620,7 @@ export interface DaemonStatusResponse {
   total_pending_approvals: number;
   last_tick_at: string | null;
   default_model?: WorkspaceDefaultModel | null;
+  default_route?: PinnedModelRoute | null;
 }
 
 export type DaemonConnectionMode = "local" | "remote";

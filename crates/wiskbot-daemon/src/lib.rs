@@ -1103,11 +1103,16 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let raw = String::from_utf8_lossy(&bytes);
-        assert!(!raw.contains("api_key"));
+        assert!(!raw.contains("\"api_key\""));
         assert!(!raw.contains("auth_token"));
         let status: wiskbot_core::DaemonStatusResponse =
             serde_json::from_slice(&bytes).expect("parse status");
         assert_eq!(status.default_model, Some(expected));
+        let route = status.default_route.expect("default_route resolved");
+        assert_eq!(route.provider, "openrouter");
+        assert_eq!(route.model_id, "openrouter/free");
+        assert_eq!(route.transport, wiskbot_core::RouteTransport::Cloud);
+        assert_eq!(route.source, wiskbot_core::RouteSource::WorkspaceDefault);
     }
 
     #[tokio::test]

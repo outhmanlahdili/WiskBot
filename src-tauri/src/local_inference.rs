@@ -33,7 +33,8 @@ pub(crate) fn local_endpoint(provider: &str, model_id: &str, base: Option<&str>)
 }
 
 pub(crate) fn is_local_endpoint_candidate(state: &AppState, cfg: &BotConfig) -> bool {
-    let Ok(route) = resolve_model_route(&state.data_dir, cfg, cfg.execution_target, None, None)
+    let Ok(route) =
+        resolve_model_route(&state.data_dir, cfg, wiskbot_core::ExecutionTarget::Local, None, None)
     else {
         return false;
     };
@@ -113,7 +114,7 @@ pub(crate) async fn resolve_route_with_privacy_policy(
     let route = resolve_model_route(
         data_dir,
         bot,
-        bot.execution_target,
+        wiskbot_core::ExecutionTarget::Local,
         None,
         route_override,
     )
@@ -131,8 +132,13 @@ pub(crate) async fn resolve_route_with_privacy_policy(
                 ) {
                     return Err(local_err);
                 }
-                return resolve_provider_request(&route, 0.2, bot.execution_target, secret)
-                    .map_err(|e| e.to_string());
+                return resolve_provider_request(
+                    &route,
+                    0.2,
+                    wiskbot_core::ExecutionTarget::Local,
+                    secret,
+                )
+                .map_err(|e| e.to_string());
             }
         }
     }
@@ -145,7 +151,8 @@ pub(crate) async fn resolve_route_with_privacy_policy(
         );
     }
 
-    resolve_provider_request(&route, 0.2, bot.execution_target, secret).map_err(|e| e.to_string())
+    resolve_provider_request(&route, 0.2, wiskbot_core::ExecutionTarget::Local, secret)
+        .map_err(|e| e.to_string())
 }
 
 /// Unified privacy-gated model resolver across Initiative, Gmail, Google, Notion, and GitHub.
@@ -304,6 +311,71 @@ mod tests {
         .unwrap_err();
         assert!(proxy_err.contains("downloaded Ollama model"), "got: {proxy_err}");
         srv.await.unwrap();
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn privacy_checks_follow_providers_json_override_and_desktop_route_for_remote_bot() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let test_dir = std::env::temp_dir().join(format!(
+            "wiskbot-privacy-override-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&test_dir).unwrap();
+        let dir_path = test_dir.as_path();
+
+        crate::connectors::update_meta(dir_path, |m| {
+            m.allow_cloud_models = false;
+            Ok(())
+        })
+        .unwrap();
+
+        // providers.json redirects `ollama` to a non-loopback host while bot.model.base_url is None.
+        let pstore = wiskbot_core::ProviderStore::new(dir_path.to_path_buf());
+        pstore
+            .set_local_base_url("ollama", Some("https://ollama.example.com".into()))
+            .unwrap();
+        let ollama_bot: BotConfig = serde_json::from_str(
+            r#"{"id":"o","name":"O","model":{"inherit_workspace_default":false,"provider":"ollama","model_id":"llama3.2","base_url":null,"temperature":0.2}}"#,
+        )
+        .unwrap();
+        let lookups = AtomicUsize::new(0);
+        let err_non_loopback = resolve_route_with_privacy_policy(
+            dir_path,
+            &ollama_bot,
+            None,
+            true,
+            |_| {
+                lookups.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("secret".into()))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err_non_loopback.contains("localhost"), "got: {err_non_loopback}");
+        assert_eq!(lookups.load(Ordering::SeqCst), 0);
+
+        // Remote inheriting bot with NO desktop default fails with desktop-scoped error (not daemon error).
+        let remote_inheriting: BotConfig = serde_json::from_str(
+            r#"{"id":"r","name":"R","execution_target":"remote","model":{"inherit_workspace_default":true,"provider":"","model_id":"","temperature":0.2}}"#,
+        )
+        .unwrap();
+        let err_desktop = resolve_route_with_privacy_policy(
+            dir_path,
+            &remote_inheriting,
+            None,
+            true,
+            |_| Ok(None),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err_desktop.contains("Settings → Providers & Keys"),
+            "expected desktop-scoped error, got: {err_desktop}"
+        );
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 }

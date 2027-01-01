@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::error::CoreError;
 use crate::models::{BotConfig, ExecutionTarget, ReasoningEffort};
-use crate::provider_store::{validate_cloud_workspace_default, ProviderStore};
+use crate::provider_store::{validate_cloud_workspace_default, ProviderStore, WorkspaceDefaultModel};
 use crate::providers::{
     is_builtin_provider, provider_env_vars, provider_requires_api_key,
     resolve_and_validate_provider_url, ProviderApiFormat, ProviderRequestConfig,
@@ -225,6 +225,286 @@ pub fn resolve_model_route(
         bot_cfg.model.reasoning_effort,
         RouteSource::WorkspaceDefault,
     )
+}
+
+/// Authoritative status for a resolved route displayed in the UI or checked before dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolvedRouteStatus {
+    Resolved,
+    Unconfigured,
+    Unknown,
+    Unavailable,
+}
+
+/// Non-secret summary of a single inference destination (interactive desktop or daemon scheduled).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectiveRouteSummary {
+    pub status: ResolvedRouteStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<PinnedModelRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Authoritative non-secret routing snapshot distinguishing interactive desktop inference
+/// from daemon-hosted scheduled execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotEffectiveRouting {
+    pub interactive: EffectiveRouteSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_scheduled: Option<EffectiveRouteSummary>,
+}
+
+/// Resolves and validates a host's cloud-only workspace default into a concrete non-secret route
+/// (including custom cloud provider `base_url` and `api_format` from that host's `providers.json`).
+pub fn resolve_workspace_default_route(
+    data_dir: &Path,
+) -> Result<Option<PinnedModelRoute>, CoreError> {
+    let pstore = ProviderStore::new(data_dir.to_path_buf());
+    let data = pstore.load()?;
+    let Some(def) = data.default_model.as_ref() else {
+        return Ok(None);
+    };
+    let valid_def = validate_cloud_workspace_default(&data, def)?;
+    resolve_concrete_route(
+        &pstore,
+        &valid_def.provider,
+        &valid_def.model_id,
+        valid_def.base_url.as_deref(),
+        ReasoningEffort::Low,
+        RouteSource::WorkspaceDefault,
+    )
+    .map(Some)
+}
+
+fn bot_has_explicit_model(bot_cfg: &BotConfig) -> bool {
+    !bot_cfg.model.inherit_workspace_default
+        && !bot_cfg.model.provider.trim().is_empty()
+        && !bot_cfg.model.model_id.trim().is_empty()
+}
+
+fn resolve_daemon_inherited_route(
+    daemon_online: Option<bool>,
+    daemon_default_model: Option<&WorkspaceDefaultModel>,
+    daemon_default_route: Option<&PinnedModelRoute>,
+) -> EffectiveRouteSummary {
+    if daemon_online != Some(true) {
+        return EffectiveRouteSummary {
+            status: ResolvedRouteStatus::Unknown,
+            route: None,
+            reason: Some(
+                "Daemon is offline — scheduled daemon default model is unknown.".to_string(),
+            ),
+        };
+    }
+
+    if let Some(d_route) = daemon_default_route {
+        let provider_clean = d_route.provider.trim();
+        let model_clean = d_route.model_id.trim();
+        if matches!(provider_clean.to_ascii_lowercase().as_str(), "ollama" | "lmstudio") {
+            return EffectiveRouteSummary {
+                status: ResolvedRouteStatus::Unavailable,
+                route: None,
+                reason: Some(format!(
+                    "Daemon default provider '{provider_clean}' must be a cloud provider."
+                )),
+            };
+        }
+        if let Err(err) = validate_model_id(provider_clean, model_clean) {
+            return EffectiveRouteSummary {
+                status: ResolvedRouteStatus::Unavailable,
+                route: None,
+                reason: Some(err.to_string()),
+            };
+        }
+        let validated_url =
+            match resolve_and_validate_provider_url(provider_clean, Some(&d_route.base_url)) {
+                Ok(url) => url,
+                Err(err) => {
+                    return EffectiveRouteSummary {
+                        status: ResolvedRouteStatus::Unavailable,
+                        route: None,
+                        reason: Some(err.to_string()),
+                    };
+                }
+            };
+        let transport = classify_route_transport(provider_clean, model_clean, &validated_url);
+        if transport != RouteTransport::Cloud {
+            return EffectiveRouteSummary {
+                status: ResolvedRouteStatus::Unavailable,
+                route: None,
+                reason: Some("Daemon default endpoint must be a non-loopback cloud endpoint.".into()),
+            };
+        }
+        return EffectiveRouteSummary {
+            status: ResolvedRouteStatus::Resolved,
+            route: Some(PinnedModelRoute {
+                provider: provider_clean.to_string(),
+                model_id: model_clean.to_string(),
+                base_url: validated_url,
+                api_format: d_route.api_format,
+                requires_api_key: d_route.requires_api_key,
+                transport,
+                source: RouteSource::WorkspaceDefault,
+                reasoning_effort: d_route.reasoning_effort,
+            }),
+            reason: None,
+        };
+    }
+
+    if let Some(d_model) = daemon_default_model {
+        let provider_clean = d_model.provider.trim();
+        let model_clean = d_model.model_id.trim();
+        if matches!(provider_clean.to_ascii_lowercase().as_str(), "ollama" | "lmstudio") {
+            return EffectiveRouteSummary {
+                status: ResolvedRouteStatus::Unavailable,
+                route: None,
+                reason: Some(format!(
+                    "Daemon default provider '{provider_clean}' must be a cloud provider."
+                )),
+            };
+        }
+        if let Err(err) = validate_model_id(provider_clean, model_clean) {
+            return EffectiveRouteSummary {
+                status: ResolvedRouteStatus::Unavailable,
+                route: None,
+                reason: Some(err.to_string()),
+            };
+        }
+        let custom_url = d_model.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let is_builtin_cloud =
+            is_builtin_provider(provider_clean) && provider_requires_api_key(provider_clean);
+        if !is_builtin_cloud && custom_url.is_none() {
+            return EffectiveRouteSummary {
+                status: ResolvedRouteStatus::Unavailable,
+                route: None,
+                reason: Some(
+                    "Daemon default provider cannot be verified without its endpoint.".to_string(),
+                ),
+            };
+        }
+        let validated_url = match resolve_and_validate_provider_url(provider_clean, custom_url) {
+            Ok(url) => url,
+            Err(err) => {
+                return EffectiveRouteSummary {
+                    status: ResolvedRouteStatus::Unavailable,
+                    route: None,
+                    reason: Some(err.to_string()),
+                };
+            }
+        };
+        let transport = classify_route_transport(provider_clean, model_clean, &validated_url);
+        if transport != RouteTransport::Cloud {
+            return EffectiveRouteSummary {
+                status: ResolvedRouteStatus::Unavailable,
+                route: None,
+                reason: Some("Daemon default endpoint must be a non-loopback cloud endpoint.".into()),
+            };
+        }
+        return EffectiveRouteSummary {
+            status: ResolvedRouteStatus::Resolved,
+            route: Some(PinnedModelRoute {
+                provider: provider_clean.to_string(),
+                model_id: model_clean.to_string(),
+                base_url: validated_url,
+                api_format: None,
+                requires_api_key: if is_builtin_cloud { true } else { true },
+                transport,
+                source: RouteSource::WorkspaceDefault,
+                reasoning_effort: ReasoningEffort::Low,
+            }),
+            reason: None,
+        };
+    }
+
+    EffectiveRouteSummary {
+        status: ResolvedRouteStatus::Unconfigured,
+        route: None,
+        reason: Some(
+            "No cloud default configured on the daemon host. Set default_model in the daemon's providers.json."
+                .to_string(),
+        ),
+    }
+}
+
+/// Computes the authoritative non-secret routing snapshot for a bot, strictly keeping
+/// desktop interactive chat (always resolved against `desktop_data_dir`) separate from
+/// daemon-hosted scheduled execution.
+pub fn resolve_bot_effective_routing(
+    desktop_data_dir: &Path,
+    bot_cfg: &BotConfig,
+    daemon_online: Option<bool>,
+    daemon_default_model: Option<&WorkspaceDefaultModel>,
+    daemon_default_route: Option<&PinnedModelRoute>,
+) -> BotEffectiveRouting {
+    let interactive = match resolve_model_route(
+        desktop_data_dir,
+        bot_cfg,
+        ExecutionTarget::Local,
+        None,
+        None,
+    ) {
+        Ok(route) => EffectiveRouteSummary {
+            status: ResolvedRouteStatus::Resolved,
+            route: Some(route),
+            reason: None,
+        },
+        Err(CoreError::Validation(msg))
+            if !bot_has_explicit_model(bot_cfg)
+                && matches!(
+                    ProviderStore::new(desktop_data_dir.to_path_buf()).default_model(),
+                    Ok(None)
+                ) =>
+        {
+            EffectiveRouteSummary {
+                status: ResolvedRouteStatus::Unconfigured,
+                route: None,
+                reason: Some(msg),
+            }
+        }
+        Err(err) => EffectiveRouteSummary {
+            status: ResolvedRouteStatus::Unavailable,
+            route: None,
+            reason: Some(err.to_string()),
+        },
+    };
+
+    let daemon_scheduled = if bot_cfg.execution_target == ExecutionTarget::Remote {
+        if bot_has_explicit_model(bot_cfg) {
+            match resolve_model_route(
+                desktop_data_dir,
+                bot_cfg,
+                ExecutionTarget::Remote,
+                None,
+                None,
+            ) {
+                Ok(route) => Some(EffectiveRouteSummary {
+                    status: ResolvedRouteStatus::Resolved,
+                    route: Some(route),
+                    reason: None,
+                }),
+                Err(err) => Some(EffectiveRouteSummary {
+                    status: ResolvedRouteStatus::Unavailable,
+                    route: None,
+                    reason: Some(err.to_string()),
+                }),
+            }
+        } else {
+            Some(resolve_daemon_inherited_route(
+                daemon_online,
+                daemon_default_model,
+                daemon_default_route,
+            ))
+        }
+    } else {
+        None
+    };
+
+    BotEffectiveRouting {
+        interactive,
+        daemon_scheduled,
+    }
 }
 
 /// Builds a `ProviderRequestConfig` from a resolved route and host-local credential lookup.
@@ -499,6 +779,194 @@ mod tests {
         assert_eq!(
             classify_route_transport("ollama", "llama3.2", "http://127.0.0.1:11434"),
             RouteTransport::Local
+        );
+    }
+
+    #[test]
+    fn desktop_and_daemon_with_different_defaults_stay_distinct() {
+        let dir = tempdir().unwrap();
+        let pstore = ProviderStore::new(dir.path().to_path_buf());
+        pstore
+            .set_default_model(Some(WorkspaceDefaultModel {
+                provider: "openrouter".into(),
+                model_id: "openrouter/free".into(),
+                base_url: None,
+            }))
+            .unwrap();
+
+        let daemon_default = WorkspaceDefaultModel {
+            provider: "groq".into(),
+            model_id: "llama-3.3-70b-versatile".into(),
+            base_url: None,
+        };
+        let remote_cfg: BotConfig = serde_json::from_str(
+            r#"{"id":"r1","name":"Remote","execution_target":"remote","model":{"inherit_workspace_default":true,"provider":"","model_id":"","temperature":0.7}}"#,
+        )
+        .unwrap();
+
+        let routing = resolve_bot_effective_routing(
+            dir.path(),
+            &remote_cfg,
+            Some(true),
+            Some(&daemon_default),
+            None,
+        );
+        assert_eq!(routing.interactive.status, ResolvedRouteStatus::Resolved);
+        let ir = routing.interactive.route.unwrap();
+        assert_eq!(ir.provider, "openrouter");
+        assert_eq!(ir.model_id, "openrouter/free");
+        assert_eq!(ir.transport, RouteTransport::Cloud);
+
+        let daemon = routing.daemon_scheduled.expect("remote bot includes daemon route");
+        assert_eq!(daemon.status, ResolvedRouteStatus::Resolved);
+        let dr = daemon.route.unwrap();
+        assert_eq!(dr.provider, "groq");
+        assert_eq!(dr.model_id, "llama-3.3-70b-versatile");
+        assert_eq!(dr.transport, RouteTransport::Cloud);
+    }
+
+    #[test]
+    fn providers_json_non_loopback_local_override_classifies_as_cloud() {
+        let dir = tempdir().unwrap();
+        let pstore = ProviderStore::new(dir.path().to_path_buf());
+        pstore
+            .set_local_base_url("ollama", Some("https://ollama.example.com".into()))
+            .unwrap();
+
+        let cfg: BotConfig = serde_json::from_str(
+            r#"{"id":"o1","name":"Ollama","model":{"inherit_workspace_default":false,"provider":"ollama","model_id":"llama3.2","base_url":null,"temperature":0.3}}"#,
+        )
+        .unwrap();
+        let routing = resolve_bot_effective_routing(dir.path(), &cfg, None, None, None);
+        assert_eq!(routing.interactive.status, ResolvedRouteStatus::Resolved);
+        let ir = routing.interactive.route.unwrap();
+        assert_eq!(ir.provider, "ollama");
+        assert_eq!(ir.base_url, "https://ollama.example.com");
+        assert_eq!(ir.transport, RouteTransport::Cloud);
+    }
+
+    #[test]
+    fn custom_provider_classification_and_unknown_provider_unavailable() {
+        let dir = tempdir().unwrap();
+        let pstore = ProviderStore::new(dir.path().to_path_buf());
+        pstore
+            .upsert_custom_provider(UpsertCustomProviderRequest {
+                id: Some("local-gw".into()),
+                name: "Local GW".into(),
+                api_format: ProviderApiFormat::Openai,
+                base_url: "http://127.0.0.1:8080/v1".into(),
+                default_model: "local-m".into(),
+                models: vec!["local-m".into()],
+                requires_api_key: false,
+            })
+            .unwrap();
+        pstore
+            .upsert_custom_provider(UpsertCustomProviderRequest {
+                id: Some("cloud-gw".into()),
+                name: "Cloud GW".into(),
+                api_format: ProviderApiFormat::Openai,
+                base_url: "https://gw.example.com/v1".into(),
+                default_model: "cloud-m".into(),
+                models: vec!["cloud-m".into()],
+                requires_api_key: true,
+            })
+            .unwrap();
+
+        let local_cfg: BotConfig = serde_json::from_str(
+            r#"{"id":"l","name":"L","model":{"inherit_workspace_default":false,"provider":"local-gw","model_id":"local-m","temperature":0.2}}"#,
+        )
+        .unwrap();
+        let r_local = resolve_bot_effective_routing(dir.path(), &local_cfg, None, None, None);
+        assert_eq!(r_local.interactive.route.unwrap().transport, RouteTransport::Local);
+
+        let cloud_cfg: BotConfig = serde_json::from_str(
+            r#"{"id":"c","name":"C","model":{"inherit_workspace_default":false,"provider":"cloud-gw","model_id":"cloud-m","temperature":0.2}}"#,
+        )
+        .unwrap();
+        let r_cloud = resolve_bot_effective_routing(dir.path(), &cloud_cfg, None, None, None);
+        assert_eq!(r_cloud.interactive.route.unwrap().transport, RouteTransport::Cloud);
+
+        let missing_cfg: BotConfig = serde_json::from_str(
+            r#"{"id":"m","name":"M","model":{"inherit_workspace_default":false,"provider":"ghost-gw","model_id":"x","temperature":0.2}}"#,
+        )
+        .unwrap();
+        let r_missing = resolve_bot_effective_routing(dir.path(), &missing_cfg, None, None, None);
+        assert_eq!(r_missing.interactive.status, ResolvedRouteStatus::Unavailable);
+        assert!(r_missing.interactive.route.is_none());
+    }
+
+    #[test]
+    fn missing_offline_and_invalid_daemon_default_states() {
+        let dir = tempdir().unwrap();
+        let remote_cfg: BotConfig = serde_json::from_str(
+            r#"{"id":"r","name":"R","execution_target":"remote","model":{"inherit_workspace_default":true,"provider":"","model_id":"","temperature":0.7}}"#,
+        )
+        .unwrap();
+
+        // Offline -> Unknown (and desktop interactive is Unconfigured because desktop default is unset).
+        let offline = resolve_bot_effective_routing(dir.path(), &remote_cfg, Some(false), None, None);
+        assert_eq!(offline.interactive.status, ResolvedRouteStatus::Unconfigured);
+        assert_eq!(
+            offline.daemon_scheduled.unwrap().status,
+            ResolvedRouteStatus::Unknown
+        );
+
+        // Online with no daemon default -> Unconfigured.
+        let uncfg = resolve_bot_effective_routing(dir.path(), &remote_cfg, Some(true), None, None);
+        assert_eq!(
+            uncfg.daemon_scheduled.unwrap().status,
+            ResolvedRouteStatus::Unconfigured
+        );
+
+        // Online with invalid local daemon default -> Unavailable.
+        let bad_local = WorkspaceDefaultModel {
+            provider: "ollama".into(),
+            model_id: "llama3.2".into(),
+            base_url: None,
+        };
+        let invalid = resolve_bot_effective_routing(
+            dir.path(),
+            &remote_cfg,
+            Some(true),
+            Some(&bad_local),
+            None,
+        );
+        assert_eq!(
+            invalid.daemon_scheduled.unwrap().status,
+            ResolvedRouteStatus::Unavailable
+        );
+
+        // Online with unknown custom daemon default lacking endpoint -> Unavailable.
+        let opaque_custom = WorkspaceDefaultModel {
+            provider: "custom-remote-gw".into(),
+            model_id: "m1".into(),
+            base_url: None,
+        };
+        let opaque = resolve_bot_effective_routing(
+            dir.path(),
+            &remote_cfg,
+            Some(true),
+            Some(&opaque_custom),
+            None,
+        );
+        assert_eq!(
+            opaque.daemon_scheduled.unwrap().status,
+            ResolvedRouteStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn ollama_cloud_proxy_model_classifies_as_cloud() {
+        let dir = tempdir().unwrap();
+        let cfg: BotConfig = serde_json::from_str(
+            r#"{"id":"p","name":"P","model":{"inherit_workspace_default":false,"provider":"ollama","model_id":"qwen3:cloud","base_url":"http://127.0.0.1:11434","temperature":0.2}}"#,
+        )
+        .unwrap();
+        let routing = resolve_bot_effective_routing(dir.path(), &cfg, None, None, None);
+        assert_eq!(routing.interactive.status, ResolvedRouteStatus::Resolved);
+        assert_eq!(
+            routing.interactive.route.unwrap().transport,
+            RouteTransport::Cloud
         );
     }
 }

@@ -24,11 +24,13 @@ import {
 import {
   formatBackendError,
   isTauriRuntime,
+  resolveBotRouting,
   validateScheduleExpression,
   verifyDirectoryPath,
 } from "../api/bots";
 import type {
   BotDetails,
+  BotEffectiveRouting,
   DaemonStatusResponse,
   DirectoryCheckResult,
   ExecutionTarget,
@@ -44,8 +46,8 @@ import type {
 } from "../types/bot";
 import {
   defaultModelFor,
+  formatEffectiveRoute,
   providerOptions,
-  resolveDisplayRoute,
 } from "../utils/providers";
 import { BotAvatar, type BotMood } from "./BotAvatar";
 import { ProviderLogo } from "./ProviderLogo";
@@ -143,6 +145,7 @@ interface RightInspectorProps {
   rawConfigError: string | null;
   providers?: ProviderSettingsSummary[];
   workspaceDefaultModel?: WorkspaceDefaultModel | null;
+  effectiveRouting?: BotEffectiveRouting | null;
   daemonStatus: DaemonStatusResponse | null;
   daemonSyncing: boolean;
   runningRoutines: Record<string, boolean>;
@@ -175,6 +178,7 @@ export function RightInspector({
   rawConfigError,
   providers,
   workspaceDefaultModel = null,
+  effectiveRouting = null,
   daemonStatus,
   daemonSyncing,
   runningRoutines,
@@ -218,6 +222,7 @@ export function RightInspector({
   const [updateMemoryMode, setUpdateMemoryMode] = useState<PermissionMode>("ask");
   const [dirCheck, setDirCheck] = useState<DirectoryCheckResult | null>(null);
   const [checkingDir, setCheckingDir] = useState(false);
+  const [draftRouting, setDraftRouting] = useState<BotEffectiveRouting | null>(null);
 
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [catchUpMissed, setCatchUpMissed] = useState(true);
@@ -480,6 +485,61 @@ export function RightInspector({
   const filesDirty = skillDirty || memoryDirty || rawConfigDirty;
 
   const anyDirty = detailsDirty || builderDirty || filesDirty;
+
+  useEffect(() => {
+    if (!isTauriRuntime() || !bot?.config) {
+      setDraftRouting(null);
+      return;
+    }
+    let cancelled = false;
+    void resolveBotRouting({
+      botId: bot.id,
+      draftModel: {
+        ...bot.config.model,
+        inherit_workspace_default: inheritWorkspaceDefault,
+        provider: inheritWorkspaceDefault ? "" : provider,
+        model_id: inheritWorkspaceDefault ? "" : modelId,
+        base_url: inheritWorkspaceDefault ? null : baseUrl.trim() || null,
+      },
+      executionTarget,
+      daemonOnline: daemonStatus?.online ?? false,
+      daemonDefaultModel: daemonStatus?.default_model ?? null,
+      daemonDefaultRoute: daemonStatus?.default_route ?? null,
+    })
+      .then((res) => {
+        if (!cancelled) setDraftRouting(res);
+      })
+      .catch(() => {
+        if (!cancelled) setDraftRouting(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    bot?.id,
+    bot?.config,
+    inheritWorkspaceDefault,
+    provider,
+    modelId,
+    baseUrl,
+    executionTarget,
+    workspaceDefaultModel,
+    providers,
+    daemonStatus?.online,
+    daemonStatus?.default_model,
+    daemonStatus?.default_route,
+  ]);
+
+  const currentRouting = draftRouting ?? effectiveRouting;
+  const interactiveDisplay = formatEffectiveRoute(
+    currentRouting?.interactive,
+    providers,
+    "interactive",
+  );
+  const daemonDisplay =
+    executionTarget === "remote" && currentRouting?.daemon_scheduled
+      ? formatEffectiveRoute(currentRouting.daemon_scheduled, providers, "daemon")
+      : null;
 
   useEffect(() => {
     onDirtyChange(anyDirty);
@@ -884,36 +944,17 @@ export function RightInspector({
                       Model
                     </span>
                     <span className="inspector-summary-row__right">
-                      {(() => {
-                        const effective = resolveDisplayRoute(
-                          bot.config
-                            ? {
-                                ...bot.config.model,
-                                inherit_workspace_default: inheritWorkspaceDefault,
-                                provider: inheritWorkspaceDefault ? "" : provider,
-                                model_id: inheritWorkspaceDefault ? "" : modelId,
-                                base_url: inheritWorkspaceDefault ? null : baseUrl || null,
-                              }
-                            : null,
-                          executionTarget,
-                          workspaceDefaultModel,
-                          daemonStatus,
-                          providers,
-                        );
-                        return (
-                          <span
-                            className="inspector-summary-row__val inspector-summary-row__val--mono inline-flex items-center gap-1.5"
-                            title={`${effective.label} (${effective.badge})`}
-                          >
-                            {effective.provider && (
-                              <ProviderLogo provider={effective.provider} size={13} />
-                            )}
-                            <span className="truncate">
-                              {effective.modelId || effective.badge}
-                            </span>
-                          </span>
-                        );
-                      })()}
+                      <span
+                        className="inspector-summary-row__val inspector-summary-row__val--mono inline-flex items-center gap-1.5"
+                        title={`${interactiveDisplay.label} (${interactiveDisplay.badge})`}
+                      >
+                        {interactiveDisplay.provider && (
+                          <ProviderLogo provider={interactiveDisplay.provider} size={13} />
+                        )}
+                        <span className="truncate">
+                          {interactiveDisplay.modelId || interactiveDisplay.badge}
+                        </span>
+                      </span>
                       {expandedGroup === "model" ? (
                         <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
                       ) : (
@@ -921,70 +962,66 @@ export function RightInspector({
                       )}
                     </span>
                   </button>
-                  {expandedGroup === "model" && (() => {
-                    const effective = resolveDisplayRoute(
-                      bot.config
-                        ? {
-                            ...bot.config.model,
-                            inherit_workspace_default: inheritWorkspaceDefault,
-                            provider: inheritWorkspaceDefault ? "" : provider,
-                            model_id: inheritWorkspaceDefault ? "" : modelId,
-                            base_url: inheritWorkspaceDefault ? null : baseUrl || null,
-                          }
-                        : null,
-                      executionTarget,
-                      workspaceDefaultModel,
-                      daemonStatus,
-                      providers,
-                    );
-                    return (
+                  {expandedGroup === "model" && (
                     <div className="inspector-section__body">
-                      <div className="flex items-center justify-between gap-2 pb-1">
-                        <span className="text-[12px] text-[var(--text-muted)] truncate" title={effective.label}>
-                          {inheritWorkspaceDefault
-                            ? effective.source === "daemon_default"
-                              ? daemonStatus?.online
-                                ? `Daemon default · ${effective.label}`
-                                : "Daemon offline — default unknown"
-                              : effective.source === "workspace_default"
-                                ? `Desktop default · ${effective.label}`
-                                : effective.label
-                            : `Custom override · ${effective.badge}`}
-                        </span>
-                        {!inheritWorkspaceDefault ? (
-                          <button
-                            type="button"
-                            className="quiet-link shrink-0"
-                            onClick={() => {
-                              setInheritWorkspaceDefault(true);
-                              setProvider("");
-                              setModelId("");
-                              setBaseUrl("");
-                            }}
+                      <div className="flex flex-col gap-1 pb-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className="text-[12px] text-[var(--text-muted)] truncate"
+                            title={interactiveDisplay.label}
                           >
-                            {executionTarget === "remote"
-                              ? "Use daemon default"
-                              : "Use workspace default"}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="quiet-link shrink-0"
-                            onClick={() => {
-                              const seedProvider =
-                                effective.provider ||
-                                allProviders.find((p) => p.category === "cloud")?.value ||
-                                allProviders[0]?.value ||
-                                "";
-                              const seedModel =
-                                effective.modelId || defaultModelFor(providers, seedProvider);
-                              setInheritWorkspaceDefault(false);
-                              setProvider(seedProvider);
-                              setModelId(seedModel);
-                            }}
+                            {daemonDisplay
+                              ? `Interactive chat (this PC): ${interactiveDisplay.status === "resolved" ? interactiveDisplay.label : interactiveDisplay.badge}`
+                              : inheritWorkspaceDefault
+                                ? `Desktop default · ${interactiveDisplay.label}`
+                                : `Custom override · ${interactiveDisplay.badge}`}
+                          </span>
+                          {!inheritWorkspaceDefault ? (
+                            <button
+                              type="button"
+                              className="quiet-link shrink-0"
+                              onClick={() => {
+                                setInheritWorkspaceDefault(true);
+                                setProvider("");
+                                setModelId("");
+                                setBaseUrl("");
+                              }}
+                            >
+                              Use workspace default
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="quiet-link shrink-0"
+                              onClick={() => {
+                                const seedProvider =
+                                  interactiveDisplay.provider ||
+                                  allProviders.find((p) => p.category === "cloud")?.value ||
+                                  allProviders[0]?.value ||
+                                  "";
+                                const seedModel =
+                                  interactiveDisplay.modelId ||
+                                  defaultModelFor(providers, seedProvider);
+                                setInheritWorkspaceDefault(false);
+                                setProvider(seedProvider);
+                                setModelId(seedModel);
+                              }}
+                            >
+                              Override model
+                            </button>
+                          )}
+                        </div>
+                        {daemonDisplay && (
+                          <span
+                            className="text-[11px] text-[var(--text-muted)] truncate"
+                            title={daemonDisplay.label}
                           >
-                            Override model
-                          </button>
+                            {`24/7 Daemon scheduled: ${
+                              daemonDisplay.status === "resolved"
+                                ? `${daemonDisplay.label} (${daemonDisplay.badge})`
+                                : daemonDisplay.label
+                            }`}
+                          </span>
                         )}
                       </div>
 
@@ -1115,8 +1152,7 @@ export function RightInspector({
                         />
                       </div>
                     </div>
-                    );
-                  })()}
+                  )}
 
                   <button
                     type="button"
@@ -1465,14 +1501,9 @@ export function RightInspector({
                 <BotConnectorsList
                   key={bot.id}
                   botId={bot.id}
-                  modelProvider={
-                    resolveDisplayRoute(
-                      bot.config?.model,
-                      bot.config?.execution_target ?? "local",
-                      workspaceDefaultModel,
-                      daemonStatus,
-                      providers,
-                    ).provider || undefined
+                  isLocalTransport={
+                    currentRouting?.interactive.status === "resolved" &&
+                    currentRouting.interactive.route?.transport === "local"
                   }
                   onOpenConnectors={onOpenConnectors}
                 />

@@ -1426,25 +1426,15 @@ pub async fn send_chat_message(
 
     let data_dir_for_route = state.data_dir.clone();
     let cfg_for_route = cfg.clone();
-    let target_for_route = cfg.execution_target;
     let override_for_route = model_override;
     let (resolved_route, req_cfg) = tauri::async_runtime::spawn_blocking(move || {
-        let route = wiskbot_core::resolve_model_route(
+        resolve_interactive_chat_route(
             &data_dir_for_route,
             &cfg_for_route,
-            target_for_route,
             override_for_route.as_ref(),
-            None,
-        )
-        .map_err(ErrorPayload::from)?;
-        let req = wiskbot_core::resolve_provider_request(
-            &route,
-            cfg_for_route.model.temperature,
-            target_for_route,
             |p| resolve_provider_secret(p).map(|(k, _)| k),
         )
-        .map_err(ErrorPayload::from)?;
-        Ok::<_, ErrorPayload>((route, req))
+        .map_err(ErrorPayload::from)
     })
     .await
     .map_err(|e| ErrorPayload {
@@ -3844,6 +3834,7 @@ async fn build_offline_daemon_status(
                 .count(),
             last_tick_at: None,
             default_model: None,
+            default_route: None,
         })
     })
     .await
@@ -5295,6 +5286,64 @@ fn upsert_mcp_server_preserves_legacy_plaintext_secret_when_keyring_fails() {
 }
 
 #[test]
+fn resolve_interactive_chat_route_matches_desktop_routing_for_remote_bot() {
+    let dir = std::env::temp_dir().join(format!(
+        "wiskbot-interactive-route-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pstore = wiskbot_core::ProviderStore::new(dir.clone());
+    pstore
+        .set_default_model(Some(wiskbot_core::WorkspaceDefaultModel {
+            provider: "openrouter".into(),
+            model_id: "openrouter/free".into(),
+            base_url: None,
+        }))
+        .unwrap();
+
+    let remote_cfg: wiskbot_core::BotConfig = serde_json::from_str(
+        r#"{"id":"r1","name":"Remote","execution_target":"remote","model":{"inherit_workspace_default":true,"provider":"","model_id":"","temperature":0.7}}"#,
+    )
+    .unwrap();
+    let daemon_default = wiskbot_core::WorkspaceDefaultModel {
+        provider: "groq".into(),
+        model_id: "llama-3.3-70b-versatile".into(),
+        base_url: None,
+    };
+    let effective = wiskbot_core::resolve_bot_effective_routing(
+        &dir,
+        &remote_cfg,
+        Some(true),
+        Some(&daemon_default),
+        None,
+    );
+    let expected = effective.interactive.route.expect("interactive route");
+    assert_eq!(expected.provider, "openrouter");
+    assert_eq!(
+        effective.daemon_scheduled.unwrap().route.unwrap().provider,
+        "groq"
+    );
+
+    // Interactive chat MUST hit the exact same desktop route as effective.interactive.
+    let (actual_route, req) =
+        resolve_interactive_chat_route(&dir, &remote_cfg, None, |_| Ok(Some("fake".into())))
+            .unwrap();
+    assert_eq!(actual_route, expected);
+    assert_eq!(req.provider, "openrouter");
+
+    // Missing desktop key MUST produce a desktop error, NOT a daemon error.
+    let err = resolve_interactive_chat_route(&dir, &remote_cfg, None, |_| Ok(None)).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("Settings → Providers & Keys"), "got: {msg}");
+    assert!(!msg.contains("daemon host"), "got: {msg}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn detects_recoverable_malformed_tool_errors() {
     assert!(is_recoverable_malformed_tool_error(&CoreError::Provider {
         provider: "google_ai_studio".to_string(),
@@ -5552,4 +5601,84 @@ pub async fn set_workspace_default_model(
         message: format!("Failed to save workspace default model: {e}"),
         details: None,
     })?
+}
+
+/// Interactive desktop chat ALWAYS resolves against the desktop workspace's `providers.json`
+/// and desktop credential store (`ExecutionTarget::Local`), even for bots whose scheduled
+/// routines target a remote 24/7 daemon.
+pub(crate) fn resolve_interactive_chat_route(
+    data_dir: &std::path::Path,
+    cfg: &wiskbot_core::BotConfig,
+    model_override: Option<&wiskbot_core::ModelOverride>,
+    secret: impl FnOnce(&str) -> Result<Option<String>, CoreError>,
+) -> Result<(wiskbot_core::PinnedModelRoute, wiskbot_core::ProviderRequestConfig), CoreError> {
+    let route = wiskbot_core::resolve_model_route(
+        data_dir,
+        cfg,
+        ExecutionTarget::Local,
+        model_override,
+        None,
+    )?;
+    let req = wiskbot_core::resolve_provider_request(
+        &route,
+        cfg.model.temperature,
+        ExecutionTarget::Local,
+        secret,
+    )?;
+    Ok((route, req))
+}
+
+#[tauri::command]
+pub async fn resolve_bot_routing(
+    bot_id: Option<String>,
+    draft_model: Option<wiskbot_core::ModelSettings>,
+    execution_target: Option<ExecutionTarget>,
+    daemon_online: Option<bool>,
+    daemon_default_model: Option<wiskbot_core::WorkspaceDefaultModel>,
+    daemon_default_route: Option<wiskbot_core::PinnedModelRoute>,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::BotEffectiveRouting, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    with_store(Arc::clone(&state.store), move |store| {
+        let mut cfg = if let Some(id) = bot_id {
+            let bot = store.get_bot(&id).map_err(ErrorPayload::from)?;
+            bot.config.ok_or_else(|| {
+                ErrorPayload::from(CoreError::Validation(
+                    "Repair config.json before resolving model routing.".to_string(),
+                ))
+            })?
+        } else {
+            wiskbot_core::BotConfig {
+                schema_version: 1,
+                id: "new-bot".to_string(),
+                name: "New bot".to_string(),
+                avatar_id: "wisk".to_string(),
+                description: String::new(),
+                role: "Assistant".to_string(),
+                execution_target: execution_target.unwrap_or(ExecutionTarget::Local),
+                model: wiskbot_core::ModelSettings::inherit_default(0.7),
+                notion_read_only: false,
+                google_calendar_read_only: false,
+                gmail_read_only: false,
+                permissions: wiskbot_core::ToolPermissions::default(),
+                schedule: wiskbot_core::ScheduleConfig::default(),
+                created_at: wiskbot_core::models::now_rfc3339(),
+                updated_at: wiskbot_core::models::now_rfc3339(),
+            }
+        };
+        if let Some(m) = draft_model {
+            cfg.model = m;
+        }
+        if let Some(t) = execution_target {
+            cfg.execution_target = t;
+        }
+        Ok(wiskbot_core::resolve_bot_effective_routing(
+            &data_dir,
+            &cfg,
+            daemon_online,
+            daemon_default_model.as_ref(),
+            daemon_default_route.as_ref(),
+        ))
+    })
+    .await
 }

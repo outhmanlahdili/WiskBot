@@ -4,15 +4,16 @@ import {
   applyFolderOrganization,
   formatBackendError,
   gatherResearchSources,
-  getBot,
   openExternalUrl,
   openWorkspacePath,
   pickFolder,
   previewFolderOrganization,
+  resolveBotRouting,
 } from "../api/bots";
 import type {
   ApplyOrganizationReport,
   BotDetails,
+  BotEffectiveRouting,
   BotSummary,
   CollectedCitationSource,
   DaemonStatusResponse,
@@ -97,10 +98,6 @@ const ORGANIZE_MODE_OPTIONS = [
   { value: "custom_rules" as const, label: "Custom rule" },
 ];
 
-function isLocalProvider(provider?: string | null): boolean {
-  return provider === "ollama" || provider === "lmstudio";
-}
-
 export function WorkflowLauncherModal({
   kind,
   bots,
@@ -118,8 +115,7 @@ export function WorkflowLauncherModal({
 }: WorkflowLauncherModalProps) {
   const healthyBots = useMemo(() => bots.filter((b) => b.status.kind === "ok"), [bots]);
   const [chosenBotId, setChosenBotId] = useState("");
-  const [chosenBotProvider, setChosenBotProvider] = useState<string | null>(null);
-  const [chosenBotConfig, setChosenBotConfig] = useState<BotDetails["config"]>(null);
+  const [chosenRouting, setChosenRouting] = useState<BotEffectiveRouting | null>(null);
 
   // Research state
   const [topic, setTopic] = useState("");
@@ -167,50 +163,44 @@ export function WorkflowLauncherModal({
   );
   useEffect(() => {
     if (!kind || !chosenBotId) {
-      setChosenBotProvider(null);
-      setChosenBotConfig(null);
-      return;
-    }
-    const resolveEffective = (cfg: BotDetails["config"]): string | null => {
-      if (!cfg) return null;
-      const inherits =
-        Boolean(cfg.model.inherit_workspace_default) ||
-        (!cfg.model.provider.trim() && !cfg.model.model_id.trim());
-      if (!inherits) return cfg.model.provider;
-      return cfg.execution_target === "remote"
-        ? daemonStatus?.default_model?.provider ?? null
-        : workspaceDefaultModel?.provider ?? null;
-    };
-    if (activeBot?.id === chosenBotId && activeBot.config) {
-      setChosenBotConfig(activeBot.config);
-      setChosenBotProvider(resolveEffective(activeBot.config));
+      setChosenRouting(null);
       return;
     }
     let cancelled = false;
-    void getBot(chosenBotId)
-      .then((d) => {
-        if (!cancelled) {
-          setChosenBotConfig(d.config);
-          setChosenBotProvider(resolveEffective(d.config));
-        }
+    void resolveBotRouting({
+      botId: chosenBotId,
+      daemonOnline: daemonStatus?.online ?? false,
+      daemonDefaultModel: daemonStatus?.default_model ?? null,
+      daemonDefaultRoute: daemonStatus?.default_route ?? null,
+    })
+      .then((res) => {
+        if (!cancelled) setChosenRouting(res);
       })
       .catch(() => {
-        if (!cancelled) {
-          setChosenBotConfig(null);
-          setChosenBotProvider(null);
-        }
+        if (!cancelled) setChosenRouting(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [kind, chosenBotId, activeBot, workspaceDefaultModel, daemonStatus]);
-  const targetProvider = chosenBotProvider ?? null;
+  }, [
+    kind,
+    chosenBotId,
+    workspaceDefaultModel,
+    daemonStatus?.online,
+    daemonStatus?.default_model,
+    daemonStatus?.default_route,
+  ]);
+  const targetProvider = chosenRouting?.interactive.route?.provider ?? null;
   const targetHealth = targetProvider ? healthByProvider[targetProvider] : undefined;
-  const modelReady = Boolean(targetBot && targetProvider && (targetHealth?.available ?? false));
+  const modelReady = Boolean(
+    targetBot &&
+      chosenRouting?.interactive.status === "resolved" &&
+      targetProvider &&
+      (targetHealth?.available ?? false),
+  );
   const targetUsesLocal = Boolean(
-    targetProvider &&
-      isLocalProvider(targetProvider) &&
-      !chosenBotConfig?.model.model_id.toLowerCase().includes("cloud"),
+    chosenRouting?.interactive.status === "resolved" &&
+      chosenRouting.interactive.route?.transport === "local",
   );
 
   useEffect(() => {
@@ -448,6 +438,14 @@ export function WorkflowLauncherModal({
             )}
           </div>
         )}
+        {healthyBots.length > 0 &&
+          kind !== "organize" &&
+          !modelReady &&
+          chosenRouting?.interactive.reason && (
+            <p className="text-[11px] text-[var(--text-muted)] -mt-1">
+              {chosenRouting.interactive.reason}
+            </p>
+          )}
 
         {kind === "research" && (
           <div className="space-y-3.5 min-w-0">

@@ -88,8 +88,10 @@ pub use providers::{
     StreamDelta, StreamResult, KNOWN_PROVIDERS,
 };
 pub use routing::{
-    classify_route_transport, is_loopback_endpoint, resolve_model_route, resolve_provider_request,
-    route_binding_json, ModelOverride, PinnedModelRoute, RouteSource, RouteTransport,
+    classify_route_transport, is_loopback_endpoint, resolve_bot_effective_routing,
+    resolve_model_route, resolve_provider_request, resolve_workspace_default_route,
+    route_binding_json, BotEffectiveRouting, EffectiveRouteSummary, ModelOverride,
+    PinnedModelRoute, ResolvedRouteStatus, RouteSource, RouteTransport,
 };
 pub use schedule::{
     describe_schedule, is_routine_due, next_run_after, parse_schedule_expr, validate_routine,
