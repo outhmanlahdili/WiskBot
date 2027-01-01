@@ -1295,7 +1295,7 @@ export function RightInspector({
                   onExecutionTargetChange={setExecutionTarget}
                 />
               </div>
-              <DesktopTask key={bot.id} bot={bot.id} available={bot.config.execution_target === "local" && !bot.config.permissions.sandbox} />
+              <DesktopTask key={bot.id} bot={bot.id} available={!bot.config.permissions.sandbox} />
 
               <div className="inspector-block">
                 <div className="inspector-block__heading">

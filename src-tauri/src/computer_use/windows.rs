@@ -216,17 +216,15 @@ mod tests {
     use super::*;
     use std::{os::windows::process::CommandExt, process, thread, time::Duration};
 
-    #[test]
-    #[ignore = "requires an interactive Windows desktop"]
-    fn selected_window_capture_and_click_smoke() {
-        struct Child(process::Child);
-        impl Drop for Child {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
+    struct Child(process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
+    }
 
+    fn fixture() -> (Child, Window) {
         let title = format!("WiskBot computer smoke {}", process::id());
         let script = format!(
             r#"
@@ -235,9 +233,11 @@ $form = New-Object Windows.Forms.Form
 $form.Text = '{title}'
 $form.ClientSize = New-Object Drawing.Size(300,180)
 $button = New-Object Windows.Forms.Button
+$button.FlatStyle = [Windows.Forms.FlatStyle]::System
 $button.Text = 'Before'
-$button.Size = New-Object Drawing.Size(160,72)
-$button.Add_Click({{ $button.Text = 'After' }})
+$button.Size = New-Object Drawing.Size(300,180)
+$button.Font = New-Object Drawing.Font('Arial',28)
+$button.Add_Click({{ $button.Text = 'After'; $button.BackColor = [Drawing.Color]::LightBlue }})
 $form.Controls.Add($button)
 [void]$form.ShowDialog()
 "#
@@ -258,6 +258,14 @@ $form.Controls.Add($button)
                     .find(|w| w.title == title && w.pid == child.0.id())
             })
             .expect("find fixture window");
+        thread::sleep(Duration::from_millis(350));
+        (child, window)
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn selected_window_capture_and_click_smoke() {
+        let (_child, window) = fixture();
         let (before, width, height) = capture(&window).expect("capture selected window");
         execute(&window, &Action::Click { x: 40, y: 30 }, width, height)
             .expect("send targeted click");
@@ -266,5 +274,121 @@ $form.Controls.Add($button)
             capture(&window).is_ok_and(|(png, _, _)| png != before)
         });
         assert!(changed, "the fixture button did not change after click");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an interactive Windows session and a downloaded Ollama vision model"]
+    async fn local_vision_approval_round_trip() {
+        use super::super::{advance, control, decide, Control};
+        use std::sync::{Arc, Mutex};
+        use wiskbot_core::{task_runs::Status, ApprovalDecision, BotStore, ExecutionTarget};
+
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = temp.path().to_owned();
+        let store = BotStore::new(data_dir.clone());
+        store.init_and_seed().unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let state = crate::AppState {
+            scheduler: wiskbot_core::scheduler::Scheduler::new(
+                store.clone(),
+                data_dir.clone(),
+                ExecutionTarget::Local,
+                |_| Ok(None),
+                |_, _| {},
+            ),
+            started_at: chrono::Utc::now(),
+            provider_store: Arc::new(wiskbot_core::ProviderStore::new(data_dir.clone())),
+            mcp_store: Arc::new(wiskbot_core::McpStore::new(data_dir.clone())),
+            mcp_manager: Arc::new(wiskbot_core::McpManager::new()),
+            store,
+            data_dir,
+            active_streams: Default::default(),
+            pending_approvals: Default::default(),
+            session_allowed_reads: Default::default(),
+            daemon_child: Default::default(),
+            daemon_lifecycle_lock: Default::default(),
+        };
+        let (_child, window) = fixture();
+        let bot = "wisk".to_owned();
+        let model = Some("gemma3:4b".to_owned());
+        let request = Control::Start {
+            goal: "Click the Before button once at its center. When you see After, report done with the visible word.".into(),
+            window: window.clone(),
+        };
+        let disabled = control(
+            &state,
+            bot.clone(),
+            Control::Start {
+                goal: "test".into(),
+                window: window.clone(),
+            },
+        )
+        .await;
+        assert!(disabled.is_err());
+        control(&state, bot.clone(), Control::Enable { enabled: true })
+            .await
+            .unwrap();
+        let run = control(&state, bot.clone(), request)
+            .await
+            .unwrap()
+            .run
+            .unwrap();
+        let before = capture(&window).unwrap().0;
+        let review = advance(
+            &state,
+            bot.clone(),
+            run.id.clone(),
+            run.revision,
+            model.clone(),
+        )
+        .await
+        .unwrap();
+        let pending = review.run.unwrap();
+        assert_eq!(
+            pending.status,
+            Status::WaitingApproval,
+            "{}",
+            pending.message
+        );
+        assert!(before == capture(&window).unwrap().0);
+        let proposal = pending.pending.unwrap();
+        assert!(matches!(proposal.action, Action::Click { .. }));
+        let reviewed = serde_json::to_value(proposal).unwrap();
+        let approved = decide(
+            &state,
+            bot.clone(),
+            run.id.clone(),
+            pending.revision,
+            reviewed.clone(),
+            ApprovalDecision::ApproveOnce,
+        )
+        .await
+        .unwrap()
+        .run
+        .unwrap();
+        assert_eq!(approved.status, Status::Running, "{}", approved.message);
+        assert!(decide(
+            &state,
+            bot.clone(),
+            run.id.clone(),
+            pending.revision,
+            reviewed,
+            ApprovalDecision::ApproveOnce
+        )
+        .await
+        .is_err());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(before != capture(&window).unwrap().0);
+        let verified = advance(&state, bot, run.id, approved.revision, model)
+            .await
+            .unwrap()
+            .run
+            .unwrap();
+        assert_eq!(verified.status, Status::Completed, "{:?}", verified);
+        assert!(
+            verified.message.to_lowercase().contains("after"),
+            "{}",
+            verified.message
+        );
     }
 }

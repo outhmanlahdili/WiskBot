@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button-clean";
 import { Switch } from "@/components/ui/switch-clean";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
 import type { ApprovalDecision } from "../types/bot";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ApprovalCard } from "./ApprovalCard";
 
 type Window = { handle: number; pid: number; title: string };
@@ -25,12 +26,31 @@ type Run = {
 };
 type View = { enabled: boolean; run: Run | null; screenshot: string | null };
 
+const viewChanged = "wiskbot-computer-view";
+
 const control = (bot: string, request: object) =>
   invoke<View>("computer_task_control", { bot, request });
 
-export function DesktopTask({ bot, available }: { bot: string; available: boolean }) {
+export function ComputerProposal({ bot, goal }: { bot: string; goal: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <Button variant="secondary" onClick={() => setOpen(true)}>Review on this PC</Button>
+      <DialogContent className="max-h-[85vh] overflow-y-auto" aria-describedby={undefined}>
+        <DialogTitle>Review computer task</DialogTitle>
+        <p className="break-words">{goal}</p>
+        <DesktopTask bot={bot} available initialGoal={goal} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function DesktopTask({ bot, available, initialGoal = "" }: { bot: string; available: boolean; initialGoal?: string }) {
   const [view, setView] = useState<View>();
-  const [goal, setGoal] = useState("");
+  const [goal, setGoal] = useState(initialGoal);
+  const [visionModel, setVisionModel] = useState(() =>
+    localStorage.getItem(`computer-vision:${bot}`) ?? "gemma3:4b"
+  );
   const [windows, setWindows] = useState<Window[]>([]);
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
@@ -40,12 +60,19 @@ export function DesktopTask({ bot, available }: { bot: string; available: boolea
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
+    const sync = (event: Event) => {
+      const detail = (event as CustomEvent<{ bot: string; view: View }>).detail;
+      if (detail.bot !== bot) return;
+      setView(detail.view);
+    };
+    window.addEventListener(viewChanged, sync);
     control(bot, { control: "read" }).then((next) => {
-      if (active) setView(next);
+      if (active) setView((previous) => previous ?? next);
     }).catch((err) => {
       if (active) setError(formatBackendError(err));
     });
     return () => {
+      window.removeEventListener(viewChanged, sync);
       active = false;
       requestNumber.current += 1;
     };
@@ -57,11 +84,16 @@ export function DesktopTask({ bot, available }: { bot: string; available: boolea
   const active = run && run.status !== "completed" && run.status !== "cancelled";
   const pending = run?.pending;
 
+  function publish(view: View) {
+    window.dispatchEvent(new CustomEvent(viewChanged, { detail: { bot, view } }));
+  }
+
   async function advance(next: View, request: number) {
     if (next.run?.status !== "running" || request !== requestNumber.current) return;
     const { id, revision } = next.run;
-    const result = await invoke<View>("computer_task_advance", { bot, id, revision });
-    if (request === requestNumber.current) setView(result);
+    localStorage.setItem(`computer-vision:${bot}`, visionModel.trim());
+    const result = await invoke<View>("computer_task_advance", { bot, id, revision, visionModel: visionModel.trim() || null });
+    if (request === requestNumber.current) publish(result);
   }
 
   async function perform(op: () => Promise<View>, keepGoing = false) {
@@ -71,7 +103,7 @@ export function DesktopTask({ bot, available }: { bot: string; available: boolea
     try {
       const next = await op();
       if (request !== requestNumber.current) return;
-      setView(next);
+      publish(next);
       if (keepGoing) await advance(next, request);
     } catch (err) {
       if (request === requestNumber.current) setError(formatBackendError(err));
@@ -89,6 +121,7 @@ export function DesktopTask({ bot, available }: { bot: string; available: boolea
 
   async function listWindows() {
     try {
+      setSelected("");
       setWindows(await invoke<Window[]>("computer_windows"));
     } catch (err) {
       setError(formatBackendError(err));
@@ -119,8 +152,18 @@ export function DesktopTask({ bot, available }: { bot: string; available: boolea
       {view?.enabled && (
         <div className="grid gap-3">
           <p className="bot-computer__notes">
-            Choose a window and a goal. A local vision model reads the window and asks before each input.
+            Select a window on this PC. Review each input before it runs.
           </p>
+          <label className="grid gap-1">
+            Local Ollama vision model
+            <input
+              className="rounded-lg border border-current/15 bg-transparent p-2"
+              value={visionModel}
+              disabled={busy || (!!pending && !!view.screenshot)}
+              onChange={(event) => setVisionModel(event.target.value)}
+              placeholder="Use this bot's local model"
+            />
+          </label>
           {!active && (
             <>
               <div className="flex flex-wrap gap-2">

@@ -76,6 +76,7 @@ import type { ReasoningEffort, Room } from "../types/bot";
 import { roomAddress } from "@/lib/rooms";
 import { RoomWorkflow } from "./RoomWorkflow";
 import { RoomHandoff } from "./RoomHandoff";
+import { ComputerProposal } from "./DesktopTask";
 import { ApprovalCard } from "./ApprovalCard";
 import { GitHubWorkflow } from "./GitHubWorkflow";
 import { BrowserControls } from "./BrowserControls";
@@ -481,6 +482,11 @@ const ChatMessageItem = memo(function ChatMessageItem({
                     onRetry={retryPrompt ? () => onRetry(retryPrompt) : undefined}
                   />
                 </AssistantBubbles>
+              )}
+              {botId && !sandbox && !msg.room_bot_id && msg.tool_calls?.map((record) =>
+                record.tool === "propose_computer_task" && record.ok ? (
+                  <ComputerProposal key={record.id} bot={botId} goal={record.arguments_preview} />
+                ) : null
               )}
               {!sandbox && (
                 <Deliverables botId={msg.room_bot_id ?? botId} tools={msg.tool_calls} answer={parsed?.answer ?? ""} />

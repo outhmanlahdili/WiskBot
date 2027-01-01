@@ -31,3 +31,6 @@ wiskbot-core = { path = "../crates/wiskbot-core" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56"
+
+[dev-dependencies]
+tempfile = "3"
