@@ -595,8 +595,18 @@ pub(crate) fn list_active_for_inbox(store: &BotStore, bot_id: &str) -> Result<Ve
     Ok(items)
 }
 
+fn occurrence_message_id(r: &Reminder) -> String {
+    let target_due = if r.status == ReminderStatus::Snoozed {
+        r.snoozed_until.unwrap_or(r.due_at)
+    } else {
+        r.due_at
+    };
+    format!("rem_delivery:{}:{}", r.id, target_due.timestamp_millis())
+}
+
 /// Checks and delivers due reminders for one bot with ZERO model calls.
-/// Persists `delivered_at` and `delivery_message_id` atomically so each due occurrence delivers exactly once.
+/// Uses a stable per-occurrence message ID so a crash between `append_message`
+/// and `save_store` reconciles cleanly on the next poll without duplicating messages.
 pub(crate) fn deliver_due_for_bot(
     store: &BotStore,
     bot_id: &str,
@@ -613,6 +623,8 @@ pub(crate) fn deliver_due_for_bot(
         let mut data = load_store(&dir)?;
         let mut delivered = Vec::new();
         let mut changed = false;
+        let mut existing_msgs: Option<std::collections::HashMap<String, Option<DateTime<Utc>>>> =
+            None;
 
         for r in &mut data.reminders {
             let is_due = match r.status {
@@ -626,6 +638,34 @@ pub(crate) fn deliver_due_for_bot(
             if !is_due {
                 continue;
             }
+
+            let map = match &mut existing_msgs {
+                Some(m) => m,
+                None => {
+                    let loaded = store
+                        .load_messages(bot_id)?
+                        .into_iter()
+                        .map(|m| {
+                            let ts = DateTime::parse_from_rfc3339(&m.created_at)
+                                .ok()
+                                .map(|dt| dt.with_timezone(&Utc));
+                            (m.id, ts)
+                        })
+                        .collect();
+                    existing_msgs.insert(loaded)
+                }
+            };
+
+            let delivery_id = occurrence_message_id(r);
+            if let Some(existing_ts) = map.get(&delivery_id) {
+                // Previous attempt appended the chat entry but stopped before saving reminders.json.
+                r.status = ReminderStatus::Delivered;
+                r.delivered_at = Some(existing_ts.unwrap_or(now));
+                r.delivery_message_id = Some(delivery_id);
+                changed = true;
+                continue;
+            }
+
             let due_local = r.due_at.with_timezone(&Local);
             let msg_text = format!(
                 "Reminder: {}\nScheduled for {} at {} ({})",
@@ -634,16 +674,18 @@ pub(crate) fn deliver_due_for_bot(
                 due_local.format("%H:%M"),
                 r.timezone_label
             );
-            let msg = ChatMessage::new(
+            let mut msg = ChatMessage::new(
                 ChatRole::Assistant,
                 msg_text,
                 Some("reminder".into()),
                 Some("local-scheduler".into()),
             );
+            msg.id = delivery_id.clone();
             store.append_message(bot_id, &msg)?;
+            map.insert(delivery_id.clone(), Some(now));
             r.status = ReminderStatus::Delivered;
             r.delivered_at = Some(now);
-            r.delivery_message_id = Some(msg.id);
+            r.delivery_message_id = Some(delivery_id);
             delivered.push(r.clone());
             changed = true;
         }
@@ -1020,6 +1062,92 @@ mod tests {
         let third = deliver_due_for_bot(&restarted, "rembot", new_due + Duration::seconds(1)).unwrap();
         assert_eq!(third.len(), 1);
         assert!(deliver_due_for_bot(&restarted, "rembot", new_due + Duration::minutes(1)).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reminder_reconciles_crash_between_chat_append_and_state_save_without_duplicate() {
+        let (root, store) = test_store();
+        let dir = bot_dir(&store, "rembot").unwrap();
+
+        let created_at = Utc::now() - Duration::hours(2);
+        let due_at = Utc::now() - Duration::minutes(30);
+        let rem = Reminder {
+            id: "rem_crash_1".into(),
+            bot_id: "rembot".into(),
+            title: "Verify crash recovery".into(),
+            due_at,
+            timezone_label: "UTC".into(),
+            status: ReminderStatus::Scheduled,
+            created_at,
+            delivered_at: None,
+            snoozed_until: None,
+            source_message_id: None,
+            delivery_message_id: None,
+        };
+        let expected_id = occurrence_message_id(&rem);
+        save_store(
+            &dir,
+            &ReminderStore {
+                reminders: vec![rem],
+            },
+        )
+        .unwrap();
+
+        // Simulate crash right after appending chat message, before saving reminders.json.
+        let mut msg = ChatMessage::new(
+            ChatRole::Assistant,
+            "Reminder: Verify crash recovery".into(),
+            Some("reminder".into()),
+            Some("local-scheduler".into()),
+        );
+        msg.id = expected_id.clone();
+        store.append_message("rembot", &msg).unwrap();
+
+        // Restart with a fresh BotStore handle and poll.
+        let restarted = BotStore::new(root.clone());
+        let newly_delivered = deliver_due_for_bot(&restarted, "rembot", Utc::now()).unwrap();
+        assert!(newly_delivered.is_empty(), "reconciled entry must not re-notify");
+
+        // Exactly 1 chat message exists (no duplicate).
+        let msgs = restarted.load_messages("rembot").unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id, expected_id);
+
+        // reminders.json is reconciled to Delivered with the stable ID and delivered_at.
+        let reconciled = load_store(&dir).unwrap();
+        assert_eq!(reconciled.reminders[0].status, ReminderStatus::Delivered);
+        assert!(reconciled.reminders[0].delivered_at.is_some());
+        assert_eq!(
+            reconciled.reminders[0].delivery_message_id.as_deref(),
+            Some(expected_id.as_str())
+        );
+
+        // Polling again is a no-op.
+        let again = deliver_due_for_bot(&restarted, "rembot", Utc::now() + Duration::minutes(5)).unwrap();
+        assert!(again.is_empty());
+        assert_eq!(restarted.load_messages("rembot").unwrap().len(), 1);
+
+        // Snoozing to a new due_at uses a distinct occurrence ID and delivers once when due.
+        let mut loaded = load_store(&dir).unwrap();
+        let new_due = Utc::now() + Duration::minutes(15);
+        loaded.reminders[0].status = ReminderStatus::Snoozed;
+        loaded.reminders[0].due_at = new_due;
+        loaded.reminders[0].snoozed_until = Some(new_due);
+        loaded.reminders[0].delivered_at = None;
+        let snooze_expected_id = occurrence_message_id(&loaded.reminders[0]);
+        assert_ne!(snooze_expected_id, expected_id);
+        save_store(&dir, &loaded).unwrap();
+
+        let delivered_snooze =
+            deliver_due_for_bot(&restarted, "rembot", new_due + Duration::seconds(1)).unwrap();
+        assert_eq!(delivered_snooze.len(), 1);
+        assert_eq!(
+            delivered_snooze[0].delivery_message_id.as_deref(),
+            Some(snooze_expected_id.as_str())
+        );
+        assert_eq!(restarted.load_messages("rembot").unwrap().len(), 2);
 
         let _ = std::fs::remove_dir_all(&root);
     }
