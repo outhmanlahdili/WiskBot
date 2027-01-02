@@ -26,16 +26,23 @@ import type {
   LocalBrowserInfo,
   McpServerSummary,
   McpServerTestResult,
+  McpTransport,
 } from "@/types/bot";
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 
+const MCP_BEARER_TOKEN_KEY = "MCP_BEARER_TOKEN";
+
 interface ServerDraft {
   id: string | null;
   name: string;
+  transport: McpTransport;
   command: string;
   argsText: string;
+  url: string;
+  bearerToken: string;
+  headersText: string;
   envText: string;
   keyringSecretKeys: string[];
   legacyPlaintextKeys: string[];
@@ -47,8 +54,12 @@ interface ServerDraft {
 const EMPTY_DRAFT: ServerDraft = {
   id: null,
   name: "",
+  transport: "stdio",
   command: "",
   argsText: "",
+  url: "",
+  bearerToken: "",
+  headersText: "",
   envText: "",
   keyringSecretKeys: [],
   legacyPlaintextKeys: [],
@@ -57,42 +68,126 @@ const EMPTY_DRAFT: ServerDraft = {
   autoApproveReadOnly: false,
 };
 
-const PRESETS: Array<{ label: string; draft: ServerDraft }> = [
+const REMOTE_PRESETS: Array<{ label: string; draft: ServerDraft }> = [
+  {
+    label: "GitHub (Remote)",
+    draft: {
+      ...EMPTY_DRAFT,
+      id: "github-remote",
+      name: "GitHub",
+      transport: "http",
+      url: "https://api.githubcopilot.com/mcp/",
+    },
+  },
+  {
+    label: "Linear (Remote)",
+    draft: {
+      ...EMPTY_DRAFT,
+      id: "linear-remote",
+      name: "Linear",
+      transport: "http",
+      url: "https://mcp.linear.app/mcp",
+    },
+  },
+  {
+    label: "Context7 Docs",
+    draft: {
+      ...EMPTY_DRAFT,
+      id: "context7",
+      name: "Context7 Docs",
+      transport: "http",
+      url: "https://mcp.context7.com/mcp",
+    },
+  },
+  {
+    label: "Custom Remote HTTP",
+    draft: { ...EMPTY_DRAFT, transport: "http" },
+  },
+];
+
+const LOCAL_PRESETS: Array<{ label: string; draft: ServerDraft }> = [
   {
     label: "Playwright Browser",
     draft: {
+      ...EMPTY_DRAFT,
       id: "playwright",
       name: "Playwright Browser",
       command: "npx",
       argsText: "-y\n@playwright/mcp@latest",
-      envText: "",
-      keyringSecretKeys: [],
-      legacyPlaintextKeys: [],
-      legacyPlaintextEnv: {},
-      enabled: true,
-      autoApproveReadOnly: false,
     },
   },
   {
     label: "Filesystem",
     draft: {
+      ...EMPTY_DRAFT,
       id: "filesystem",
       name: "Filesystem",
       command: "npx",
       argsText: "-y\n@modelcontextprotocol/server-filesystem\n.",
-      envText: "",
-      keyringSecretKeys: [],
-      legacyPlaintextKeys: [],
-      legacyPlaintextEnv: {},
-      enabled: true,
-      autoApproveReadOnly: false,
     },
   },
   {
-    label: "Custom server",
-    draft: { ...EMPTY_DRAFT },
+    label: "Fetch (Web)",
+    draft: {
+      ...EMPTY_DRAFT,
+      id: "fetch",
+      name: "Fetch",
+      command: "uvx",
+      argsText: "mcp-server-fetch",
+    },
+  },
+  {
+    label: "PostgreSQL",
+    draft: {
+      ...EMPTY_DRAFT,
+      id: "postgres",
+      name: "PostgreSQL",
+      command: "npx",
+      argsText: "-y\n@modelcontextprotocol/server-postgres",
+    },
+  },
+  {
+    label: "GitHub (Local)",
+    draft: {
+      ...EMPTY_DRAFT,
+      id: "github-local",
+      name: "GitHub Local",
+      command: "npx",
+      argsText: "-y\n@modelcontextprotocol/server-github",
+    },
+  },
+  {
+    label: "Custom Local Stdio",
+    draft: { ...EMPTY_DRAFT, transport: "stdio" },
   },
 ];
+
+function parseHeaders(raw: string): { headers: Record<string, string>; error: string | null } {
+  const headers: Record<string, string> = {};
+  for (const line of parseLines(raw)) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) {
+      return { headers: {}, error: `Invalid header line '${line}'. Use Header-Name: Value.` };
+    }
+    const key = line.slice(0, colon).trim();
+    const val = line.slice(colon + 1).trim();
+    if (key.toLowerCase() === "authorization") {
+      return {
+        headers: {},
+        error: "Use the Bearer Token field instead of plaintext Authorization headers.",
+      };
+    }
+    headers[key] = val;
+  }
+  return { headers, error: null };
+}
+
+function formatHeaders(headers?: Record<string, string>): string {
+  if (!headers) return "";
+  return Object.entries(headers)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("\n");
+}
 
 function parseLines(raw: string): string[] {
   return raw
@@ -168,7 +263,54 @@ export function McpServersSection({ active }: McpServersSectionProps) {
 
   const handleSave = async () => {
     if (!draft) return;
-    if (!draft.name.trim() || !draft.command.trim()) {
+    if (!draft.name.trim()) {
+      setError("Server name is required.");
+      return;
+    }
+    if (draft.transport === "http") {
+      if (!draft.url.trim()) {
+        setError("Server URL is required for remote HTTP MCP.");
+        return;
+      }
+      const { headers, error: headerError } = parseHeaders(draft.headersText);
+      if (headerError) {
+        setError(headerError);
+        return;
+      }
+      setSaving(true);
+      setError(null);
+      try {
+        const mergedEnv: Record<string, string> = {};
+        const envSecretKeys = [...draft.keyringSecretKeys, ...draft.legacyPlaintextKeys];
+        if (draft.bearerToken.trim()) {
+          mergedEnv[MCP_BEARER_TOKEN_KEY] = draft.bearerToken.trim();
+          if (!envSecretKeys.includes(MCP_BEARER_TOKEN_KEY)) {
+            envSecretKeys.push(MCP_BEARER_TOKEN_KEY);
+          }
+        }
+        await upsertMcpServer({
+          id: draft.id,
+          name: draft.name.trim(),
+          transport: "http",
+          command: "",
+          args: [],
+          url: draft.url.trim(),
+          headers,
+          env: mergedEnv,
+          env_secret_keys: Array.from(new Set(envSecretKeys)),
+          enabled: draft.enabled,
+          auto_approve_read_only: draft.autoApproveReadOnly,
+        });
+        setDraft(null);
+        await refresh();
+      } catch (err) {
+        setError(formatBackendError(err));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (!draft.command.trim()) {
       setError("Name and command are required.");
       return;
     }
@@ -195,8 +337,11 @@ export function McpServersSection({ active }: McpServersSectionProps) {
       await upsertMcpServer({
         id: draft.id,
         name: draft.name.trim(),
+        transport: "stdio",
         command: draft.command.trim(),
         args: parseLines(draft.argsText),
+        url: null,
+        headers: {},
         env: mergedEnv,
         env_secret_keys: envSecretKeys,
         enabled: draft.enabled,
@@ -302,11 +447,11 @@ export function McpServersSection({ active }: McpServersSectionProps) {
 
       <div className="settings-group">
         <div className="settings-group__head">
-          <h4 className="settings-group__heading">Quick add</h4>
-          <span className="settings-group__meta">Local stdio MCP</span>
+          <h4 className="settings-group__heading">Quick add · Remote HTTP</h4>
+          <span className="settings-group__meta">Streamable HTTP / SSE</span>
         </div>
         <div className="flex flex-wrap gap-2">
-          {PRESETS.map((preset) => (
+          {REMOTE_PRESETS.map((preset) => (
             <ActionButton
               key={preset.label}
               type="button"
@@ -314,12 +459,31 @@ export function McpServersSection({ active }: McpServersSectionProps) {
               size="sm"
               onClick={() => {
                 setError(null);
-                setDraft({
-                  ...preset.draft,
-                  keyringSecretKeys: [],
-                  legacyPlaintextKeys: [],
-                  legacyPlaintextEnv: {},
-                });
+                setDraft({ ...preset.draft });
+              }}
+            >
+              <Plus size={14} strokeWidth={1.5} />
+              {preset.label}
+            </ActionButton>
+          ))}
+        </div>
+      </div>
+
+      <div className="settings-group">
+        <div className="settings-group__head">
+          <h4 className="settings-group__heading">Quick add · Local Stdio</h4>
+          <span className="settings-group__meta">Runs on this PC</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {LOCAL_PRESETS.map((preset) => (
+            <ActionButton
+              key={preset.label}
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setError(null);
+                setDraft({ ...preset.draft });
               }}
             >
               <Plus size={14} strokeWidth={1.5} />
@@ -350,45 +514,126 @@ export function McpServersSection({ active }: McpServersSectionProps) {
             </h4>
           </div>
           <div className="settings-card p-4 space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
-                <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                  Name
-                </span>
-                <Input
-                  value={draft.name}
-                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  placeholder="Playwright Browser"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                  Command
-                </span>
-                <Input
-                  value={draft.command}
-                  onChange={(e) => setDraft({ ...draft, command: e.target.value })}
-                  placeholder="npx"
-                />
-              </label>
+            <div className="flex items-center gap-2">
+              <ActionButton
+                type="button"
+                variant={draft.transport === "stdio" ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => setDraft({ ...draft, transport: "stdio" })}
+              >
+                Local Stdio
+              </ActionButton>
+              <ActionButton
+                type="button"
+                variant={draft.transport === "http" ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => setDraft({ ...draft, transport: "http" })}
+              >
+                Remote HTTP
+              </ActionButton>
             </div>
-            <label className="block space-y-1">
-              <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Arguments (one per line)
-              </span>
-              <textarea
-                value={draft.argsText}
-                onChange={(e) => setDraft({ ...draft, argsText: e.target.value })}
-                rows={3}
-                placeholder={"-y\n@playwright/mcp@latest"}
-                className="w-full rounded-md px-3 py-2 text-[13px] outline-none"
-                style={{
-                  background: "var(--bg-canvas)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              />
-            </label>
+
+            {draft.transport === "http" ? (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                      Name
+                    </span>
+                    <Input
+                      value={draft.name}
+                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                      placeholder="Linear"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                      Server URL (HTTPS)
+                    </span>
+                    <Input
+                      value={draft.url}
+                      onChange={(e) => setDraft({ ...draft, url: e.target.value })}
+                      placeholder="https://mcp.linear.app/mcp"
+                    />
+                  </label>
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                    Bearer token (saved in OS keyring)
+                  </span>
+                  <Input
+                    type="password"
+                    autoComplete="off"
+                    value={draft.bearerToken}
+                    onChange={(e) => setDraft({ ...draft, bearerToken: e.target.value })}
+                    placeholder={
+                      draft.keyringSecretKeys.includes(MCP_BEARER_TOKEN_KEY)
+                        ? "Saved in keyring — enter new token to replace"
+                        : "Optional API token"
+                    }
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                    Custom headers (optional, Header: Value per line)
+                  </span>
+                  <textarea
+                    value={draft.headersText}
+                    onChange={(e) => setDraft({ ...draft, headersText: e.target.value })}
+                    rows={2}
+                    placeholder="X-Workspace-Id: my-workspace"
+                    className="w-full rounded-md px-3 py-2 text-[13px] outline-none"
+                    style={{
+                      background: "var(--bg-canvas)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                      Name
+                    </span>
+                    <Input
+                      value={draft.name}
+                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                      placeholder="Playwright Browser"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                      Command
+                    </span>
+                    <Input
+                      value={draft.command}
+                      onChange={(e) => setDraft({ ...draft, command: e.target.value })}
+                      placeholder="npx"
+                    />
+                  </label>
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                    Arguments (one per line)
+                  </span>
+                  <textarea
+                    value={draft.argsText}
+                    onChange={(e) => setDraft({ ...draft, argsText: e.target.value })}
+                    rows={3}
+                    placeholder={"-y\n@playwright/mcp@latest"}
+                    className="w-full rounded-md px-3 py-2 text-[13px] outline-none"
+                    style={{
+                      background: "var(--bg-canvas)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  />
+                </label>
+              </>
+            )}
 
             {draft.keyringSecretKeys.length > 0 && (
               <div className="space-y-1.5">
@@ -471,26 +716,28 @@ export function McpServersSection({ active }: McpServersSectionProps) {
               </div>
             )}
 
-            <label className="block space-y-1">
-              <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                Environment variables (optional, KEY=VALUE per line)
-              </span>
-              <textarea
-                value={draft.envText}
-                onChange={(e) => setDraft({ ...draft, envText: e.target.value })}
-                rows={2}
-                placeholder="PLAYWRIGHT_HEADLESS=1"
-                className="w-full rounded-md px-3 py-2 text-[13px] outline-none"
-                style={{
-                  background: "var(--bg-canvas)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              />
-              <span className="block text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                Keys matching *TOKEN*, *KEY*, *SECRET*, *PASSWORD*, or *AUTH* are saved automatically in OS Keyring rather than mcp_servers.json.
-              </span>
-            </label>
+            {draft.transport === "stdio" && (
+              <label className="block space-y-1">
+                <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                  Environment variables (optional, KEY=VALUE per line)
+                </span>
+                <textarea
+                  value={draft.envText}
+                  onChange={(e) => setDraft({ ...draft, envText: e.target.value })}
+                  rows={2}
+                  placeholder="PLAYWRIGHT_HEADLESS=1"
+                  className="w-full rounded-md px-3 py-2 text-[13px] outline-none"
+                  style={{
+                    background: "var(--bg-canvas)",
+                    color: "var(--text-primary)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                />
+                <span className="block text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  Keys matching *TOKEN*, *KEY*, *SECRET*, *PASSWORD*, or *AUTH* are saved automatically in OS Keyring rather than mcp_servers.json.
+                </span>
+              </label>
+            )}
             <div className="flex items-center justify-between pt-1">
               <div>
                 <div className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
@@ -554,7 +801,10 @@ export function McpServersSection({ active }: McpServersSectionProps) {
               const legacyPlaintextKeys = entry.legacy_plaintext_secret_keys ?? [];
               const isExpanded = expandedId === config.id;
               const testRes = testResults[config.id];
-              const cmdPreview = [config.command, ...config.args].join(" ");
+              const isHttp = config.transport === "http";
+              const cmdPreview = isHttp
+                ? config.url || ""
+                : [config.command, ...config.args].join(" ");
               return (
                 <div key={config.id} className="border-b last:border-b-0" style={{ borderColor: "var(--border-subtle)" }}>
                   <div className="settings-row">
@@ -565,6 +815,15 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                       <div className="settings-row__info min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="settings-row__label truncate">{config.name}</span>
+                          <span
+                            className="inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                            style={{
+                              background: "var(--bg-surface-hover)",
+                              color: "var(--text-secondary)",
+                            }}
+                          >
+                            {isHttp ? "HTTP" : "Local"}
+                          </span>
                           {keyringKeys.length > 0 && (
                             <span
                               className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
@@ -628,8 +887,12 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                           setDraft({
                             id: config.id,
                             name: config.name,
+                            transport: config.transport ?? "stdio",
                             command: config.command,
                             argsText: config.args.join("\n"),
+                            url: config.url ?? "",
+                            bearerToken: "",
+                            headersText: formatHeaders(config.headers),
                             envText: formatPlainEnv(config.env, keyringKeys, legacyPlaintextKeys),
                             keyringSecretKeys: [...keyringKeys],
                             legacyPlaintextKeys: [...legacyPlaintextKeys],

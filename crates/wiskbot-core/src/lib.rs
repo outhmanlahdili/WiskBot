@@ -72,10 +72,10 @@ pub use error::{CoreError, ErrorPayload};
 pub use history::{ChatMessage, ChatRole, HISTORY_FILE};
 pub use mcp::{
     find_legacy_secret_env_keys, is_secret_env_key, mcp_qualified_tool_name,
-    parse_mcp_qualified_name, validate_mcp_env_key_name, validate_mcp_server_id, McpManager,
-    McpServerConfig, McpServerTestResult, McpServersFile, McpStore, McpToolAnnotations,
-    McpToolInfo, UpsertMcpServerRequest, MCP_PROTOCOL_FALLBACK_VERSION, MCP_PROTOCOL_VERSION,
-    MCP_SERVERS_FILE,
+    parse_mcp_qualified_name, validate_mcp_env_key_name, validate_mcp_http_url,
+    validate_mcp_server_id, McpManager, McpServerConfig, McpServerTestResult, McpServersFile,
+    McpStore, McpToolAnnotations, McpToolInfo, McpTransport, UpsertMcpServerRequest,
+    MCP_BEARER_TOKEN_KEY, MCP_PROTOCOL_FALLBACK_VERSION, MCP_PROTOCOL_VERSION, MCP_SERVERS_FILE,
 };
 pub use models::{
     now_rfc3339, BotConfig, BotDetails, BotLoadStatus, BotSummary, CreateBotRequest,

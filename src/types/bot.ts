@@ -580,11 +580,16 @@ export interface LocalBrowserInfo {
   path: string | null;
 }
 
+export type McpTransport = "stdio" | "http";
+
 export interface McpServerConfig {
   id: string;
   name: string;
+  transport?: McpTransport;
   command: string;
   args: string[];
+  url?: string | null;
+  headers?: Record<string, string>;
   env: Record<string, string>;
   env_secret_keys?: string[];
   enabled: boolean;
@@ -622,8 +627,11 @@ export interface McpServerSummary {
 export interface UpsertMcpServerRequest {
   id?: string | null;
   name: string;
+  transport?: McpTransport;
   command: string;
   args: string[];
+  url?: string | null;
+  headers?: Record<string, string>;
   env: Record<string, string>;
   env_secret_keys?: string[];
   enabled: boolean;
