@@ -1354,6 +1354,128 @@ pub async fn save_acp_agent_config(
     })?
 }
 
+#[tauri::command]
+pub async fn get_telegram_bridge_settings(
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::TelegramBridgeSummary, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = wiskbot_core::TelegramBridgeStore::new(data_dir);
+        let config = store.load().map_err(ErrorPayload::from)?;
+        let (tok, source) =
+            crate::secrets::resolve_telegram_bridge_token().unwrap_or((None, "none".to_string()));
+        Ok(wiskbot_core::TelegramBridgeSummary {
+            config,
+            has_token: tok.is_some(),
+            token_source: source,
+        })
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to read Telegram bridge settings: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn save_telegram_bridge_settings(
+    config: wiskbot_core::TelegramBridgeConfig,
+    bot_token: Option<String>,
+    clear_token: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::TelegramBridgeSummary, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if clear_token.unwrap_or(false) {
+            crate::secrets::delete_telegram_bridge_token().map_err(ErrorPayload::from)?;
+        } else if let Some(tok) = bot_token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+        {
+            crate::secrets::set_telegram_bridge_token(&tok).map_err(ErrorPayload::from)?;
+        }
+        let store = wiskbot_core::TelegramBridgeStore::new(data_dir);
+        let saved = store.save(&config).map_err(ErrorPayload::from)?;
+        let (tok, source) =
+            crate::secrets::resolve_telegram_bridge_token().unwrap_or((None, "none".to_string()));
+        Ok(wiskbot_core::TelegramBridgeSummary {
+            config: saved,
+            has_token: tok.is_some(),
+            token_source: source,
+        })
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save Telegram bridge settings: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn test_telegram_bridge(
+    bot_token: Option<String>,
+    chat_id: Option<i64>,
+) -> Result<wiskbot_core::TelegramTestResult, ErrorPayload> {
+    let explicit = bot_token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let token = match explicit {
+        Some(t) => wiskbot_core::validate_telegram_token(&t).map_err(ErrorPayload::from)?,
+        None => {
+            let (stored, _) =
+                crate::secrets::resolve_telegram_bridge_token().map_err(ErrorPayload::from)?;
+            stored.ok_or_else(|| {
+                ErrorPayload::from(CoreError::Validation(
+                    "Enter a Telegram bot token from @BotFather first.".to_string(),
+                ))
+            })?
+        }
+    };
+    let client = wiskbot_core::TelegramClient::new(token).map_err(ErrorPayload::from)?;
+    let me = match client.get_me().await {
+        Ok(info) => info,
+        Err(err) => {
+            return Ok(wiskbot_core::TelegramTestResult {
+                ok: false,
+                bot_username: None,
+                message: err.to_string(),
+                ping_sent: false,
+            });
+        }
+    };
+    let handle = me
+        .username
+        .as_deref()
+        .map(|u| format!("@{u}"))
+        .unwrap_or_else(|| me.first_name.clone());
+    if let Some(cid) = chat_id {
+        match client
+            .send_message(cid, "WiskBot Telegram bridge test OK.", None)
+            .await
+        {
+            Ok(_) => Ok(wiskbot_core::TelegramTestResult {
+                ok: true,
+                bot_username: me.username,
+                message: format!("Connected to {handle} and sent a test message."),
+                ping_sent: true,
+            }),
+            Err(err) => Ok(wiskbot_core::TelegramTestResult {
+                ok: false,
+                bot_username: me.username,
+                message: format!("Connected to {handle}, but test message failed: {err}"),
+                ping_sent: false,
+            }),
+        }
+    } else {
+        Ok(wiskbot_core::TelegramTestResult {
+            ok: true,
+            bot_username: me.username,
+            message: format!("Connected to {handle}. Send /start to your bot to link your chat ID."),
+            ping_sent: false,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TavilyKeyStatus {
     pub configured: bool,

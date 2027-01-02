@@ -12,6 +12,7 @@ use wiskbot_core::{
 use wiskbot_daemon::api::build_router;
 use wiskbot_daemon::auth::load_or_create_daemon_token;
 use wiskbot_daemon::scheduler::{run_scheduler_tick, spawn_scheduler_loop};
+use wiskbot_daemon::telegram_bridge::spawn_telegram_bridge_loop;
 use wiskbot_daemon::DaemonState;
 
 const APP_IDENTIFIER: &str = "com.wiskbot.desktop";
@@ -290,6 +291,7 @@ async fn main() {
 
     let scheduler_handle =
         spawn_scheduler_loop(Arc::clone(&state), cli.tick_secs, state.shutdown.clone());
+    let telegram_handle = spawn_telegram_bridge_loop(Arc::clone(&state), state.shutdown.clone());
     let router = build_router(Arc::clone(&state));
     let shutdown_token = state.shutdown.clone();
 
@@ -299,6 +301,7 @@ async fn main() {
 
     state.shutdown.cancel();
     let _ = scheduler_handle.await;
+    let _ = telegram_handle.await;
     state.wait_for_in_flight_tasks(Duration::from_secs(15)).await;
     remove_daemon_runtime_info_if_pid(&data_dir, current_pid);
 

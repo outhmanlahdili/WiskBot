@@ -59,3 +59,30 @@ For headless Linux/VPS deployments (systemd, Docker, etc.), pass the key as an e
    curl -H "Authorization: Bearer $WISKBOT_DAEMON_TOKEN" http://127.0.0.1:47831/status
    ```
    The desktop UI reads this same field to display the daemon's inherited default (and reports **unknown** when the daemon is offline).
+
+## 5. Telegram Approval & Chat Bridge (Optional)
+
+Receive 24/7 daemon approval cards on your phone and tap **Approve / Reject** without opening the desktop app. The bridge uses outbound long-polling (`getUpdates`) only — no public ports or webhooks are required.
+
+1. Create a bot with `@BotFather` in Telegram and copy the bot token.
+2. Find your numeric Telegram User ID (must be a positive integer).
+3. Configure the bridge in **Settings → Always-On → Telegram approval bridge** (stores the token in Windows Credential Manager under `bridge:telegram_bot_token`), or on a headless Linux/VPS host set:
+   ```sh
+   export WISKBOT_TELEGRAM_BOT_TOKEN="<your-bot-token>"
+   ```
+   and configure non-secret settings in `<data-dir>/telegram_bridge.json`:
+   ```json
+   {
+     "enabled": true,
+     "allowed_user_ids": [123456789],
+     "notify_approvals": true,
+     "notify_completions": true,
+     "allow_chat_trigger": true
+   }
+   ```
+4. Send `/start` to your bot from your allowlisted private DM so it records your `chat_id`. Supported commands: `/status`, `/approvals`, `/run <bot_id> <prompt>`.
+
+Security notes:
+- Disabled by default and fails closed if `allowed_user_ids` is empty.
+- Only private DM messages/taps from allowlisted numeric user IDs are accepted; group chats and other users are ignored silently.
+- Every inline Approve/Reject button carries a SHA-256 tag bound to the exact pending `request_id`, `bot_id`, tool name, and arguments preview. Tampered or replayed taps are rejected.

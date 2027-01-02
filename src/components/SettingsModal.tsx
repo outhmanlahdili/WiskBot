@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopSettingsGroup } from "./DesktopSettingsGroup";
 import { AcpAgentsSection } from "./AcpAgentsSection";
+import { TelegramBridgeSection } from "./TelegramBridgeSection";
 import {
   AlertTriangle,
   Check,
@@ -2017,6 +2018,8 @@ export function SettingsModal({
                         </div>
                       </div>
                     </div>
+
+                    <TelegramBridgeSection busy={busy} />
                   </section>
                 )}
 

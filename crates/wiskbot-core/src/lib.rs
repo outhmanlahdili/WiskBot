@@ -27,6 +27,7 @@ pub mod routing;
 pub mod schedule;
 pub mod storage;
 pub mod sandbox;
+pub mod telegram;
 pub mod tools;
 pub mod validation;
 pub mod web;
@@ -109,6 +110,16 @@ pub use schedule::{
     CronSpec, ParsedSchedule,
 };
 pub use storage::BotStore;
+pub use telegram::{
+    approval_callback_tag, build_approval_callback_data, build_approval_inline_keyboard,
+    format_approval_message, is_authorized_telegram_sender, parse_approval_callback_data,
+    sanitize_telegram_error, truncate_telegram_text, validate_telegram_config,
+    validate_telegram_token, verify_approval_callback_tag, TelegramBotInfo, TelegramBridgeConfig,
+    TelegramBridgeStore, TelegramBridgeSummary, TelegramCallbackQuery, TelegramChat,
+    TelegramClient, TelegramMessage, TelegramTestResult, TelegramUpdate, TelegramUser,
+    DEFAULT_TELEGRAM_API_BASE, MAX_ALLOWED_USERS, MAX_NOTIFIED_IDS, MAX_REPLY_CHARS,
+    TELEGRAM_BRIDGE_FILE, TELEGRAM_KEYRING_ACCOUNT, TELEGRAM_TOKEN_ENV,
+};
 pub use tools::{
     builtin_tool_specs, builtin_tool_specs_for_profile, evaluate_tool_policy,
     evaluate_tool_policy_with_task, execute_command_tool, execute_sync_tool,

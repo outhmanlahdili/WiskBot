@@ -359,6 +359,30 @@ export interface AcpAgentStatus {
   install_hint: string;
 }
 
+export interface TelegramBridgeConfig {
+  enabled: boolean;
+  allowed_user_ids: number[];
+  chat_id?: number | null;
+  notify_approvals: boolean;
+  notify_completions: boolean;
+  allow_chat_trigger: boolean;
+  last_update_id: number;
+  notified_approval_ids: string[];
+}
+
+export interface TelegramBridgeSummary {
+  config: TelegramBridgeConfig;
+  has_token: boolean;
+  token_source: string;
+}
+
+export interface TelegramTestResult {
+  ok: boolean;
+  bot_username?: string | null;
+  message: string;
+  ping_sent: boolean;
+}
+
 export interface ProviderSettingsSummary {
   provider: string;
   name: string;

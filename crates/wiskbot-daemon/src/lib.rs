@@ -1,6 +1,7 @@
 pub mod api;
 pub mod auth;
 pub mod scheduler;
+pub mod telegram_bridge;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},

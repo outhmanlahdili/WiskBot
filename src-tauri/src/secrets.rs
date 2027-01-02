@@ -86,6 +86,60 @@ fn entry_for_tavily() -> Result<Entry, CoreError> {
     })
 }
 
+fn entry_for_telegram_bridge() -> Result<Entry, CoreError> {
+    Entry::new(KEYRING_SERVICE, wiskbot_core::TELEGRAM_KEYRING_ACCOUNT).map_err(|e| {
+        CoreError::Provider {
+            provider: "telegram".to_string(),
+            message: format!("OS keyring unavailable: {e}"),
+        }
+    })
+}
+
+pub fn resolve_telegram_bridge_token() -> Result<(Option<String>, String), CoreError> {
+    if let Ok(env_val) = std::env::var(wiskbot_core::TELEGRAM_TOKEN_ENV) {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() {
+            return Ok((Some(trimmed.to_string()), "env".to_string()));
+        }
+    }
+    let entry = entry_for_telegram_bridge()?;
+    match entry.get_password() {
+        Ok(val) => {
+            let trimmed = val.trim().to_string();
+            if trimmed.is_empty() {
+                Ok((None, "none".to_string()))
+            } else {
+                Ok((Some(trimmed), "keyring".to_string()))
+            }
+        }
+        Err(keyring::Error::NoEntry) => Ok((None, "none".to_string())),
+        Err(e) => Err(CoreError::Provider {
+            provider: "telegram".to_string(),
+            message: format!("Failed to read Telegram token from OS keyring: {e}"),
+        }),
+    }
+}
+
+pub fn set_telegram_bridge_token(token: &str) -> Result<(), CoreError> {
+    let valid = wiskbot_core::validate_telegram_token(token)?;
+    let entry = entry_for_telegram_bridge()?;
+    entry.set_password(&valid).map_err(|e| CoreError::Provider {
+        provider: "telegram".to_string(),
+        message: format!("Failed to store Telegram token in OS keyring: {e}"),
+    })
+}
+
+pub fn delete_telegram_bridge_token() -> Result<(), CoreError> {
+    let entry = entry_for_telegram_bridge()?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(CoreError::Provider {
+            provider: "telegram".to_string(),
+            message: format!("Failed to delete Telegram token from OS keyring: {e}"),
+        }),
+    }
+}
+
 pub fn get_tavily_keyring_key() -> Result<Option<String>, CoreError> {
     let entry = entry_for_tavily()?;
     match entry.get_password() {

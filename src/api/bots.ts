@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AcpAgentStatus,
   ApprovalDecision,
+  TelegramBridgeConfig,
+  TelegramBridgeSummary,
+  TelegramTestResult,
   AuditEntry,
   BotEffectiveRouting,
   BotDetails,
@@ -177,6 +180,32 @@ export async function saveAcpAgentConfig(
     provider,
     command,
     args,
+  });
+}
+
+export async function getTelegramBridgeSettings(): Promise<TelegramBridgeSummary> {
+  return invoke<TelegramBridgeSummary>("get_telegram_bridge_settings");
+}
+
+export async function saveTelegramBridgeSettings(
+  config: TelegramBridgeConfig,
+  botToken: string | null,
+  clearToken = false,
+): Promise<TelegramBridgeSummary> {
+  return invoke<TelegramBridgeSummary>("save_telegram_bridge_settings", {
+    config,
+    botToken,
+    clearToken,
+  });
+}
+
+export async function testTelegramBridge(
+  botToken: string | null,
+  chatId: number | null,
+): Promise<TelegramTestResult> {
+  return invoke<TelegramTestResult>("test_telegram_bridge", {
+    botToken,
+    chatId,
   });
 }
 
