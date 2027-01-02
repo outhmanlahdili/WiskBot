@@ -1,8 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildBrowserResumePrompt,
   classifyBrowserNotice,
   parseBrowserApprovalPreview,
+  shouldShowResumeTask,
 } from "./browserUiHelpers.ts";
 
 describe("parseBrowserApprovalPreview", () => {
@@ -83,5 +85,43 @@ describe("classifyBrowserNotice", () => {
       label: "Open Connectors",
       kind: "connectors",
     });
+  });
+});
+
+describe("browser resume task rejection handling", () => {
+  it("hides Resume task when the task ended on rejection", () => {
+    assert.equal(
+      shouldShowResumeTask({
+        justHandedBack: true,
+        manual: false,
+        hasUncertainOutcome: false,
+        endedOnRejection: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldShowResumeTask({
+        justHandedBack: true,
+        manual: false,
+        hasUncertainOutcome: false,
+        endedOnRejection: false,
+      }),
+      true,
+    );
+  });
+
+  it("includes rejected actions guardrail in resume prompt when present", () => {
+    const prompt = buildBrowserResumePrompt({
+      origin: "https://www.selenium.dev",
+      taskPrompt: "Fill form and submit",
+      completedSteps: ["Fill #1"],
+      rejectedActions: ["Click #12 (Submit → https://www.selenium.dev/submitted)"],
+    });
+    assert.match(prompt, /I handed browser control back at https:\/\/www\.selenium\.dev\./);
+    assert.match(prompt, /Already completed steps \(do not repeat\): Fill #1/);
+    assert.match(
+      prompt,
+      /Rejected actions \(do NOT retry or reconsider without a new explicit user request\): Click #12/,
+    );
   });
 });

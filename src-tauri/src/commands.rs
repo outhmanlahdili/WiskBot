@@ -2037,6 +2037,7 @@ pub async fn send_chat_message(
                             &call,
                             &resolved_route,
                             Some(&user_msg_for_resume),
+                            Some(&stream_id_bg),
                         )
                         .await;
                         let desktop_policy = crate::desktop::review(
@@ -2243,7 +2244,7 @@ pub async fn send_chat_message(
                                             },
                                         );
                                         if let Some(t) = ticket.as_ref() {
-                                            crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t).await;
+                                            crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t, false).await;
                                         }
                                         last_turn_text = turn_output.clone();
                                         loop_error = Some(CoreError::Cancelled);
@@ -2330,7 +2331,7 @@ pub async fn send_chat_message(
 
                         if outcome == ApprovalOutcome::Denied {
                             if let Some(t) = ticket.as_ref() {
-                                crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t).await;
+                                crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t, true).await;
                             }
                             let denial_msg = format_tool_denial_message(
                                 &call,
@@ -2807,6 +2808,7 @@ pub async fn send_chat_message(
                         &parsed.call,
                         &resolved_route,
                         Some(&user_msg_for_resume),
+                        Some(&stream_id_bg),
                     )
                     .await;
                     let verdict = if let Some(policy) = browser_policy {
@@ -3008,7 +3010,7 @@ pub async fn send_chat_message(
                                         },
                                     );
                                     if let Some(t) = ticket.as_ref() {
-                                        crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t).await;
+                                        crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t, false).await;
                                     }
                                     last_turn_text = parsed.preamble;
                                     loop_error = Some(CoreError::Cancelled);
@@ -3082,7 +3084,7 @@ pub async fn send_chat_message(
 
                     if outcome == ApprovalOutcome::Denied {
                         if let Some(t) = ticket.as_ref() {
-                            crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t).await;
+                            crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t, true).await;
                         }
                         let denial_msg = format_tool_denial_message(
                             &parsed.call,

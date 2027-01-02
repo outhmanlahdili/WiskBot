@@ -278,7 +278,10 @@ pub struct Session {
     recovery_note: Option<String>,
     last_error: Option<String>,
     task_prompt: Option<String>,
+    last_turn_id: Option<String>,
     completed_steps: Vec<String>,
+    rejected_actions: Vec<String>,
+    ended_on_rejection: bool,
     title: String,
     snapshot_url: Option<String>,
     controls: Vec<Value>,
@@ -324,6 +327,44 @@ impl Session {
         if self.completed_steps.len() > 12 {
             let overflow = self.completed_steps.len() - 12;
             self.completed_steps.drain(0..overflow);
+        }
+    }
+
+    fn record_rejection(&mut self, summary: String) {
+        if !self.rejected_actions.iter().any(|existing| existing == &summary) {
+            self.rejected_actions.push(summary);
+            if self.rejected_actions.len() > 12 {
+                let overflow = self.rejected_actions.len() - 12;
+                self.rejected_actions.drain(0..overflow);
+            }
+        }
+        self.ended_on_rejection = true;
+    }
+
+    fn sync_turn_prompt(&mut self, turn_id: Option<&str>, prompt: Option<&str>) {
+        let trimmed = prompt.map(str::trim).filter(|p| !p.is_empty());
+        let is_resume_prompt = trimmed
+            .is_some_and(|p| p.starts_with("I handed browser control back at "));
+        let is_new_turn = match (turn_id, self.last_turn_id.as_deref()) {
+            (Some(new_id), Some(prev_id)) => new_id != prev_id,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if let Some(id) = turn_id {
+            if is_new_turn {
+                self.last_turn_id = Some(id.to_string());
+                if !is_resume_prompt {
+                    self.rejected_actions.clear();
+                    self.ended_on_rejection = false;
+                    if let Some(p) = trimmed {
+                        self.task_prompt = Some(p.chars().take(240).collect());
+                    }
+                }
+            }
+        } else if !is_resume_prompt {
+            if let Some(p) = trimmed {
+                self.task_prompt = Some(p.chars().take(240).collect());
+            }
         }
     }
 
@@ -484,6 +525,8 @@ pub struct Status {
     pub last_error: Option<String>,
     pub task_prompt: Option<String>,
     pub completed_steps: Vec<String>,
+    pub rejected_actions: Vec<String>,
+    pub ended_on_rejection: bool,
     pub title: String,
     pub domain: String,
     pub origin: String,
@@ -679,6 +722,8 @@ fn build_status(s: &Session, url: &tauri::Url) -> Status {
         last_error: s.last_error.clone(),
         task_prompt: s.task_prompt.clone(),
         completed_steps: s.completed_steps.clone(),
+        rejected_actions: s.rejected_actions.clone(),
+        ended_on_rejection: s.ended_on_rejection,
         title: s.title.clone(),
         domain: domain_from_url(url.as_str()),
         origin: url.origin().ascii_serialization(),
@@ -709,6 +754,164 @@ async fn append_control_audit(app: &AppHandle, bot: &str, command: &str) {
         )
     })
     .await;
+}
+
+/// Describes which component of a URL changed without exposing query parameter values.
+fn describe_url_change(approved_url: &str, current_url: &str) -> String {
+    let Ok(old_u) = approved_url.parse::<tauri::Url>() else {
+        return "URL changed".into();
+    };
+    let Ok(new_u) = current_url.parse::<tauri::Url>() else {
+        return "URL changed".into();
+    };
+    let old_origin = old_u.origin().ascii_serialization();
+    let new_origin = new_u.origin().ascii_serialization();
+    if old_origin != new_origin {
+        return format!("origin changed (from {old_origin} to {new_origin})");
+    }
+    if old_u.path() != new_u.path() {
+        return format!("path changed (from {} to {})", old_u.path(), new_u.path());
+    }
+    if old_u.query() != new_u.query() {
+        let mut old_map = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (k, v) in old_u.query_pairs() {
+            old_map.entry(k.into_owned()).or_default().push(v.into_owned());
+        }
+        let mut new_map = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (k, v) in new_u.query_pairs() {
+            new_map.entry(k.into_owned()).or_default().push(v.into_owned());
+        }
+        let mut changed_keys = std::collections::BTreeSet::<String>::new();
+        for (k, v) in &old_map {
+            if new_map.get(k) != Some(v) {
+                changed_keys.insert(k.clone());
+            }
+        }
+        for (k, v) in &new_map {
+            if old_map.get(k) != Some(v) {
+                changed_keys.insert(k.clone());
+            }
+        }
+        if !changed_keys.is_empty() {
+            let list: Vec<String> = changed_keys.into_iter().take(5).collect();
+            return format!("query changed ({})", list.join(", "));
+        }
+        return "query changed".into();
+    }
+    if old_u.fragment() != new_u.fragment() {
+        return "fragment changed".into();
+    }
+    "URL changed".into()
+}
+
+/// Strictly expires an approval whose bound URL no longer matches, refreshes non-sensitive
+/// page metadata (`title`), clears stale controls, and bumps generation so no sibling ticket
+/// or expired write can ever be reused.
+async fn expire_approval_and_refresh(
+    app: &AppHandle,
+    bot: &str,
+    expected_gen: u64,
+    view: &WebviewWindow,
+    approved_url: &str,
+    current_url: &str,
+) -> String {
+    let reason = describe_url_change(approved_url, current_url);
+    let msg = format!(
+        "Approval expired because the page {reason}. Page metadata refreshed — request a fresh approval before continuing."
+    );
+    let op_cancel = {
+        let sessions = app.state::<Sessions>();
+        let mut all = sessions.lock().await;
+        if let Some(s) = all.get_mut(bot) {
+            if s.generation == expected_gen && !s.manual && !s.stopped {
+                s.controls.clear();
+                s.snapshot_url = None;
+                s.phase = BrowserPhase::Idle;
+                s.activity = "idle".into();
+                s.recovery_note = None;
+                s.last_error = Some(msg.clone());
+                Some(s.op_cancel.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(cancel) = op_cancel {
+        let fresh_title = match eval_page(view, &cancel, json!({ "action": "ready_check" })).await {
+            PageEvalOutcome::Ok(data) => data["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string),
+            _ => None,
+        };
+        let sessions = app.state::<Sessions>();
+        let mut all = sessions.lock().await;
+        if let Some(s) = all.get_mut(bot) {
+            if s.generation == expected_gen && !s.manual && !s.stopped {
+                if let Some(t) = fresh_title {
+                    s.title = t;
+                }
+                s.bump_generation();
+            }
+        }
+        drop(all);
+        let _ = app.emit_to("main", "browser-session", bot);
+    }
+    msg
+}
+
+/// Verifies the live DOM target `<input type="file">` retains the exact attached filename and size.
+fn verify_live_upload_files(expected_name: &str, expected_size: u64, data: &Value) -> Result<()> {
+    if data["connected"] != true || data["isFileInput"] != true {
+        return Err(
+            "Upload verification failed: target file input is no longer connected to the page.".into(),
+        );
+    }
+    let files = data["files"].as_array().ok_or(
+        "Upload verification failed: could not read the live file input's files list.",
+    )?;
+    if files.is_empty() {
+        return Err(
+            "Upload verification failed: the live file input still shows No file chosen (0 files attached).".into(),
+        );
+    }
+    if files.len() != 1 {
+        return Err(format!(
+            "Upload verification failed: expected 1 attached file ('{expected_name}'), found {}.",
+            files.len()
+        ));
+    }
+    let actual_name = files[0]["name"].as_str().unwrap_or("");
+    let actual_size = files[0]["size"].as_u64();
+    if actual_name != expected_name || actual_size != Some(expected_size) {
+        return Err(format!(
+            "Upload verification failed: expected '{expected_name}' ({expected_size} B), live input shows '{actual_name}' ({} B).",
+            actual_size.map_or("?".into(), |n| n.to_string())
+        ));
+    }
+    Ok(())
+}
+
+/// Safe non-secret summary of a rejected browser action for preserving rejection across handoff.
+fn format_rejected_action_summary(ticket: &Ticket) -> String {
+    let base = ticket.action.safe_preview();
+    let label = ticket.preview["control"]["label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    let dest = ticket.preview["destination"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && *d != ticket.url);
+    match (label, dest) {
+        (Some(l), Some(d)) => format!("{base} ({l} → {d})"),
+        (Some(l), None) => format!("{base} ({l})"),
+        (None, Some(d)) => format!("{base} (→ {d})"),
+        (None, None) => base,
+    }
 }
 
 /// Lock-free DOM evaluation result; never mutates `Session` until caller re-locks and checks generation.
@@ -984,7 +1187,10 @@ async fn open(app: &AppHandle, bot: &str, url: &str, persist: bool) -> Result<Se
         recovery_note: None,
         last_error: None,
         task_prompt: None,
+        last_turn_id: None,
         completed_steps: vec![],
+        rejected_actions: vec![],
+        ended_on_rejection: false,
         title: String::new(),
         snapshot_url: None,
         controls: vec![],
@@ -1321,20 +1527,28 @@ impl Ticket {
 
         // --- SNAPSHOT (lock-free privacy check & DOM eval + stale callback guard) ---
         if matches!(self.action, BrowserAction::Snapshot {}) {
-            let (view, op_cancel, expected_gen, has_private) = {
+            let (view, op_cancel, expected_gen, has_private, expired_url) = {
                 let mut all = sessions.lock().await;
                 let s = all.get_mut(bot).ok_or("Browser closed")?;
                 s.check(self.generation)?;
                 s.active_route = Some(self.effective_route.clone());
                 let view = s.view(app)?;
-                if view.url().map_err(|e| e.to_string())?.as_str() != self.url {
-                    return Err("Page changed. Approval expired.".into());
+                let current_url = view.url().map_err(|e| e.to_string())?.to_string();
+                if current_url != self.url {
+                    (view, s.op_cancel.clone(), s.generation, false, Some(current_url))
+                } else {
+                    s.phase = BrowserPhase::Running;
+                    s.recovery_note = None;
+                    s.activity = "reading".into();
+                    (view, s.op_cancel.clone(), s.generation, s.has_private_context(), None)
                 }
-                s.phase = BrowserPhase::Running;
-                s.recovery_note = None;
-                s.activity = "reading".into();
-                (view, s.op_cancel.clone(), s.generation, s.has_private_context())
             };
+            if let Some(current_url) = expired_url {
+                return Err(
+                    expire_approval_and_refresh(app, bot, expected_gen, &view, &self.url, &current_url)
+                        .await,
+                );
+            }
             enforce_browser_page_privacy(&data_dir, &cfg, &self.effective_route, has_private)
                 .await?;
             let _ = app.emit_to("main", "browser-session", bot);
@@ -1342,8 +1556,19 @@ impl Ticket {
             let eval_res = eval_page(&view, &op_cancel, params).await;
             match eval_res {
                 PageEvalOutcome::Ok(data) => {
-                    if data["url"] != self.url {
-                        return Err("Page changed during snapshot.".into());
+                    let actual_url = data["url"].as_str().unwrap_or("");
+                    if actual_url != self.url {
+                        return Err(
+                            expire_approval_and_refresh(
+                                app,
+                                bot,
+                                expected_gen,
+                                &view,
+                                &self.url,
+                                actual_url,
+                            )
+                            .await,
+                        );
                     }
                     let controls = data["controls"]
                         .as_array()
@@ -1424,7 +1649,7 @@ impl Ticket {
             let prepared = prepare_workspace_download(Path::new(allowed_root), &suggested)
                 .map_err(|e| e.to_string())?;
             let (done_tx, done_rx) = oneshot::channel();
-            let (view, op_cancel, expected_gen, dl_slot) = {
+            let (view, op_cancel, expected_gen, dl_slot, expired_url) = {
                 let mut all = sessions.lock().await;
                 let s = all.get_mut(bot).ok_or("Browser closed")?;
                 if let Err(e) = s.check(self.generation) {
@@ -1438,34 +1663,54 @@ impl Ticket {
                         return Err(e);
                     }
                 };
-                if view.url().map_err(|e| e.to_string())?.as_str() != self.url {
+                let current_url = view.url().map_err(|e| e.to_string())?.to_string();
+                if current_url != self.url {
                     cleanup_interrupted_download(&prepared.part_path);
-                    return Err("Page changed. Approval expired.".into());
+                    (
+                        view,
+                        s.op_cancel.clone(),
+                        s.generation,
+                        Arc::clone(&s.pending_download),
+                        Some(current_url),
+                    )
+                } else {
+                    s.active_route = Some(self.effective_route.clone());
+                    {
+                        let mut guard = s
+                            .pending_download
+                            .lock()
+                            .map_err(|_| "Download slot unavailable.")?;
+                        *guard = Some(ArmedDownload {
+                            bot_id: bot.to_string(),
+                            generation: s.generation,
+                            target: *target,
+                            expected_url,
+                            expected_origin,
+                            page_origin,
+                            prepared: prepared.clone(),
+                            claimed: false,
+                            actual_url: None,
+                            done_tx: Some(done_tx),
+                        });
+                    }
+                    s.phase = BrowserPhase::Running;
+                    s.recovery_note = None;
+                    s.activity = "downloading".into();
+                    (
+                        view,
+                        s.op_cancel.clone(),
+                        s.generation,
+                        Arc::clone(&s.pending_download),
+                        None,
+                    )
                 }
-                s.active_route = Some(self.effective_route.clone());
-                {
-                    let mut guard = s
-                        .pending_download
-                        .lock()
-                        .map_err(|_| "Download slot unavailable.")?;
-                    *guard = Some(ArmedDownload {
-                        bot_id: bot.to_string(),
-                        generation: s.generation,
-                        target: *target,
-                        expected_url,
-                        expected_origin,
-                        page_origin,
-                        prepared: prepared.clone(),
-                        claimed: false,
-                        actual_url: None,
-                        done_tx: Some(done_tx),
-                    });
-                }
-                s.phase = BrowserPhase::Running;
-                s.recovery_note = None;
-                s.activity = "downloading".into();
-                (view, s.op_cancel.clone(), s.generation, Arc::clone(&s.pending_download))
             };
+            if let Some(current_url) = expired_url {
+                return Err(
+                    expire_approval_and_refresh(app, bot, expected_gen, &view, &self.url, &current_url)
+                        .await,
+                );
+            }
             let _ = app.emit_to("main", "browser-session", bot);
 
             let mut params = json!(self.action);
@@ -1631,8 +1876,8 @@ impl Ticket {
             }
         }
 
-        // --- UPLOAD (re-verify file & permissions, lock-free DataTransfer + stale callback guard) ---
-        if let BrowserAction::Upload { .. } = &self.action {
+        // --- UPLOAD (re-verify file & permissions, lock-free DataTransfer + live DOM files verification) ---
+        if let BrowserAction::Upload { target, .. } = &self.action {
             let expected_upload = self
                 .prepared_upload
                 .as_ref()
@@ -1650,20 +1895,28 @@ impl Ticket {
             .map_err(|e| e.to_string())?;
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let mime = mime_from_filename(&expected_upload.filename);
-            let (view, op_cancel, expected_gen) = {
+            let (view, op_cancel, expected_gen, expired_url) = {
                 let mut all = sessions.lock().await;
                 let s = all.get_mut(bot).ok_or("Browser closed")?;
                 s.check(self.generation)?;
                 let view = s.view(app)?;
-                if view.url().map_err(|e| e.to_string())?.as_str() != self.url {
-                    return Err("Page changed. Approval expired.".into());
+                let current_url = view.url().map_err(|e| e.to_string())?.to_string();
+                if current_url != self.url {
+                    (view, s.op_cancel.clone(), s.generation, Some(current_url))
+                } else {
+                    s.active_route = Some(self.effective_route.clone());
+                    s.phase = BrowserPhase::Running;
+                    s.recovery_note = None;
+                    s.activity = "uploading".into();
+                    (view, s.op_cancel.clone(), s.generation, None)
                 }
-                s.active_route = Some(self.effective_route.clone());
-                s.phase = BrowserPhase::Running;
-                s.recovery_note = None;
-                s.activity = "uploading".into();
-                (view, s.op_cancel.clone(), s.generation)
             };
+            if let Some(current_url) = expired_url {
+                return Err(
+                    expire_approval_and_refresh(app, bot, expected_gen, &view, &self.url, &current_url)
+                        .await,
+                );
+            }
             let _ = app.emit_to("main", "browser-session", bot);
             let mut params = json!(self.action);
             params["url"] = json!(self.url);
@@ -1677,6 +1930,56 @@ impl Ticket {
             let eval_res = eval_page(&view, &op_cancel, params).await;
             match eval_res {
                 PageEvalOutcome::Ok(data) if data["done"] == true && data["attached"] == true => {
+                    // Allow input/change listeners to settle, then re-read the live DOM input.files list.
+                    tokio::select! {
+                        _ = op_cancel.cancelled() => return Err("Upload cancelled.".into()),
+                        _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+                    }
+                    let verify_res = eval_page(
+                        &view,
+                        &op_cancel,
+                        json!({
+                            "action": "verify_upload",
+                            "url": self.url,
+                            "target": target,
+                            "expectedControl": self.preview["control"],
+                        }),
+                    )
+                    .await;
+                    let verify_err = match verify_res {
+                        PageEvalOutcome::Ok(vdata) => {
+                            verify_live_upload_files(
+                                &expected_upload.filename,
+                                expected_upload.size_bytes,
+                                &vdata,
+                            )
+                            .err()
+                        }
+                        PageEvalOutcome::Cancelled => return Err("Upload cancelled.".into()),
+                        PageEvalOutcome::Manual(r) => {
+                            handle_manual_handoff(app, bot, expected_gen, &view, &r).await;
+                            return Err(r);
+                        }
+                        PageEvalOutcome::Recoverable { message, .. }
+                        | PageEvalOutcome::Timeout(message)
+                        | PageEvalOutcome::Error(message) => Some(format!(
+                            "Upload verification failed: {message}"
+                        )),
+                    };
+                    if let Some(err_msg) = verify_err {
+                        let mut all = sessions.lock().await;
+                        if let Some(s) = all.get_mut(bot) {
+                            if s.generation == expected_gen {
+                                s.phase = BrowserPhase::Failed;
+                                s.recovery_note = None;
+                                s.last_error = Some(err_msg.clone());
+                                s.activity = "idle".into();
+                            }
+                        }
+                        drop(all);
+                        handle_manual_handoff(app, bot, expected_gen, &view, &err_msg).await;
+                        return Err(err_msg);
+                    }
                     let mut all = sessions.lock().await;
                     let s = all.get_mut(bot).ok_or("Browser closed.")?;
                     if s.generation != expected_gen {
@@ -1691,7 +1994,7 @@ impl Ticket {
                     drop(all);
                     let _ = app.emit_to("main", "browser-session", bot);
                     return Ok(format!(
-                        "Attached '{}' ({} bytes) to the form input. Attaching does NOT confirm website upload — submit if needed and take a fresh snapshot to verify website receipt.",
+                        "Verified '{}' ({} bytes) is attached in the live file input. Attaching does NOT confirm website upload — submit if needed and take a fresh snapshot to verify website receipt.",
                         expected_upload.filename, expected_upload.size_bytes
                     ));
                 }
@@ -1744,38 +2047,53 @@ impl Ticket {
             .as_str()
             .unwrap_or(&self.url)
             .to_string();
-        let (view, op_cancel, expected_gen, nav_blocked_arc) = {
+        let (view, op_cancel, expected_gen, nav_blocked_arc, expired_url) = {
             let mut all = sessions.lock().await;
             let s = all.get_mut(bot).ok_or("Browser closed")?;
             s.check(self.generation)?;
             let view = s.view(app)?;
-            if view.url().map_err(|e| e.to_string())?.as_str() != self.url {
-                return Err("Page changed. Approval expired.".into());
-            }
-            s.active_route = Some(self.effective_route.clone());
-            if is_sensitive {
-                s.in_flight_action = Some(InFlightAction {
-                    action: self.action.name().into(),
-                    destination: destination.clone(),
-                    sensitive: true,
-                });
-                if let Ok(mut g) = s.last_blocked_redirect.lock() {
-                    *g = None;
+            let current_url = view.url().map_err(|e| e.to_string())?.to_string();
+            if current_url != self.url {
+                (
+                    view,
+                    s.op_cancel.clone(),
+                    s.generation,
+                    Arc::clone(&s.last_blocked_redirect),
+                    Some(current_url),
+                )
+            } else {
+                s.active_route = Some(self.effective_route.clone());
+                if is_sensitive {
+                    s.in_flight_action = Some(InFlightAction {
+                        action: self.action.name().into(),
+                        destination: destination.clone(),
+                        sensitive: true,
+                    });
+                    if let Ok(mut g) = s.last_blocked_redirect.lock() {
+                        *g = None;
+                    }
                 }
+                s.phase = BrowserPhase::Running;
+                s.recovery_note = None;
+                s.activity = match self.action {
+                    BrowserAction::Fill { .. } => "filling".into(),
+                    _ => "clicking".into(),
+                };
+                (
+                    view,
+                    s.op_cancel.clone(),
+                    s.generation,
+                    Arc::clone(&s.last_blocked_redirect),
+                    None,
+                )
             }
-            s.phase = BrowserPhase::Running;
-            s.recovery_note = None;
-            s.activity = match self.action {
-                BrowserAction::Fill { .. } => "filling".into(),
-                _ => "clicking".into(),
-            };
-            (
-                view,
-                s.op_cancel.clone(),
-                s.generation,
-                Arc::clone(&s.last_blocked_redirect),
-            )
         };
+        if let Some(current_url) = expired_url {
+            return Err(
+                expire_approval_and_refresh(app, bot, expected_gen, &view, &self.url, &current_url)
+                    .await,
+            );
+        }
         let _ = app.emit_to("main", "browser-session", bot);
         let mut params = json!(self.action);
         params["url"] = json!(self.url);
@@ -2362,6 +2680,7 @@ pub async fn review(
     call: &ToolCall,
     effective_route: &PinnedModelRoute,
     task_prompt: Option<&str>,
+    turn_id: Option<&str>,
 ) -> (Option<Ticket>, Option<PolicyVerdict>) {
     let ToolCall::Browser(action) = call else {
         return (None, None);
@@ -2369,13 +2688,11 @@ pub async fn review(
     if room {
         return (None, Some(policy(false)));
     }
-    if let Some(prompt) = task_prompt {
+    if task_prompt.is_some() || turn_id.is_some() {
         let sessions = app.state::<Sessions>();
         let mut all = sessions.lock().await;
         if let Some(s) = all.get_mut(bot) {
-            if !prompt.trim().is_empty() {
-                s.task_prompt = Some(prompt.trim().chars().take(240).collect());
-            }
+            s.sync_turn_prompt(turn_id, task_prompt);
         }
     }
     match prepare(app, bot, action, effective_route).await {
@@ -2384,7 +2701,16 @@ pub async fn review(
     }
 }
 
-pub(crate) fn clear_waiting_approval_state(s: &mut Session, generation: u64) -> bool {
+pub(crate) fn clear_waiting_approval_state(
+    s: &mut Session,
+    generation: u64,
+    rejected_summary: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    if let Some(summary) = rejected_summary {
+        s.record_rejection(summary.to_string());
+        changed = true;
+    }
     if s.generation == generation
         && s.phase == BrowserPhase::WaitingApproval
         && !s.manual
@@ -2392,18 +2718,27 @@ pub(crate) fn clear_waiting_approval_state(s: &mut Session, generation: u64) -> 
     {
         s.phase = BrowserPhase::Idle;
         s.activity = "idle".into();
-        true
-    } else {
-        false
+        changed = true;
     }
+    changed
 }
 
-pub async fn clear_waiting_approval(app: &AppHandle, bot: &str, ticket: &Ticket) {
+pub async fn clear_waiting_approval(
+    app: &AppHandle,
+    bot: &str,
+    ticket: &Ticket,
+    rejected: bool,
+) {
+    let rejected_summary = if rejected {
+        Some(format_rejected_action_summary(ticket))
+    } else {
+        None
+    };
     let changed = {
         let sessions = app.state::<Sessions>();
         let mut all = sessions.lock().await;
         if let Some(s) = all.get_mut(bot) {
-            clear_waiting_approval_state(s, ticket.generation)
+            clear_waiting_approval_state(s, ticket.generation, rejected_summary.as_deref())
         } else {
             false
         }
@@ -2969,13 +3304,29 @@ mod tests {
         s.activity = "waiting_approval".into();
 
         // Stale generation is ignored.
-        assert!(!clear_waiting_approval_state(&mut s, 99));
+        assert!(!clear_waiting_approval_state(&mut s, 99, None));
         assert_eq!(s.phase, BrowserPhase::WaitingApproval);
 
         // Matching generation clears WaitingApproval to Idle.
-        assert!(clear_waiting_approval_state(&mut s, 42));
+        assert!(clear_waiting_approval_state(&mut s, 42, None));
         assert_eq!(s.phase, BrowserPhase::Idle);
         assert_eq!(s.activity, "idle");
+        assert!(!s.ended_on_rejection);
+
+        // Rejection records summary and marks ended_on_rejection.
+        s.phase = BrowserPhase::WaitingApproval;
+        s.activity = "waiting_approval".into();
+        assert!(clear_waiting_approval_state(
+            &mut s,
+            42,
+            Some("Click #12 (Submit → https://example.org/submitted)")
+        ));
+        assert_eq!(s.phase, BrowserPhase::Idle);
+        assert!(s.ended_on_rejection);
+        assert_eq!(
+            s.rejected_actions,
+            vec!["Click #12 (Submit → https://example.org/submitted)"]
+        );
 
         // Never clobbers ManualTakeover, Stopped, or Uncertain.
         for (phase, manual, stopped) in [
@@ -2986,9 +3337,130 @@ mod tests {
             s.phase = phase;
             s.manual = manual;
             s.stopped = stopped;
-            assert!(!clear_waiting_approval_state(&mut s, 42));
+            assert!(!clear_waiting_approval_state(&mut s, 42, None));
             assert_eq!(s.phase, phase);
         }
+    }
+
+    #[test]
+    fn rejection_preserved_across_handoff_and_resume_prompt_until_fresh_turn() {
+        let mut s = Session::default();
+        s.sync_turn_prompt(Some("turn_1"), Some("Fill form and submit"));
+        s.record_rejection("Click #12 (Submit → https://example.org/submitted)".into());
+
+        // Take over -> Hand back preserves both rejected_actions and ended_on_rejection.
+        s.interrupt_with_control(true, "User took over");
+        s.hand_back();
+        assert!(s.ended_on_rejection);
+        assert_eq!(s.rejected_actions.len(), 1);
+        assert_eq!(s.task_prompt.as_deref(), Some("Fill form and submit"));
+
+        // Synthetic Resume task prompt must NOT wipe rejections or original task_prompt.
+        s.sync_turn_prompt(
+            Some("turn_2"),
+            Some("I handed browser control back at https://example.org. Take a fresh snapshot."),
+        );
+        assert!(s.ended_on_rejection);
+        assert_eq!(s.rejected_actions.len(), 1);
+        assert_eq!(s.task_prompt.as_deref(), Some("Fill form and submit"));
+
+        // Same turn keeps rejection intact.
+        s.sync_turn_prompt(Some("turn_2"), Some("Other text"));
+        assert!(s.ended_on_rejection);
+        assert_eq!(s.rejected_actions.len(), 1);
+
+        // Fresh user request starts a new turn and clears rejection state.
+        s.sync_turn_prompt(Some("turn_3"), Some("Submit the form now"));
+        assert!(!s.ended_on_rejection);
+        assert!(s.rejected_actions.is_empty());
+        assert_eq!(s.task_prompt.as_deref(), Some("Submit the form now"));
+    }
+
+    #[test]
+    fn verify_live_upload_files_checks_connection_count_name_and_size() {
+        let ok = json!({
+            "connected": true,
+            "isFileInput": true,
+            "value": "C:\\fakepath\\sample.txt",
+            "files": [{ "name": "sample.txt", "size": 14 }]
+        });
+        assert!(verify_live_upload_files("sample.txt", 14, &ok).is_ok());
+
+        let empty = json!({
+            "connected": true,
+            "isFileInput": true,
+            "value": "",
+            "files": []
+        });
+        let err = verify_live_upload_files("sample.txt", 14, &empty).unwrap_err();
+        assert!(err.contains("No file chosen"), "got: {err}");
+
+        let wrong_name = json!({
+            "connected": true,
+            "isFileInput": true,
+            "files": [{ "name": "other.txt", "size": 14 }]
+        });
+        assert!(verify_live_upload_files("sample.txt", 14, &wrong_name)
+            .unwrap_err()
+            .contains("other.txt"));
+
+        let wrong_size = json!({
+            "connected": true,
+            "isFileInput": true,
+            "files": [{ "name": "sample.txt", "size": 0 }]
+        });
+        assert!(verify_live_upload_files("sample.txt", 14, &wrong_size)
+            .unwrap_err()
+            .contains("0 B"));
+
+        let multi = json!({
+            "connected": true,
+            "isFileInput": true,
+            "files": [
+                { "name": "sample.txt", "size": 14 },
+                { "name": "extra.txt", "size": 2 }
+            ]
+        });
+        assert!(verify_live_upload_files("sample.txt", 14, &multi)
+            .unwrap_err()
+            .contains("found 2"));
+
+        let detached = json!({
+            "connected": false,
+            "isFileInput": false,
+            "files": []
+        });
+        assert!(verify_live_upload_files("sample.txt", 14, &detached)
+            .unwrap_err()
+            .contains("no longer connected"));
+    }
+
+    #[test]
+    fn describe_url_change_reports_component_without_leaking_query_values() {
+        assert_eq!(
+            describe_url_change("https://www.google.com/", "https://www.google.com/?zx=1798851480792"),
+            "query changed (zx)"
+        );
+        let secret_msg = describe_url_change(
+            "https://example.org/search?token=SECRET_OLD",
+            "https://example.org/search?token=SECRET_NEW",
+        );
+        assert_eq!(secret_msg, "query changed (token)");
+        assert!(!secret_msg.contains("SECRET_OLD"));
+        assert!(!secret_msg.contains("SECRET_NEW"));
+
+        assert_eq!(
+            describe_url_change("https://example.org/a", "https://example.org/b"),
+            "path changed (from /a to /b)"
+        );
+        assert_eq!(
+            describe_url_change("https://a.example.org/", "https://b.example.org/"),
+            "origin changed (from https://a.example.org to https://b.example.org)"
+        );
+        assert_eq!(
+            describe_url_change("https://example.org/a#one", "https://example.org/a#two"),
+            "fragment changed"
+        );
     }
 
     #[test]

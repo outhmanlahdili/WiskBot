@@ -658,6 +658,8 @@ export interface BrowserSessionStatus {
   last_error?: string | null;
   task_prompt?: string | null;
   completed_steps?: string[];
+  rejected_actions?: string[];
+  ended_on_rejection?: boolean;
   title: string;
   domain: string;
   origin: string;

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatBackendError, isTauriRuntime } from "../api/bots";
+import { buildBrowserResumePrompt, shouldShowResumeTask } from "../lib/browserUiHelpers";
 import type { BotEffectiveRouting, BrowserSessionStatus } from "../types/bot";
 import { AlertTriangle, Laptop, ShieldCheck, Square, Trash2, X } from "./icons";
 import { Button } from "./ui/button-clean";
@@ -225,31 +226,41 @@ export function BrowserControls({
       )}
 
       {justHandedBack && !status.manual && !status.uncertain_outcome && onResumeTask && (
-        <div className="flex w-full flex-wrap items-center justify-between gap-2 text-[12px]">
-          <span className="text-[var(--text-muted)]">
-            Control returned with a fresh page snapshot.
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => {
-              const done = status.completed_steps?.length
-                ? ` Already completed steps (do not repeat): ${status.completed_steps.join("; ")}.`
-                : "";
-              const task = status.task_prompt
-                ? `Original task: ${status.task_prompt}.`
-                : "Continue the previous browser task.";
-              setJustHandedBack(false);
-              onResumeTask(
-                `I handed browser control back at ${status.origin}. Take a fresh snapshot first and continue from the current page. ${task}${done}`,
-              );
-            }}
-          >
-            Resume task
-          </Button>
-        </div>
+        !shouldShowResumeTask({
+          justHandedBack,
+          manual: status.manual,
+          hasUncertainOutcome: Boolean(status.uncertain_outcome),
+          endedOnRejection: status.ended_on_rejection,
+        }) ? (
+          <p className="field__hint w-full">
+            Control returned with a fresh page snapshot. The previous action was rejected — send a new message if you want to continue.
+          </p>
+        ) : (
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 text-[12px]">
+            <span className="text-[var(--text-muted)]">
+              Control returned with a fresh page snapshot.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => {
+                setJustHandedBack(false);
+                onResumeTask(
+                  buildBrowserResumePrompt({
+                    origin: status.origin,
+                    taskPrompt: status.task_prompt,
+                    completedSteps: status.completed_steps,
+                    rejectedActions: status.rejected_actions,
+                  }),
+                );
+              }}
+            >
+              Resume task
+            </Button>
+          </div>
+        )
       )}
 
       {status.uncertain_outcome && (

@@ -154,6 +154,30 @@
       statusAlerts,
     };
   }
+  if (action === "verify_upload") {
+    if (location.href !== url || document.readyState === "loading") {
+      return { error: "Page changed or still loading during upload verification." };
+    }
+    const list = getControls();
+    let el = target != null ? list[target - 1] : null;
+    if ((!el || !el.isConnected || !el.matches('input[type="file"]')) && expectedControl) {
+      const matches = list.filter((cand, i) => {
+        const d = describe(cand, i);
+        return cand.isConnected && cand.matches('input[type="file"]') && d.name === (expectedControl.name || "") && d.label === (expectedControl.label || "");
+      });
+      el = matches.length === 1 ? matches[0] : null;
+    }
+    if (!el || !el.isConnected || !el.matches('input[type="file"]')) {
+      return { connected: false, isFileInput: false, value: "", files: [] };
+    }
+    const files = el.files ? [...el.files].map(f => ({ name: f.name, size: f.size })) : [];
+    return {
+      connected: true,
+      isFileInput: true,
+      value: String(el.value || ""),
+      files,
+    };
+  }
   if (action === "relocate_control") {
     if (location.href !== url || document.readyState === "loading") {
       return { error: "Page changed or loading. Take a new snapshot." };
@@ -422,9 +446,13 @@
       el.files = dt.files;
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
+      if (!el.isConnected) {
+        return { error: "Upload target input was removed from the page after attachment." };
+      }
       const attached = el.files && el.files.length === 1 ? el.files[0] : null;
       if (!attached || attached.name !== uploadPayload.name || attached.size !== uploadPayload.expectedSize) {
-        return { manual: true, reason: "Could not verify the attached file in the page input. Take over to complete upload manually." };
+        const count = el.files ? el.files.length : 0;
+        return { error: `File input did not retain '${uploadPayload.name}' (${uploadPayload.expectedSize} B); live input has ${count} file(s).` };
       }
       return { done: true, attached: true, filename: attached.name, size: attached.size };
     } catch (_) {

@@ -125,3 +125,35 @@ export function classifyBrowserNotice(
 
   return null;
 }
+
+export function shouldShowResumeTask(input: {
+  justHandedBack: boolean;
+  manual: boolean;
+  hasUncertainOutcome: boolean;
+  endedOnRejection?: boolean;
+}): boolean {
+  return (
+    input.justHandedBack &&
+    !input.manual &&
+    !input.hasUncertainOutcome &&
+    !input.endedOnRejection
+  );
+}
+
+export function buildBrowserResumePrompt(input: {
+  origin: string;
+  taskPrompt?: string | null;
+  completedSteps?: string[];
+  rejectedActions?: string[];
+}): string {
+  const done = input.completedSteps?.length
+    ? ` Already completed steps (do not repeat): ${input.completedSteps.join("; ")}.`
+    : "";
+  const rejected = input.rejectedActions?.length
+    ? ` Rejected actions (do NOT retry or reconsider without a new explicit user request): ${input.rejectedActions.join("; ")}.`
+    : "";
+  const task = input.taskPrompt
+    ? `Original task: ${input.taskPrompt}.`
+    : "Continue the previous browser task.";
+  return `I handed browser control back at ${input.origin}. Take a fresh snapshot first and continue from the current page. ${task}${done}${rejected}`;
+}
