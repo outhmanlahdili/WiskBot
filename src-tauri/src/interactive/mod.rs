@@ -245,6 +245,22 @@ fn verify_sensitive_action_outcome(
     )
 }
 
+/// Normalized browser lifecycle phase kept synchronized between Rust and React.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserPhase {
+    #[default]
+    Idle,
+    Running,
+    WaitingApproval,
+    Recovering,
+    ManualTakeover,
+    Stopped,
+    Uncertain,
+    Failed,
+    Completed,
+}
+
 #[derive(Default)]
 pub struct Session {
     bot_id: String,
@@ -256,7 +272,13 @@ pub struct Session {
     persisted_session: bool,
     authenticated_by_user: bool,
     profile_dir: Option<PathBuf>,
+    phase: BrowserPhase,
     activity: String,
+    pause_reason: Option<String>,
+    recovery_note: Option<String>,
+    last_error: Option<String>,
+    task_prompt: Option<String>,
+    completed_steps: Vec<String>,
     title: String,
     snapshot_url: Option<String>,
     controls: Vec<Value>,
@@ -297,11 +319,20 @@ impl Session {
         g
     }
 
+    fn record_step(&mut self, summary: String) {
+        self.completed_steps.push(summary);
+        if self.completed_steps.len() > 12 {
+            let overflow = self.completed_steps.len() - 12;
+            self.completed_steps.drain(0..overflow);
+        }
+    }
+
     fn transfer(&mut self, manual: bool) {
         self.controls.clear();
         self.snapshot_url = None;
         self.manual = manual;
         if manual {
+            self.phase = BrowserPhase::ManualTakeover;
             self.activity = "paused_user".into();
         }
         self.op_cancel.cancel();
@@ -341,13 +372,18 @@ impl Session {
         self.snapshot_url = None;
         self.manual = manual;
         self.stopped = !manual;
-        self.activity = if self.uncertain_outcome.is_some() {
-            "uncertain".into()
+        self.pause_reason = Some(reason.to_string());
+        self.recovery_note = None;
+        if self.uncertain_outcome.is_some() {
+            self.phase = BrowserPhase::Uncertain;
+            self.activity = "uncertain".into();
         } else if manual {
-            "paused_user".into()
+            self.phase = BrowserPhase::ManualTakeover;
+            self.activity = "paused_user".into();
         } else {
-            "stopped".into()
-        };
+            self.phase = BrowserPhase::Stopped;
+            self.activity = "stopped".into();
+        }
         self.op_cancel.cancel();
         self.op_cancel = CancellationToken::new();
         self.bump_generation();
@@ -361,11 +397,15 @@ impl Session {
         self.snapshot_url = None;
         self.manual = false;
         self.stopped = false;
-        self.activity = if self.uncertain_outcome.is_some() {
-            "uncertain".into()
+        self.pause_reason = None;
+        self.recovery_note = None;
+        if self.uncertain_outcome.is_some() {
+            self.phase = BrowserPhase::Uncertain;
+            self.activity = "uncertain".into();
         } else {
-            "idle".into()
-        };
+            self.phase = BrowserPhase::Idle;
+            self.activity = "idle".into();
+        }
         self.op_cancel.cancel();
         self.op_cancel = CancellationToken::new();
         self.bump_generation();
@@ -435,9 +475,15 @@ fn commit_snapshot_if_current(
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub bot_id: String,
+    pub phase: BrowserPhase,
     pub manual: bool,
     pub stopped: bool,
     pub activity: String,
+    pub pause_reason: Option<String>,
+    pub recovery_note: Option<String>,
+    pub last_error: Option<String>,
+    pub task_prompt: Option<String>,
+    pub completed_steps: Vec<String>,
     pub title: String,
     pub domain: String,
     pub origin: String,
@@ -620,6 +666,7 @@ fn build_status(s: &Session, url: &tauri::Url) -> Status {
     let last_blocked_redirect = s.last_blocked_redirect.lock().ok().and_then(|g| g.clone());
     Status {
         bot_id: s.bot_id.clone(),
+        phase: s.phase,
         manual: s.manual,
         stopped: s.stopped,
         activity: if s.activity.is_empty() {
@@ -627,6 +674,11 @@ fn build_status(s: &Session, url: &tauri::Url) -> Status {
         } else {
             s.activity.clone()
         },
+        pause_reason: s.pause_reason.clone(),
+        recovery_note: s.recovery_note.clone(),
+        last_error: s.last_error.clone(),
+        task_prompt: s.task_prompt.clone(),
+        completed_steps: s.completed_steps.clone(),
         title: s.title.clone(),
         domain: domain_from_url(url.as_str()),
         origin: url.origin().ascii_serialization(),
@@ -663,6 +715,7 @@ async fn append_control_audit(app: &AppHandle, bot: &str, command: &str) {
 enum PageEvalOutcome {
     Ok(Value),
     Manual(String),
+    Recoverable { kind: String, message: String },
     Cancelled,
     Timeout(String),
     Error(String),
@@ -698,6 +751,13 @@ async fn eval_page(
             "User control required. Stop and ask the user to complete sign-in, verification, or file selection manually, then Hand back.",
         );
         return PageEvalOutcome::Manual(reason.to_string());
+    }
+    if let Some(rec) = data["recoverable"].as_str() {
+        let msg = data["error"].as_str().unwrap_or("Page changed. Recovering…");
+        return PageEvalOutcome::Recoverable {
+            kind: rec.to_string(),
+            message: msg.to_string(),
+        };
     }
     if let Some(error) = data["error"].as_str() {
         return PageEvalOutcome::Error(error.into());
@@ -918,7 +978,13 @@ async fn open(app: &AppHandle, bot: &str, url: &str, persist: bool) -> Result<Se
         persisted_session: persist,
         authenticated_by_user: persist,
         profile_dir: Some(profile.clone()),
+        phase: BrowserPhase::Running,
         activity: "opening".into(),
+        pause_reason: None,
+        recovery_note: None,
+        last_error: None,
+        task_prompt: None,
+        completed_steps: vec![],
         title: String::new(),
         snapshot_url: None,
         controls: vec![],
@@ -1164,6 +1230,8 @@ impl Ticket {
                 }
                 if let Some(s) = all.get_mut(bot) {
                     s.active_route = Some(self.effective_route.clone());
+                    s.phase = BrowserPhase::Running;
+                    s.recovery_note = None;
                     s.activity = "opening".into();
                     if let Ok(mut g) = s.last_blocked_redirect.lock() {
                         *g = None;
@@ -1196,6 +1264,10 @@ impl Ticket {
                 if s.generation != nav_gen {
                     return Err("Browser navigation cancelled or superseded.".into());
                 }
+                s.phase = BrowserPhase::Completed;
+                s.recovery_note = None;
+                s.last_error = None;
+                s.record_step(self.action.safe_preview());
                 s.activity = "idle".into();
                 s.last_blocked_redirect.lock().ok().and_then(|g| g.clone())
             };
@@ -1220,6 +1292,8 @@ impl Ticket {
                 if view.url().map_err(|e| e.to_string())?.as_str() != self.url {
                     return Err("Page changed. Approval expired.".into());
                 }
+                s.phase = BrowserPhase::Running;
+                s.recovery_note = None;
                 s.activity = "reading".into();
                 (view, s.op_cancel.clone(), s.generation, s.has_private_context())
             };
@@ -1243,6 +1317,9 @@ impl Ticket {
                     if !commit_snapshot_if_current(s, expected_gen, self.url.clone(), title, controls) {
                         return Err("Browser action cancelled or superseded by session change.".into());
                     }
+                    s.phase = BrowserPhase::Completed;
+                    s.recovery_note = None;
+                    s.last_error = None;
                     s.bump_generation();
                     drop(all);
                     let _ = app.emit_to("main", "browser-session", bot);
@@ -1263,10 +1340,15 @@ impl Ticket {
                 PageEvalOutcome::Cancelled => {
                     return Err("Browser action cancelled.".into());
                 }
-                PageEvalOutcome::Timeout(msg) | PageEvalOutcome::Error(msg) => {
+                PageEvalOutcome::Timeout(msg)
+                | PageEvalOutcome::Error(msg)
+                | PageEvalOutcome::Recoverable { message: msg, .. } => {
                     let mut all = sessions.lock().await;
                     if let Some(s) = all.get_mut(bot) {
                         if s.generation == expected_gen {
+                            s.phase = BrowserPhase::Failed;
+                            s.recovery_note = None;
+                            s.last_error = Some(msg.clone());
                             s.activity = "idle".into();
                         }
                     }
@@ -1341,6 +1423,8 @@ impl Ticket {
                         done_tx: Some(done_tx),
                     });
                 }
+                s.phase = BrowserPhase::Running;
+                s.recovery_note = None;
                 s.activity = "downloading".into();
                 (view, s.op_cancel.clone(), s.generation, Arc::clone(&s.pending_download))
             };
@@ -1363,12 +1447,17 @@ impl Ticket {
                         r
                     }
                     PageEvalOutcome::Cancelled => "Download cancelled.".into(),
-                    PageEvalOutcome::Timeout(m) | PageEvalOutcome::Error(m) => m,
+                    PageEvalOutcome::Timeout(m)
+                    | PageEvalOutcome::Error(m)
+                    | PageEvalOutcome::Recoverable { message: m, .. } => m,
                     PageEvalOutcome::Ok(_) => "Download could not be started.".into(),
                 };
                 let mut all = sessions.lock().await;
                 if let Some(s) = all.get_mut(bot) {
                     if s.generation == expected_gen {
+                        s.phase = BrowserPhase::Failed;
+                        s.recovery_note = None;
+                        s.last_error = Some(err_msg.clone());
                         s.activity = "idle".into();
                         s.last_download = Some(DownloadOutcome {
                             ok: false,
@@ -1410,6 +1499,9 @@ impl Ticket {
                 let mut all = sessions.lock().await;
                 if let Some(s) = all.get_mut(bot) {
                     if s.generation == expected_gen {
+                        s.phase = BrowserPhase::Failed;
+                        s.recovery_note = None;
+                        s.last_error = Some(err.clone());
                         s.activity = "idle".into();
                         s.last_download = Some(DownloadOutcome {
                             ok: false,
@@ -1450,6 +1542,10 @@ impl Ticket {
                             return Err("Download finished after session changed.".into());
                         }
                         s.transfer(false);
+                        s.phase = BrowserPhase::Completed;
+                        s.recovery_note = None;
+                        s.last_error = None;
+                        s.record_step(self.action.safe_preview());
                         s.activity = "idle".into();
                         s.last_download = Some(DownloadOutcome {
                             ok: true,
@@ -1474,6 +1570,9 @@ impl Ticket {
                     let mut all = sessions.lock().await;
                     if let Some(s) = all.get_mut(bot) {
                         if s.generation == expected_gen {
+                            s.phase = BrowserPhase::Failed;
+                            s.recovery_note = None;
+                            s.last_error = Some(msg.clone());
                             s.activity = "idle".into();
                             s.last_download = Some(DownloadOutcome {
                                 ok: false,
@@ -1522,6 +1621,8 @@ impl Ticket {
                     return Err("Page changed. Approval expired.".into());
                 }
                 s.active_route = Some(self.effective_route.clone());
+                s.phase = BrowserPhase::Running;
+                s.recovery_note = None;
                 s.activity = "uploading".into();
                 (view, s.op_cancel.clone(), s.generation)
             };
@@ -1544,6 +1645,10 @@ impl Ticket {
                         return Err("Browser action cancelled or superseded.".into());
                     }
                     s.transfer(false);
+                    s.phase = BrowserPhase::Completed;
+                    s.recovery_note = None;
+                    s.last_error = None;
+                    s.record_step(self.action.safe_preview());
                     s.activity = "idle".into();
                     drop(all);
                     let _ = app.emit_to("main", "browser-session", bot);
@@ -1570,10 +1675,15 @@ impl Ticket {
                     .await;
                     return Err("Could not verify the attached file. User control requested.".into());
                 }
-                PageEvalOutcome::Timeout(msg) | PageEvalOutcome::Error(msg) => {
+                PageEvalOutcome::Timeout(msg)
+                | PageEvalOutcome::Error(msg)
+                | PageEvalOutcome::Recoverable { message: msg, .. } => {
                     let mut all = sessions.lock().await;
                     if let Some(s) = all.get_mut(bot) {
                         if s.generation == expected_gen {
+                            s.phase = BrowserPhase::Failed;
+                            s.recovery_note = None;
+                            s.last_error = Some(msg.clone());
                             s.activity = "idle".into();
                         }
                     }
@@ -1615,6 +1725,8 @@ impl Ticket {
                     *g = None;
                 }
             }
+            s.phase = BrowserPhase::Running;
+            s.recovery_note = None;
             s.activity = match self.action {
                 BrowserAction::Fill { .. } => "filling".into(),
                 _ => "clicking".into(),
@@ -1629,24 +1741,170 @@ impl Ticket {
         let _ = app.emit_to("main", "browser-session", bot);
         let mut params = json!(self.action);
         params["url"] = json!(self.url);
-        params["expected"] = self.preview;
-        let eval_res = eval_page(&view, &op_cancel, params).await;
+        params["expected"] = self.preview.clone();
+        let can_recover_pre_dispatch = !matches!(self.action, BrowserAction::Upload { .. });
+
+        // Handle Scroll / DismissPopup directly with verified output.
+        if matches!(self.action, BrowserAction::Scroll { .. } | BrowserAction::DismissPopup {}) {
+            let eval_res = eval_page(&view, &op_cancel, params).await;
+            return match eval_res {
+                PageEvalOutcome::Ok(data) if data["done"] == true => {
+                    let msg = if let BrowserAction::Scroll { direction, .. } = &self.action {
+                        let y = data["scrollY"].as_i64().unwrap_or(0);
+                        let max_y = data["maxScrollY"].as_i64().unwrap_or(0);
+                        format!("Scrolled {direction} (scrollY={y}/{max_y}). Snapshot to inspect updated view.")
+                    } else if data["dismissed"] == true {
+                        let lbl = data["dismissedLabel"].as_str().unwrap_or("popup");
+                        format!("Dismissed popup ('{lbl}') — verified.")
+                    } else {
+                        data["message"].as_str().unwrap_or("No harmless promotional popup detected.").to_string()
+                    };
+                    let mut all = sessions.lock().await;
+                    if let Some(s) = all.get_mut(bot) {
+                        if s.generation != expected_gen {
+                            return Err("Browser action cancelled or superseded.".into());
+                        }
+                        s.in_flight_action = None;
+                        s.record_step(msg.clone());
+                        s.phase = BrowserPhase::Completed;
+                        s.activity = "idle".into();
+                        s.recovery_note = None;
+                        s.last_error = None;
+                        s.transfer(false);
+                    }
+                    drop(all);
+                    let _ = app.emit_to("main", "browser-session", bot);
+                    Ok(msg)
+                }
+                PageEvalOutcome::Manual(reason) => {
+                    handle_manual_handoff(app, bot, expected_gen, &view, &reason).await;
+                    Err(reason)
+                }
+                PageEvalOutcome::Cancelled => Err("Browser action cancelled.".into()),
+                PageEvalOutcome::Recoverable { message, .. }
+                | PageEvalOutcome::Timeout(message)
+                | PageEvalOutcome::Error(message) => {
+                    let mut all = sessions.lock().await;
+                    if let Some(s) = all.get_mut(bot) {
+                        if s.generation == expected_gen {
+                            s.phase = BrowserPhase::Failed;
+                            s.activity = "idle".into();
+                            s.last_error = Some(message.clone());
+                        }
+                    }
+                    drop(all);
+                    let _ = app.emit_to("main", "browser-session", bot);
+                    Err(message)
+                }
+                PageEvalOutcome::Ok(_) => Err("Could not verify browser action result.".into()),
+            };
+        }
+
+        // Bounded pre-dispatch recovery (max 3 attempts) for stale controls, overlays, or settling DOM.
+        // NEVER retries after an action has already been dispatched!
+        let mut eval_res = PageEvalOutcome::Error("Not executed".into());
+        for attempt in 0..3 {
+            eval_res = eval_page(&view, &op_cancel, params.clone()).await;
+            let PageEvalOutcome::Recoverable { kind, message } = &eval_res else {
+                break;
+            };
+            if !can_recover_pre_dispatch || attempt >= 2 || op_cancel.is_cancelled() {
+                break;
+            }
+            let note = match kind.as_str() {
+                "blocked_by_overlay" => "Overlay detected — trying safe popup dismissal…",
+                "stale_control" => "DOM changed — relocating control with fresh snapshot…",
+                _ => "Waiting for page to settle…",
+            };
+            {
+                let mut all = sessions.lock().await;
+                if let Some(s) = all.get_mut(bot) {
+                    if s.generation != expected_gen || s.manual || s.stopped {
+                        return Err("Browser action cancelled during recovery.".into());
+                    }
+                    s.phase = BrowserPhase::Recovering;
+                    s.activity = "recovering".into();
+                    s.recovery_note = Some(format!("{note} ({}/3)", attempt + 1));
+                }
+            }
+            let _ = app.emit_to("main", "browser-session", bot);
+
+            if kind == "blocked_by_overlay" {
+                let _ = eval_page(
+                    &view,
+                    &op_cancel,
+                    json!({ "action": "dismiss_popup", "url": self.url }),
+                )
+                .await;
+            } else {
+                tokio::select! {
+                    _ = op_cancel.cancelled() => return Err("Browser action cancelled.".into()),
+                    _ = tokio::time::sleep(Duration::from_millis(350)) => {}
+                }
+            }
+            if kind == "stale_control" || kind == "blocked_by_overlay" {
+                let reloc = eval_page(
+                    &view,
+                    &op_cancel,
+                    json!({
+                        "action": "relocate_control",
+                        "url": self.url,
+                        "expectedControl": self.preview["control"],
+                    }),
+                )
+                .await;
+                if let PageEvalOutcome::Ok(reloc_data) = reloc {
+                    if let Some(new_t) = reloc_data["target"].as_u64() {
+                        params["target"] = json!(new_t);
+                        let mut preview_copy = params["expected"].clone();
+                        if let Some(obj) = preview_copy["control"].as_object_mut() {
+                            obj.insert("target".into(), json!(new_t));
+                        }
+                        params["expected"] = preview_copy;
+                        continue;
+                    }
+                }
+                let _ = message;
+                break;
+            }
+        }
 
         match eval_res {
             PageEvalOutcome::Ok(data) if !is_sensitive && data["done"] == true => {
+                let verified_msg = match &self.action {
+                    BrowserAction::Fill { target, .. } => {
+                        format!("Filled #{target} — verified.")
+                    }
+                    BrowserAction::Select { target, .. } => {
+                        let lbl = data["selectedLabel"].as_str().unwrap_or("option");
+                        format!("Selected '{lbl}' in #{target} — verified.")
+                    }
+                    BrowserAction::PressKey { key, .. } => {
+                        format!("Pressed {key} — done. Snapshot to inspect updated view.")
+                    }
+                    BrowserAction::Click { target } if data.get("checked").is_some() => {
+                        let state = if data["checked"] == true { "checked" } else { "unchecked" };
+                        format!("Toggled #{target} ({state}) — verified.")
+                    }
+                    _ => "Action performed. Snapshot before the next action.".into(),
+                };
                 let mut all = sessions.lock().await;
                 let s = all.get_mut(bot).ok_or("Browser closed.")?;
                 if s.generation != expected_gen {
                     return Err("Browser action cancelled or superseded.".into());
                 }
                 s.in_flight_action = None;
+                s.record_step(self.action.safe_preview());
+                s.phase = BrowserPhase::Completed;
+                s.recovery_note = None;
+                s.last_error = None;
                 s.transfer(false);
                 s.activity = "idle".into();
                 drop(all);
                 let _ = app.emit_to("main", "browser-session", bot);
-                Ok("Action performed. Snapshot before the next action.".into())
+                Ok(verified_msg)
             }
-            PageEvalOutcome::Ok(data) if is_sensitive && data["dispatched"] == true => {
+            PageEvalOutcome::Ok(data) if data["dispatched"] == true && (is_sensitive || data["isGetSearch"] == true) => {
                 let before_url = data["before"]["url"].as_str().unwrap_or(&self.url).to_string();
                 let before_snippet = data["before"]["textSnippet"].as_str().unwrap_or("").to_string();
                 // Poll lock-free for an observable confirmation, navigation, or error.
@@ -1714,10 +1972,26 @@ impl Ticket {
                 match verdict {
                     SensitiveOutcomeVerdict::Confirmed(detail) => {
                         s.transfer(false);
+                        s.record_step(self.action.safe_preview());
+                        s.phase = BrowserPhase::Completed;
+                        s.recovery_note = None;
+                        s.last_error = None;
                         s.activity = "idle".into();
                         drop(all);
                         let _ = app.emit_to("main", "browser-session", bot);
                         Ok(format!("{detail} Take a fresh snapshot before the next action."))
+                    }
+                    SensitiveOutcomeVerdict::Uncertain(reason) if !is_sensitive => {
+                        s.transfer(false);
+                        s.phase = BrowserPhase::Completed;
+                        s.recovery_note = None;
+                        s.last_error = None;
+                        s.activity = "idle".into();
+                        drop(all);
+                        let _ = app.emit_to("main", "browser-session", bot);
+                        Ok(format!(
+                            "Search key dispatched ({reason}). Take a fresh snapshot to verify the updated page."
+                        ))
                     }
                     SensitiveOutcomeVerdict::Uncertain(reason) => {
                         s.uncertain_outcome = Some(UncertainOutcome {
@@ -1726,6 +2000,9 @@ impl Ticket {
                             reason: reason.clone(),
                             recorded_at: now_rfc3339(),
                         });
+                        s.phase = BrowserPhase::Uncertain;
+                        s.recovery_note = None;
+                        s.last_error = Some(reason.clone());
                         s.activity = "uncertain".into();
                         drop(all);
                         let _ = app.emit_to("main", "browser-session", bot);
@@ -1743,11 +2020,13 @@ impl Ticket {
                 // `stop`/`take_over` already updated `in_flight_action` -> `uncertain_outcome`.
                 Err("Browser action cancelled.".into())
             }
-            PageEvalOutcome::Ok(_) | PageEvalOutcome::Timeout(_) | PageEvalOutcome::Error(_)
+            PageEvalOutcome::Ok(_) | PageEvalOutcome::Recoverable { .. } | PageEvalOutcome::Timeout(_) | PageEvalOutcome::Error(_)
                 if is_sensitive =>
             {
                 let err_msg = match eval_res {
-                    PageEvalOutcome::Timeout(m) | PageEvalOutcome::Error(m) => m,
+                    PageEvalOutcome::Recoverable { message, .. }
+                    | PageEvalOutcome::Timeout(message)
+                    | PageEvalOutcome::Error(message) => message,
                     _ => "Browser did not confirm action completion.".into(),
                 };
                 let mut all = sessions.lock().await;
@@ -1760,6 +2039,9 @@ impl Ticket {
                             reason: err_msg.clone(),
                             recorded_at: now_rfc3339(),
                         });
+                        s.phase = BrowserPhase::Uncertain;
+                        s.recovery_note = None;
+                        s.last_error = Some(err_msg.clone());
                         s.activity = "uncertain".into();
                     }
                 }
@@ -1769,15 +2051,20 @@ impl Ticket {
                     "Action outcome is uncertain ({err_msg}). Inspect the browser window and explicitly confirm review before retrying."
                 ))
             }
-            PageEvalOutcome::Ok(_) | PageEvalOutcome::Timeout(_) | PageEvalOutcome::Error(_) => {
+            PageEvalOutcome::Ok(_) | PageEvalOutcome::Recoverable { .. } | PageEvalOutcome::Timeout(_) | PageEvalOutcome::Error(_) => {
                 let err_msg = match eval_res {
-                    PageEvalOutcome::Timeout(m) | PageEvalOutcome::Error(m) => m,
+                    PageEvalOutcome::Recoverable { message, .. }
+                    | PageEvalOutcome::Timeout(message)
+                    | PageEvalOutcome::Error(message) => message,
                     _ => "Check the browser before retrying.".into(),
                 };
                 let mut all = sessions.lock().await;
                 if let Some(s) = all.get_mut(bot) {
                     if s.generation == expected_gen {
                         s.in_flight_action = None;
+                        s.phase = BrowserPhase::Failed;
+                        s.recovery_note = None;
+                        s.last_error = Some(err_msg.clone());
                         s.activity = "idle".into();
                     }
                 }
@@ -1854,8 +2141,10 @@ async fn prepare(
         let expected_control = match action {
             BrowserAction::Fill { target, .. }
             | BrowserAction::Click { target }
+            | BrowserAction::Select { target, .. }
             | BrowserAction::Download { target, .. }
-            | BrowserAction::Upload { target, .. } => {
+            | BrowserAction::Upload { target, .. }
+            | BrowserAction::PressKey { target: Some(target), .. } => {
                 if s.snapshot_url.as_ref() != Some(&url) {
                     return Err("Take a fresh snapshot of this page first.".into());
                 }
@@ -1888,8 +2177,10 @@ async fn prepare(
 
     if let BrowserAction::Fill { target, .. }
     | BrowserAction::Click { target }
+    | BrowserAction::Select { target, .. }
     | BrowserAction::Download { target, .. }
-    | BrowserAction::Upload { target, .. } = action
+    | BrowserAction::Upload { target, .. }
+    | BrowserAction::PressKey { target: Some(target), .. } = action
     {
         let expected = expected_control.ok_or("Take a fresh snapshot first.")?;
         if let BrowserAction::Upload { path, .. } = action {
@@ -1913,12 +2204,14 @@ async fn prepare(
                 return Err("File write permission is disabled for this bot.".into());
             }
         }
-        let eval_res = eval_page(
-            &view,
-            &op_cancel,
-            json!({ "url": url, "action": action.name(), "target": target }),
-        )
-        .await;
+        let mut preview_params = json!({ "url": url, "action": action.name(), "target": target });
+        if let BrowserAction::PressKey { key, .. } = action {
+            preview_params["key"] = json!(key);
+        }
+        if let BrowserAction::Select { option, .. } = action {
+            preview_params["option"] = json!(option);
+        }
+        let eval_res = eval_page(&view, &op_cancel, preview_params).await;
         let data = match eval_res {
             PageEvalOutcome::Ok(d) => d,
             PageEvalOutcome::Manual(r) => {
@@ -1926,7 +2219,9 @@ async fn prepare(
                 return Err(r);
             }
             PageEvalOutcome::Cancelled => return Err("Browser action cancelled.".into()),
-            PageEvalOutcome::Timeout(m) | PageEvalOutcome::Error(m) => return Err(m),
+            PageEvalOutcome::Recoverable { message, .. }
+            | PageEvalOutcome::Timeout(message)
+            | PageEvalOutcome::Error(message) => return Err(message),
         };
         preview = data["preview"].clone();
         if preview["control"] != expected
@@ -1967,6 +2262,38 @@ async fn prepare(
             is_submit,
             preview["method"].as_str(),
         );
+    } else if matches!(action, BrowserAction::PressKey { target: None, .. }) {
+        let mut preview_params = json!({ "url": url, "action": action.name() });
+        if let BrowserAction::PressKey { key, .. } = action {
+            preview_params["key"] = json!(key);
+        }
+        let eval_res = eval_page(&view, &op_cancel, preview_params).await;
+        let data = match eval_res {
+            PageEvalOutcome::Ok(d) => d,
+            PageEvalOutcome::Manual(r) => {
+                handle_manual_handoff(app, bot, expected_gen, &view, &r).await;
+                return Err(r);
+            }
+            PageEvalOutcome::Cancelled => return Err("Browser action cancelled.".into()),
+            PageEvalOutcome::Recoverable { message, .. }
+            | PageEvalOutcome::Timeout(message)
+            | PageEvalOutcome::Error(message) => return Err(message),
+        };
+        preview = data["preview"].clone();
+        if preview["url"] != url || preview["action"] != action.name() {
+            return Err("Page changed. Take another snapshot.".into());
+        }
+        if let Some(dest) = preview["destination"].as_str() {
+            public(dest)?;
+        }
+        let label = preview["control"]["label"].as_str().unwrap_or("");
+        let is_submit = preview["sensitive_kind"] == "submit";
+        sensitive_kind = classify_sensitive_browser_action(
+            action.name(),
+            label,
+            is_submit,
+            preview["method"].as_str(),
+        );
     }
 
     // Re-validate generation before returning Ticket so cancelled prepares never show approvals.
@@ -1975,6 +2302,7 @@ async fn prepare(
     if s.generation != expected_gen || s.manual || s.stopped {
         return Err("Session changed while preparing browser action.".into());
     }
+    s.phase = BrowserPhase::WaitingApproval;
     s.activity = "waiting_approval".into();
     drop(all);
     let _ = app.emit_to("main", "browser-session", bot);
@@ -1995,12 +2323,22 @@ pub async fn review(
     room: bool,
     call: &ToolCall,
     effective_route: &PinnedModelRoute,
+    task_prompt: Option<&str>,
 ) -> (Option<Ticket>, Option<PolicyVerdict>) {
     let ToolCall::Browser(action) = call else {
         return (None, None);
     };
     if room {
         return (None, Some(policy(false)));
+    }
+    if let Some(prompt) = task_prompt {
+        let sessions = app.state::<Sessions>();
+        let mut all = sessions.lock().await;
+        if let Some(s) = all.get_mut(bot) {
+            if !prompt.trim().is_empty() {
+                s.task_prompt = Some(prompt.trim().chars().take(240).collect());
+            }
+        }
     }
     match prepare(app, bot, action, effective_route).await {
         Ok(t) => (Some(t), Some(policy(true))),
@@ -2414,7 +2752,7 @@ mod tests {
         let payload: Value = serde_json::from_str(payload).unwrap();
         assert_eq!(payload["destination"], "https://example.org/send");
         assert_eq!(payload["value"], "test \"two\"\nlines");
-        assert_eq!(ToolCall::Browser(action).arguments_preview(), "Browser fill");
+        assert_eq!(ToolCall::Browser(action).arguments_preview(), "Fill #2");
     }
 
     #[test]
@@ -2520,5 +2858,39 @@ mod tests {
         assert!(is_pending_blank_url("ABOUT:BLANK"));
         assert!(!is_pending_blank_url("http://example.org"));
         assert!(!is_pending_blank_url("https://quotes.toscrape.com/login"));
+    }
+
+    #[test]
+    fn browser_phase_transitions_completed_steps_cap_and_task_prompt_preserved() {
+        let mut s = Session::default();
+        s.task_prompt = Some("Fill the form and review before submit".into());
+        for i in 1..=15 {
+            s.record_step(format!("Step {i}"));
+        }
+        assert_eq!(s.completed_steps.len(), 12);
+        assert_eq!(s.completed_steps.first().map(String::as_str), Some("Step 4"));
+        assert_eq!(s.completed_steps.last().map(String::as_str), Some("Step 15"));
+
+        s.phase = BrowserPhase::WaitingApproval;
+        s.interrupt_with_control(true, "User took over");
+        assert_eq!(s.phase, BrowserPhase::ManualTakeover);
+        assert_eq!(s.pause_reason.as_deref(), Some("User took over"));
+
+        s.hand_back();
+        assert!(!s.manual);
+        assert_eq!(s.task_prompt.as_deref(), Some("Fill the form and review before submit"));
+        assert_eq!(s.completed_steps.len(), 12);
+
+        s.interrupt_with_control(false, "Stopped by user");
+        assert_eq!(s.phase, BrowserPhase::Stopped);
+
+        s.in_flight_action = Some(InFlightAction {
+            action: "click".into(),
+            destination: "https://example.org/submit".into(),
+            sensitive: true,
+        });
+        s.interrupt_with_control(false, "Interrupted submit");
+        assert_eq!(s.phase, BrowserPhase::Uncertain);
+        assert!(s.uncertain_outcome.is_some());
     }
 }

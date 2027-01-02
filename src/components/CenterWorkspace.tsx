@@ -2066,6 +2066,7 @@ export function CenterWorkspace({
             bot={bot.id}
             botName={config?.name || bot.id}
             effectiveRouting={effectiveRouting}
+            onResumeTask={(prompt) => void submitMessage(prompt, false)}
           />
         )}
         {!room && bot && <GitHubWorkflow key={bot.id} bot={bot.id} onOpenConnectors={onOpenConnectors} />}

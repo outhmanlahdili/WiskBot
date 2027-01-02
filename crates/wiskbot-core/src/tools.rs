@@ -1303,7 +1303,7 @@ impl ToolCall {
             }
             ToolCall::WebSearch { query, .. } => format!("Query: {query}"),
             ToolCall::WebFetch { url, .. } => format!("URL: {url}"),
-            ToolCall::Browser(action) => format!("Browser {}", action.name()),
+            ToolCall::Browser(action) => action.safe_preview(),
             ToolCall::Computer(action) => action.arguments_preview(),
             ToolCall::WebBrowse { url, .. } => format!("URL: {url}"),
             ToolCall::McpCall {
@@ -1771,7 +1771,7 @@ fn normalize_native_tool_args(tool_name: &str, args: &mut serde_json::Value) {
                 let lower = a.trim().to_ascii_lowercase();
                 map.insert("action".to_string(), serde_json::json!(lower));
             }
-            for key in ["url", "target", "value"] {
+            for key in ["url", "target", "value", "filename", "path", "option", "key", "direction", "amount"] {
                 if map.get(key).is_some_and(|v| v.is_null()) {
                     map.remove(key);
                 }

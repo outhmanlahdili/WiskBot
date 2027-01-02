@@ -87,7 +87,7 @@ export function formatActivityTarget(tool: string, preview: string): string | un
     case "web_search":
       return parseFirstLine(trimmed, /^Query:\s*(.+)$/i);
     case "browser":
-      return trimmed.replace(/^Browser /, "");
+      return trimmed;
     case "computer":
       return trimmed;
     case "web_browse":
@@ -152,7 +152,29 @@ export function describeActiveTool(tool: string, preview: string): ActiveToolDis
   switch (tool) {
     case "web_search":
       return { verb: "Searching web", target, icon: Search };
-    case "browser":
+    case "browser": {
+      const p = preview.trim().toLowerCase();
+      const verb = p.startsWith("open")
+        ? "Opening page"
+        : p.startsWith("snapshot")
+          ? "Reading page"
+          : p.startsWith("fill")
+            ? "Filling field"
+            : p.startsWith("select")
+              ? "Selecting option"
+              : p.startsWith("press")
+                ? "Pressing key"
+                : p.startsWith("scroll")
+                  ? "Scrolling page"
+                  : p.startsWith("dismiss")
+                    ? "Dismissing popup"
+                    : p.startsWith("download")
+                      ? "Downloading file"
+                      : p.startsWith("upload")
+                        ? "Attaching file"
+                        : "Clicking in browser";
+      return { verb, target: preview.trim() || undefined, icon: Search };
+    }
     case "web_browse":
       return { verb: "Browsing page", target, icon: Search };
     case "computer":
@@ -237,6 +259,7 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
   }
 
   let webSearches = 0;
+  let browserActions = 0;
   let pagesBrowsed = 0;
   let pagesFetched = 0;
   let filesRead = 0;
@@ -259,6 +282,8 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
         webSearches++;
         break;
       case "browser":
+        browserActions++;
+        break;
       case "web_browse":
         pagesBrowsed++;
         break;
@@ -315,6 +340,7 @@ export function summarizeToolActivity(records: ToolCallRecord[]): ToolActivitySu
 
   const parts: string[] = [];
   if (webSearches > 0) parts.push("searched web");
+  if (browserActions > 0) parts.push(`ran ${plural(browserActions, "browser action")}`);
   if (pagesBrowsed > 0) parts.push(`browsed ${plural(pagesBrowsed, "page")}`);
   if (pagesFetched > 0) parts.push(`fetched ${plural(pagesFetched, "page")}`);
   if (filesChanged > 0) parts.push(`edited ${plural(filesChanged, "file")}`);
@@ -596,7 +622,42 @@ export function describeTool(record: ToolCallRecord): ToolDisplayMeta {
         notice,
       };
     }
-    case "browser":
+    case "browser": {
+      const preview = record.arguments_preview.trim();
+      const lower = preview.toLowerCase();
+      const okVerb = lower.startsWith("open")
+        ? "Opened page"
+        : lower.startsWith("snapshot")
+          ? "Read page"
+          : lower.startsWith("fill")
+            ? "Filled field"
+            : lower.startsWith("select")
+              ? "Selected option"
+              : lower.startsWith("press")
+                ? "Pressed key"
+                : lower.startsWith("scroll")
+                  ? "Scrolled page"
+                  : lower.startsWith("dismiss")
+                    ? "Dismissed popup"
+                    : lower.startsWith("download")
+                      ? "Downloaded file"
+                      : lower.startsWith("upload")
+                        ? "Attached file"
+                        : "Clicked control";
+      const failVerb = record.output?.toLowerCase().includes("take over") || record.output?.toLowerCase().includes("user control")
+        ? "Browser paused"
+        : "Browser action failed";
+      return {
+        verb: errorText ? failVerb : okVerb,
+        target: preview || undefined,
+        body: record.output || (tone === "ok" ? "(done)" : undefined),
+        icon: errorText ? AlertTriangle : Search,
+        statusTail,
+        tone,
+        errorText,
+        notice,
+      };
+    }
     case "web_browse": {
       const url = parseFirstLine(record.arguments_preview, /^URL:\s*(.+)$/i);
       return {

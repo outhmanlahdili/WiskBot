@@ -1546,6 +1546,7 @@ pub async fn send_chat_message(
     let user_prompt_bg = ack.user_message.content.clone();
     let mut conversation_messages: Vec<ProviderMessage> = prepared.messages;
 
+    let user_msg_for_resume: String = trimmed.chars().take(240).collect();
     tauri::async_runtime::spawn(async move {
         let _execution_lock = execution_lock;
         let events = ChatEvents { app: &app, id: &conversation_id };
@@ -2018,6 +2019,7 @@ pub async fn send_chat_message(
                             room_turn.is_some(),
                             &call,
                             &resolved_route,
+                            Some(&user_msg_for_resume),
                         )
                         .await;
                         let desktop_policy = crate::desktop::review(
@@ -2781,6 +2783,7 @@ pub async fn send_chat_message(
                         room_turn.is_some(),
                         &parsed.call,
                         &resolved_route,
+                        Some(&user_msg_for_resume),
                     )
                     .await;
                     let verdict = if let Some(policy) = browser_policy {

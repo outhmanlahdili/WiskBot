@@ -6,12 +6,25 @@ import type { BotEffectiveRouting, BrowserSessionStatus } from "../types/bot";
 import { AlertTriangle, Laptop, ShieldCheck, Square, Trash2, X } from "./icons";
 import { Button } from "./ui/button-clean";
 
+const PHASE_LABEL: Record<string, string> = {
+  idle: "Ready",
+  running: "Running",
+  waiting_approval: "Waiting for approval",
+  recovering: "Recovering",
+  manual_takeover: "Manual takeover",
+  stopped: "Stopped",
+  uncertain: "Uncertain outcome",
+  failed: "Failed",
+  completed: "Step verified",
+};
+
 const ACTIVITY_LABEL: Record<string, string> = {
   idle: "Ready",
   opening: "Opening page…",
   reading: "Reading page…",
   clicking: "Clicking…",
   filling: "Filling field…",
+  recovering: "Recovering…",
   downloading: "Downloading…",
   uploading: "Attaching file…",
   waiting_approval: "Waiting for approval",
@@ -31,15 +44,18 @@ export function BrowserControls({
   bot,
   botName,
   effectiveRouting = null,
+  onResumeTask,
 }: {
   bot: string;
   botName?: string;
   effectiveRouting?: BotEffectiveRouting | null;
+  onResumeTask?: (prompt: string) => void;
 }) {
   const [status, setStatus] = useState<BrowserSessionStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [justHandedBack, setJustHandedBack] = useState(false);
   const active = !!status;
 
   useEffect(() => {
@@ -81,6 +97,11 @@ export function BrowserControls({
         command,
       });
       setStatus(next);
+      if (command === "hand_back") {
+        setJustHandedBack(true);
+      } else if (command === "take_over" || command === "stop" || command === "close") {
+        setJustHandedBack(false);
+      }
       if (command === "clear_session") {
         setNotice("Saved browser session cleared.");
       }
@@ -98,7 +119,8 @@ export function BrowserControls({
     : status.stopped
       ? "Stopped"
       : `${botName || bot} active`;
-  const activityText = ACTIVITY_LABEL[status.activity] ?? status.activity;
+  const phaseLabel = status.phase ? PHASE_LABEL[status.phase] ?? status.phase : null;
+  const activityText = phaseLabel ?? ACTIVITY_LABEL[status.activity] ?? status.activity;
   const route = status.active_route ?? effectiveRouting?.interactive.route ?? null;
   const routeLabel = route
     ? `${route.provider} · ${route.model_id} (${route.transport === "local" ? "Local" : "Cloud"})`
@@ -185,9 +207,47 @@ export function BrowserControls({
 
       {status.manual && (
         <p className="field__hint w-full">
-          Bot paused. Complete sign-in, verification, or file selection in the browser, then Hand
-          back to refresh the snapshot.
+          {status.pause_reason ||
+            "Bot paused. Complete sign-in, verification, or file selection in the browser, then Hand back to refresh the snapshot."}
         </p>
+      )}
+
+      {status.recovery_note && (
+        <p className="field__hint w-full">{status.recovery_note}</p>
+      )}
+
+      {status.last_error && !status.uncertain_outcome && (
+        <p role="alert" className="field__hint w-full">
+          {status.last_error}
+        </p>
+      )}
+
+      {justHandedBack && !status.manual && !status.uncertain_outcome && onResumeTask && (
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 text-[12px]">
+          <span className="text-[var(--text-muted)]">
+            Control returned with a fresh page snapshot.
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => {
+              const done = status.completed_steps?.length
+                ? ` Already completed steps (do not repeat): ${status.completed_steps.join("; ")}.`
+                : "";
+              const task = status.task_prompt
+                ? `Original task: ${status.task_prompt}.`
+                : "Continue the previous browser task.";
+              setJustHandedBack(false);
+              onResumeTask(
+                `I handed browser control back at ${status.origin}. Take a fresh snapshot first and continue from the current page. ${task}${done}`,
+              );
+            }}
+          >
+            Resume task
+          </Button>
+        </div>
       )}
 
       {status.uncertain_outcome && (

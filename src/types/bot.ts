@@ -636,11 +636,28 @@ export interface BrowserDownloadOutcome {
   recorded_at: string;
 }
 
+export type BrowserPhase =
+  | "idle"
+  | "running"
+  | "waiting_approval"
+  | "recovering"
+  | "manual_takeover"
+  | "stopped"
+  | "uncertain"
+  | "failed"
+  | "completed";
+
 export interface BrowserSessionStatus {
   bot_id: string;
+  phase?: BrowserPhase;
   manual: boolean;
   stopped: boolean;
   activity: string;
+  pause_reason?: string | null;
+  recovery_note?: string | null;
+  last_error?: string | null;
+  task_prompt?: string | null;
+  completed_steps?: string[];
   title: string;
   domain: string;
   origin: string;

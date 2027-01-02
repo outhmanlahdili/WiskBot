@@ -1,5 +1,138 @@
 // Fixed DOM operations only. Never evaluate a selector or script supplied by a model.
-({ action, target, value, expected, url, uploadPayload }) => {
+({ action, target, value, option, key, direction, amount, expected, expectedControl, url, uploadPayload }) => {
+  const visible = el => {
+    if (!el || !el.getClientRects) return false;
+    const rects = el.getClientRects();
+    if (!rects.length) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility === "visible" && cs.display !== "none" && Number(cs.opacity || "1") > 0;
+  };
+  const sensitive = el => {
+    if (!el) return false;
+    if (el.type === "password") return true;
+    const meta = [el.type, el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute && el.getAttribute("aria-label")].join(" ");
+    return /\b(password|passcode|one.?time|otp|captcha|secret|credit.?card|cc-number|cc-csc|cvc|cvv|card.?number|security.?code|pin)\b/i.test(meta);
+  };
+  const isAuthChallengeIframe = el => {
+    const src = (el.getAttribute && el.getAttribute("src")) || el.src || "";
+    if (!src) return false;
+    if (/recaptcha|hcaptcha|challenges\.cloudflare|turnstile/i.test(src)) return "captcha";
+    if (/stripe\.com|paypal\.com|checkout/i.test(src)) return "payment";
+    // Treat floating small non-modal callout iframes as promotional nudges, not auth walls.
+    if (/auth0|accounts\.google|login|signin/i.test(src)) {
+      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+      const role = (el.getAttribute && el.getAttribute("role")) || "";
+      const area = r.width * r.height;
+      const vpArea = Math.max(1, window.innerWidth * window.innerHeight);
+      if (role === "presentation" || area / vpArea < 0.25) return null;
+      return "auth";
+    }
+    return null;
+  };
+  const detectSecurityChallenge = () => {
+    // 1. Explicit CAPTCHA widgets or bot-challenge pages always pause immediately.
+    const captchaEl = [...document.querySelectorAll('[data-sitekey],iframe')].find(el => {
+      if (!visible(el)) return false;
+      if (el.matches && el.matches('[data-sitekey]')) return true;
+      return isAuthChallengeIframe(el) === "captcha";
+    });
+    if (captchaEl) return { kind: "captcha", reason: "CAPTCHA or bot verification detected. Complete it in the browser, then Hand back." };
+    const headText = ((document.title || "") + " " + (document.body ? document.body.innerText : "").slice(0, 900)).toLowerCase();
+    if (/verify you are human|checking your browser|just a moment|security check|unusual traffic|enter verification code|complete the captcha|êtes-vous un humain|vérification de sécurité/.test(headText)) {
+      return { kind: "captcha", reason: "Security verification challenge detected. Complete it in the browser, then Hand back." };
+    }
+    // 2. Payment iframes / card fields pause immediately.
+    const payEl = [...document.querySelectorAll('iframe')].find(el => visible(el) && isAuthChallengeIframe(el) === "payment");
+    if (payEl) return { kind: "payment", reason: "Payment checkout frame detected. Complete payment manually, then Hand back." };
+    const hasCardInput = [...document.querySelectorAll('input')].some(el =>
+      visible(el) && /\b(cc-number|cc-csc|cvv|cvc|card.?number)\b/i.test([el.name, el.id, el.autocomplete, el.placeholder].join(" "))
+    );
+    if (hasCardInput) return { kind: "payment", reason: "Payment card field detected. Enter payment details manually, then Hand back." };
+    // 3. Dedicated authentication/MFA walls only (NOT mixed-content forms with many ordinary fields).
+    const visibleAuthInputs = [...document.querySelectorAll('input')].filter(el =>
+      visible(el) && (el.type === "password" || /\b(one.?time|otp|passcode|mfa|2fa)\b/i.test([el.name, el.id, el.autocomplete, el.placeholder].join(" ")))
+    );
+    if (visibleAuthInputs.length > 0) {
+      const ordinaryVisibleInputs = [...document.querySelectorAll('input,textarea,select')].filter(el =>
+        visible(el) && !el.disabled && !sensitive(el) && !/^(hidden|submit|button|reset)$/.test(el.type || "")
+      );
+      const authTitleOrUrl = /sign.?in|log.?in|login|signin|verify|two.?factor|2fa|mfa|connexion|authentification/i.test(
+        (document.title || "") + " " + (location.pathname || "")
+      );
+      const onlyOtp = visibleAuthInputs.every(el => el.type !== "password");
+      if (onlyOtp || (ordinaryVisibleInputs.length <= 2 && authTitleOrUrl) || ordinaryVisibleInputs.length === 0) {
+        return { kind: "auth", reason: "Sign-in or verification screen detected. Sign in manually in the browser, then Hand back." };
+      }
+    }
+    return null;
+  };
+
+  const isSafeDismissLabel = raw => {
+    const norm = String(raw || "").trim().toLowerCase();
+    if (!norm || norm.length > 48) return false;
+    const safe = [
+      "×", "✕", "✖", "x", "close", "dismiss", "not now", "no thanks", "no, thanks",
+      "maybe later", "later", "stay signed out", "skip", "continue without signing in",
+      "don't switch", "fermer", "pas maintenant", "non merci", "non, merci", "plus tard",
+      "ignorer", "rester déconnecté", "rester deconnecte", "continuer sans se connecter",
+    ];
+    // Exact allowlist match only: consent, install, download, sign-in, payment, delete, and submit always return false.
+    return safe.includes(norm);
+  };
+
+  const findSafePopupDismiss = () => {
+    const containers = [...document.querySelectorAll('dialog[open],[role="dialog"],[aria-modal="true"],div,section,aside')]
+      .filter(el => {
+        if (!visible(el)) return false;
+        if (el.matches('dialog[open],[role="dialog"],[aria-modal="true"]')) return true;
+        const cs = getComputedStyle(el);
+        const z = parseInt(cs.zIndex, 10);
+        return (cs.position === "fixed" || cs.position === "sticky") && Number.isFinite(z) && z >= 100;
+      });
+    for (const box of containers) {
+      const boxText = (box.innerText || "").slice(0, 400).toLowerCase();
+      // Never auto-dismiss security/CAPTCHA/payment dialogs.
+      if (/verify you are human|captcha|security check|two-factor|credit card|cvv/.test(boxText)) continue;
+      const btns = [...box.querySelectorAll('button,a,[role="button"],input[type="button"]')].filter(visible);
+      for (const btn of btns) {
+        const label = (btn.getAttribute("aria-label") || btn.innerText || btn.title || btn.value || "").trim();
+        if (isSafeDismissLabel(label)) {
+          return { box, btn, label };
+        }
+      }
+    }
+    return null;
+  };
+
+  const getControls = () => [...document.querySelectorAll('a[href],button,input,textarea,select,[role="button"],[role="combobox"]')]
+    .filter(el => visible(el) && !el.disabled && !sensitive(el))
+    .slice(0, 100);
+
+  const describe = (el, index) => {
+    const tag = (el.tagName || "").toUpperCase();
+    const kind = el.type || tag;
+    const base = {
+      target: index + 1,
+      kind,
+      name: el.name || "",
+      label: (el.getAttribute("aria-label") || (tag === "SELECT" ? "" : el.innerText) || el.placeholder || el.title || el.id || "").trim().slice(0, 240),
+      href: tag === "A" ? el.href : undefined,
+      accept: el.matches('input[type="file"]') ? (el.accept || "") : undefined,
+      multiple: el.matches('input[type="file"]') ? Boolean(el.multiple) : undefined,
+    };
+    if (tag === "SELECT") {
+      base.options = [...el.options].slice(0, 40).map(o => ({
+        value: o.value,
+        label: (o.text || "").trim().slice(0, 120),
+        selected: Boolean(o.selected),
+      }));
+    }
+    if (/^(checkbox|radio)$/i.test(el.type || "")) {
+      base.checked = Boolean(el.checked);
+    }
+    return base;
+  };
+
   if (action === "ready_check") {
     return {
       url: location.href,
@@ -8,9 +141,8 @@
     };
   }
   if (action === "observe_outcome") {
-    const visibleObs = el => !!el.getClientRects().length && getComputedStyle(el).visibility === "visible";
     const statusAlerts = [...document.querySelectorAll('[role="status"],[role="alert"],[aria-live]')]
-      .filter(visibleObs)
+      .filter(visible)
       .map(el => (el.innerText || "").trim().slice(0, 240))
       .filter(Boolean)
       .slice(0, 5);
@@ -22,30 +154,66 @@
       statusAlerts,
     };
   }
+  if (action === "relocate_control") {
+    if (location.href !== url || document.readyState === "loading") {
+      return { error: "Page changed or loading. Take a new snapshot." };
+    }
+    const list = getControls();
+    const matches = [];
+    for (let i = 0; i < list.length; i++) {
+      const d = describe(list[i], i);
+      if (
+        d.kind === expectedControl.kind &&
+        d.name === (expectedControl.name || "") &&
+        d.label === (expectedControl.label || "") &&
+        (d.href || "") === (expectedControl.href || "")
+      ) {
+        matches.push(d.target);
+      }
+    }
+    if (matches.length === 1) return { target: matches[0] };
+    return { error: matches.length === 0 ? "Control no longer exists on the page." : "Control match is ambiguous; take a fresh snapshot." };
+  }
+
   if (location.href !== url || document.readyState === "loading") {
-    return { error: "Page changed or loading. Take a new snapshot." };
+    return { recoverable: "page_loading", error: "Page changed or loading. Take a new snapshot." };
   }
-  const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility === "visible";
-  const sensitive = el => /password|passcode|one.?time|otp|captcha|secret|token|credit.?card|cc-|cvc|cvv|card.?number|pin\b/i.test(
-    [el.type, el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute("aria-label")].join(" ")
-  );
-  if ([...document.querySelectorAll('input,textarea,iframe,[data-sitekey]')].some(el =>
-    visible(el) && (sensitive(el) || el.matches('[data-sitekey]') || /captcha|challenges\.cloudflare|auth0|accounts\.google|stripe\.com|paypal\.com|checkout|oauth|signin|log.?in/i.test(el.src || "")))
-    || /verify you are human|checking your browser|just a moment|security check|enter verification code/i.test(document.title + " " + document.body.innerText.slice(0, 800))) {
-    return { manual: true };
+
+  const challenge = detectSecurityChallenge();
+  if (challenge) {
+    return { manual: true, reason: challenge.reason };
   }
-  const controls = [...document.querySelectorAll('a[href],button,input,textarea,[role="button"]')]
-    .filter(el => visible(el) && !el.disabled && !sensitive(el))
-    .slice(0, 100);
-  const describe = (el, index) => ({
-    target: index + 1,
-    kind: el.type || el.tagName,
-    name: el.name || "",
-    label: (el.getAttribute("aria-label") || el.innerText || el.placeholder || el.title || el.id || "").trim().slice(0, 240),
-    href: el.tagName === "A" ? el.href : undefined,
-    accept: el.matches('input[type="file"]') ? (el.accept || "") : undefined,
-    multiple: el.matches('input[type="file"]') ? Boolean(el.multiple) : undefined,
-  });
+
+  if (action === "dismiss_popup") {
+    const found = findSafePopupDismiss();
+    if (!found) {
+      return { done: true, dismissed: false, message: "No harmless promotional popup detected." };
+    }
+    try {
+      found.btn.click();
+    } catch (_) {
+      return { error: "Could not dismiss popup control." };
+    }
+    const stillVisible = visible(found.btn) && visible(found.box);
+    return {
+      done: true,
+      dismissed: !stillVisible,
+      dismissedLabel: found.label,
+      message: stillVisible ? "Popup button clicked but overlay remained visible." : `Dismissed popup (${found.label}).`,
+    };
+  }
+
+  if (action === "scroll") {
+    const dist = Number.isFinite(amount) ? Math.max(50, Math.min(4000, amount)) : Math.round(window.innerHeight * 0.75);
+    if (direction === "top") window.scrollTo({ top: 0, behavior: "instant" });
+    else if (direction === "bottom") window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+    else if (direction === "up") window.scrollBy({ top: -dist, behavior: "instant" });
+    else window.scrollBy({ top: dist, behavior: "instant" });
+    const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    return { done: true, scrollY: Math.round(window.scrollY), maxScrollY: Math.round(maxScrollY) };
+  }
+
+  const controls = getControls();
   if (action === "snapshot") {
     const seenLinks = new Set();
     const links = [];
@@ -59,21 +227,32 @@
       });
       if (links.length >= 40) break;
     }
+    const popup = findSafePopupDismiss();
     return {
       url,
       title: (document.title || "").slice(0, 240),
-      text: document.body.innerText.slice(0, 6000),
+      text: document.body ? document.body.innerText.slice(0, 6000) : "",
       links,
+      hasPopup: Boolean(popup),
+      popupLabel: popup ? popup.label : undefined,
       controls: controls.map(describe),
     };
   }
-  const el = controls[target - 1];
-  if (!el) return { error: "Control unavailable. Take a new snapshot." };
-  const control = describe(el, target - 1);
-  if (/captcha|verify (you are|you're)|i.?m not a robot|sign in|log in|two.factor/i.test(control.label)) {
-    return { manual: true };
+
+  const el = target != null ? controls[target - 1] : document.activeElement;
+  if (!el || (target != null && !controls[target - 1])) {
+    return { recoverable: "stale_control", error: "Control unavailable. Take a new snapshot." };
   }
-  const isFileInput = el.matches('input[type="file"]');
+  const controlIndex = target != null ? target - 1 : Math.max(0, controls.indexOf(el));
+  const control = describe(el, controlIndex);
+  if (sensitive(el)) {
+    return { manual: true, reason: "Selected control is a sensitive credential or payment field. Complete it manually." };
+  }
+  if (/captcha|verify (you are|you're)|i.?m not a robot|two.factor|2fa/i.test(control.label)) {
+    return { manual: true, reason: "Verification control requires manual interaction." };
+  }
+
+  const isFileInput = el.matches && el.matches('input[type="file"]');
   if (action === "upload") {
     if (!isFileInput) {
       return { manual: true, reason: "Target is not a standard file input. Take over to select the file manually." };
@@ -87,15 +266,20 @@
   if (action === "fill" && (!el.matches("input,textarea") || el.readOnly || !/^(text|search|email|url|tel|number|textarea)$/.test(el.type))) {
     return { error: "Only ordinary text fields can be filled." };
   }
+  if (action === "select" && el.tagName !== "SELECT") {
+    return { error: "Target is not a dropdown (<select>) control." };
+  }
   if (action === "click" && el.matches("input,textarea") && !/^(submit|checkbox|radio|button|reset)$/.test(el.type)) {
     return { error: "Use fill for text fields." };
   }
 
-  const form = el.form || el.closest("form");
-  const isSubmitControl = el.matches('input[type="submit"],button[type="submit"]') ||
-    (el.tagName === "BUTTON" && Boolean(form) && !el.hasAttribute("type"));
+  const form = el.form || (el.closest && el.closest("form"));
+  const isSubmitControl = el.matches && (
+    el.matches('input[type="submit"],button[type="submit"]') ||
+    (el.tagName === "BUTTON" && Boolean(form) && !el.hasAttribute("type"))
+  );
   const labelLower = (control.label || "").toLowerCase();
-  const isSensitiveLabel = /pay|purchase|buy now|checkout|place order|charge|subscribe|delete|remove|destroy|erase|purge|revoke|permanently|publish|post|deploy|broadcast|share publicly|send|submit|confirm/.test(labelLower);
+  const isSensitiveLabel = /pay|purchase|buy now|checkout|place order|charge|subscribe|delete|remove|destroy|erase|purge|revoke|permanently|publish|post|deploy|broadcast|share publicly|send|submit|confirm|payer|acheter|commander|supprimer|effacer|publier|envoyer|soumettre|valider/.test(labelLower);
 
   if (action === "download") {
     if (!el.matches("a[href],button,[role='button']")) {
@@ -109,23 +293,28 @@
     }
   }
 
+  // Never submit a form containing non-empty sensitive fields (regardless of GET or POST).
+  const isKeySubmit = action === "press_key" && (key === "Enter" || key === "Space") && Boolean(form);
+  if ((action === "click" && isSubmitControl && form) || isKeySubmit) {
+    const filledSensitive = [...form.elements].some(f => sensitive(f) && String(f.value || "").length > 0);
+    if (filledSensitive) {
+      return { manual: true, reason: "Form contains entered sensitive credentials. Review and submit manually." };
+    }
+  }
+
   const fields = [];
-  if (action === "click" && !control.href) {
-    // Include editable SPA fields as well as ordinary form data. Never return credentials.
-    const inputs = form ? [...form.elements] : [...document.querySelectorAll("input,textarea,select,[contenteditable=true]")];
+  if ((action === "click" && !control.href) || isKeySubmit) {
+    const inputs = form ? [...form.elements] : [];
     for (const field of inputs) {
       if (field.disabled || (field.tagName === "BUTTON" && field !== el)) continue;
-      if (field.type === "hidden" || !visible(field)) {
-        if (form && field.name && field.value) return { manual: true };
-        continue;
-      }
-      if (sensitive(field)) return { manual: true };
+      // Never read hidden inputs or sensitive field values, and never block safe forms because of them.
+      if (field.type === "hidden" || !visible(field) || sensitive(field)) continue;
       if (field.type === "file") {
         const attached = field.files && field.files.length > 0 ? `${field.files[0].name} (${field.files[0].size} B)` : "(no file)";
         fields.push({ name: field.name || field.id || field.getAttribute("aria-label") || "file", value: attached });
         continue;
       }
-      if (field.multiple) return { manual: true };
+      if (field.multiple) return { manual: true, reason: "Multi-value form control requires manual review." };
       if (/^(radio|checkbox)$/.test(field.type) && !field.checked && field !== el) continue;
       fields.push({
         name: field.name || field.id || field.getAttribute("aria-label") || field.type,
@@ -135,17 +324,31 @@
     }
   }
 
-  // formAction defaults to the current URL even when the button has no override.
-  const submit = action === "click" && Boolean(form) && isSubmitControl;
-  const destination = submit
-    ? (el.hasAttribute("formaction") ? el.formAction : form.action)
+  const getFormAction = f => {
+    if (!f) return url;
+    const raw = f.getAttribute && f.getAttribute("action");
+    if (!raw) return location.href;
+    try { return new URL(raw, location.href).href; } catch (_) { return location.href; }
+  };
+  const getFormMethod = f => {
+    if (!f) return "GET";
+    const raw = f.getAttribute && f.getAttribute("method");
+    return raw ? String(raw) : "GET";
+  };
+  const isGetSearch = Boolean(form)
+    && getFormMethod(form).toLowerCase() === "get"
+    && !isSensitiveLabel
+    && (el.type === "search" || /\b(q|query|search|search_query)\b/i.test([el.name, el.id, el.getAttribute("aria-label"), el.placeholder].join(" ")));
+  const submit = ((action === "click" && Boolean(form) && isSubmitControl) || (action === "press_key" && key === "Enter" && Boolean(form))) && !isGetSearch;
+  const destination = submit || isGetSearch
+    ? (el.hasAttribute && el.hasAttribute("formaction") ? el.formAction : getFormAction(form))
     : action === "upload"
-      ? (form ? form.action : url)
+      ? getFormAction(form)
       : control.href || url;
-  const method = submit
-    ? (el.getAttribute("formmethod") || form.method)
+  const method = submit || isGetSearch
+    ? (el.getAttribute && el.getAttribute("formmethod") || getFormMethod(form))
     : action === "upload" && form
-      ? form.method
+      ? getFormMethod(form)
       : undefined;
   const suggestedFilename = action === "download"
     ? (el.getAttribute("download") || (control.href ? control.href.split("/").pop().split("?")[0] : "") || "")
@@ -154,15 +357,15 @@
     ? "upload"
     : action === "download"
       ? "download"
-      : action !== "click"
+      : (action !== "click" && action !== "press_key")
         ? "ordinary"
-        : /pay|purchase|buy now|checkout|place order|charge|subscribe/.test(labelLower)
+        : /pay|purchase|buy now|checkout|place order|charge|subscribe|payer|acheter|commander/.test(labelLower)
           ? "payment"
-          : /delete|remove|destroy|erase|purge|revoke|permanently/.test(labelLower)
+          : /delete|remove|destroy|erase|purge|revoke|permanently|supprimer|effacer/.test(labelLower)
             ? "delete"
-            : /publish|post|deploy|broadcast|share publicly|send/.test(labelLower)
+            : /publish|post|deploy|broadcast|share publicly|send|publier|envoyer/.test(labelLower)
               ? "publish"
-              : (submit || /submit|confirm/.test(labelLower) || /post|delete|put/i.test(method || ""))
+              : (submit || /submit|confirm|soumettre|valider/.test(labelLower) || /post|delete|put/i.test(method || ""))
                 ? "submit"
                 : "ordinary";
 
@@ -179,12 +382,28 @@
   };
   if (!expected) return { preview };
 
-  // Compare the live target, destination, and fields in the same task that performs the action.
   const stable = obj => JSON.stringify(obj, (_, item) =>
     item && typeof item === "object" && !Array.isArray(item)
       ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
   if (stable(preview) !== stable(expected)) {
-    return { error: "Page or payload changed. Request a fresh approval." };
+    return { recoverable: "stale_control", error: "Page or payload changed. Request a fresh approval." };
+  }
+
+  // Ensure control is scrolled into view before checking overlay interception or acting.
+  if (el.scrollIntoView) {
+    el.scrollIntoView({ block: "center", inline: "nearest" });
+  }
+
+  if (action === "click" || action === "download") {
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(cx, cy);
+      if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
+        return { recoverable: "blocked_by_overlay", error: "Control is covered by an overlay or popup." };
+      }
+    }
   }
 
   if (action === "upload") {
@@ -213,6 +432,48 @@
     }
   }
 
+  if (action === "select") {
+    const wanted = String(option || "").trim();
+    const match = [...el.options].find(o => o.value === wanted)
+      || [...el.options].find(o => (o.text || "").trim() === wanted)
+      || [...el.options].find(o => (o.text || "").trim().toLowerCase() === wanted.toLowerCase());
+    if (!match) {
+      return { error: `Dropdown option '${wanted}' not found.` };
+    }
+    el.value = match.value;
+    match.selected = true;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    if (el.value !== match.value) {
+      return { error: "Could not verify dropdown selection changed." };
+    }
+    return { done: true, selectedLabel: (match.text || match.value).trim().slice(0, 120), selectedValue: match.value };
+  }
+
+  if (action === "press_key") {
+    if (el.focus) el.focus();
+    const keyVal = key === "Space" ? " " : key;
+    const isSensitiveSubmit = sensitiveKind === "submit" || sensitiveKind === "publish" || sensitiveKind === "delete" || sensitiveKind === "payment";
+    const before = {
+      url: location.href,
+      title: (document.title || "").slice(0, 240),
+      textSnippet: (document.body ? document.body.innerText : "").slice(0, 1200),
+    };
+    const evOpts = { key: keyVal, code: key, bubbles: true, cancelable: true };
+    const downNotCancelled = el.dispatchEvent(new KeyboardEvent("keydown", evOpts));
+    el.dispatchEvent(new KeyboardEvent("keypress", evOpts));
+    el.dispatchEvent(new KeyboardEvent("keyup", evOpts));
+    if (downNotCancelled && key === "Enter" && form && (isGetSearch || submit)) {
+      if (typeof form.requestSubmit === "function") form.requestSubmit();
+      else form.submit();
+      return { dispatched: true, sensitive_kind: sensitiveKind, isGetSearch, before };
+    }
+    if (isSensitiveSubmit) {
+      return { dispatched: true, sensitive_kind: sensitiveKind, before };
+    }
+    return { done: true, key, sensitive_kind: sensitiveKind };
+  }
+
   const isSensitiveClick = action === "click" &&
     (sensitiveKind === "submit" || sensitiveKind === "publish" || sensitiveKind === "delete" || sensitiveKind === "payment");
   if (isSensitiveClick) {
@@ -226,12 +487,21 @@
   }
 
   if (action === "click" || action === "download") {
+    const wasCheck = /^(checkbox|radio)$/i.test(el.type || "");
+    const beforeChecked = Boolean(el.checked);
     el.click();
+    if (action === "click" && wasCheck) {
+      return { done: true, checked: Boolean(el.checked), changed: Boolean(el.checked) !== beforeChecked, sensitive_kind: sensitiveKind };
+    }
   } else {
+    if (el.focus) el.focus();
     const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
+    if (el.value !== value) {
+      return { error: "Could not verify input value was applied." };
+    }
   }
   return { done: true, sensitive_kind: sensitiveKind };
 }
