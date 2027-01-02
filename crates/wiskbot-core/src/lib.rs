@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod deliverables;
 pub mod run_state;
 pub mod rooms;
@@ -31,6 +32,15 @@ pub mod validation;
 pub mod web;
 pub mod web_proxy;
 
+pub use acp::{
+    acp_preset, check_acp_health, classify_acp_permission_request, detect_acp_agents,
+    format_acp_prompt_text, is_acp_provider, resolve_executable, run_acp_prompt,
+    select_acp_option_id, validate_acp_endpoint, validate_acp_override, AcpAgentOverride,
+    AcpAgentStatus, AcpApprovalFuture, AcpPermissionDecision, AcpPermissionOption,
+    AcpPermissionRequest, AcpPolicyVerdict, AcpPresetSpec, AcpRunResult, AcpToolEvent,
+    AcpTurnCallbacks, HeadlessAcpCallbacks, ACP_CLAUDE_ID, ACP_CODEX_ID, ACP_GEMINI_ID,
+    ACP_OPENCODE_ID, ACP_PRESETS, ACP_PROTOCOL_VERSION,
+};
 pub use approvals::{
     validate_request_id, QueuedApproval, QueuedApprovalStatus, PENDING_APPROVALS_FILE,
 };

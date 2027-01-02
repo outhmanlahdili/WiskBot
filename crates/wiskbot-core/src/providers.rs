@@ -27,6 +27,10 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "mistral",
     "xai",
     "together",
+    "acp_claude",
+    "acp_codex",
+    "acp_gemini",
+    "acp_opencode",
 ];
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -38,6 +42,7 @@ pub enum ProviderApiFormat {
     Gemini,
     Openai,
     Anthropic,
+    Acp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +197,46 @@ const BUILTIN_PROVIDER_SPECS: &[BuiltinProviderSpec] = &[
             "Qwen/Qwen2.5-Coder-32B-Instruct",
             "deepseek-ai/DeepSeek-V3",
         ],
+    },
+    BuiltinProviderSpec {
+        id: "acp_claude",
+        display_name: "Claude Code (CLI)",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Acp,
+        default_base_url: "acp://acp_claude",
+        official_host: None,
+        env_vars: &[],
+        curated_models: &["default"],
+    },
+    BuiltinProviderSpec {
+        id: "acp_codex",
+        display_name: "Codex CLI",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Acp,
+        default_base_url: "acp://acp_codex",
+        official_host: None,
+        env_vars: &[],
+        curated_models: &["default"],
+    },
+    BuiltinProviderSpec {
+        id: "acp_gemini",
+        display_name: "Gemini CLI",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Acp,
+        default_base_url: "acp://acp_gemini",
+        official_host: None,
+        env_vars: &[],
+        curated_models: &["default"],
+    },
+    BuiltinProviderSpec {
+        id: "acp_opencode",
+        display_name: "OpenCode CLI",
+        category: ProviderCategory::Cloud,
+        api_format: ProviderApiFormat::Acp,
+        default_base_url: "acp://acp_opencode",
+        official_host: None,
+        env_vars: &[],
+        curated_models: &["default"],
     },
 ];
 
@@ -586,7 +631,7 @@ pub fn official_host_for_provider(provider: &str) -> Option<&'static str> {
 
 pub fn provider_requires_api_key(provider: &str) -> bool {
     builtin_provider_spec(provider)
-        .map(|s| s.category == ProviderCategory::Cloud)
+        .map(|s| s.category == ProviderCategory::Cloud && s.api_format != ProviderApiFormat::Acp)
         .unwrap_or(false)
 }
 
@@ -798,6 +843,9 @@ pub fn resolve_and_validate_provider_url(
     provider: &str,
     custom: Option<&str>,
 ) -> Result<String, CoreError> {
+    if api_format_for_provider(provider) == ProviderApiFormat::Acp {
+        return crate::acp::validate_acp_endpoint(provider, custom);
+    }
     let trimmed_custom = custom.map(str::trim).filter(|s| !s.is_empty());
     let raw = match trimmed_custom {
         Some(url) => url,
@@ -863,6 +911,9 @@ pub async fn check_provider_health_with_options(
 ) -> Result<ProviderHealth, CoreError> {
     let base_url = resolve_and_validate_provider_url(provider, custom_base_url)?;
     let api_format = api_format_override.unwrap_or_else(|| api_format_for_provider(provider));
+    if api_format == ProviderApiFormat::Acp {
+        return crate::acp::check_acp_health(provider, None, configured_models).await;
+    }
     let is_builtin = is_builtin_provider(provider);
     let requires_key = requires_key_override.unwrap_or_else(|| provider_requires_api_key(provider));
     let has_key = api_key.map(|k| !k.trim().is_empty()).unwrap_or(false);
@@ -1297,6 +1348,7 @@ pub async fn check_provider_health_with_options(
                 }
             }
         }
+        ProviderApiFormat::Acp => unreachable!("handled above"),
     }
 }
 
@@ -1375,6 +1427,23 @@ pub async fn verify_chat_model_candidates(
     requires_api_key: Option<bool>,
     candidates: &[String],
 ) -> Result<CloudModelVerificationResult, CoreError> {
+    if api_format.unwrap_or_else(|| api_format_for_provider(provider)) == ProviderApiFormat::Acp {
+        let health = crate::acp::check_acp_health(provider, None, candidates).await?;
+        let model = health
+            .models
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "default".to_string());
+        return Ok(CloudModelVerificationResult {
+            verified: health.available,
+            verified_model: health.available.then_some(model.clone()),
+            attempted_models: vec![model],
+            unavailable_models: Vec::new(),
+            status_message: health.status_message,
+            error_kind: health.error_kind,
+            recovery_hint: health.recovery_hint,
+        });
+    }
     let mut unique: Vec<String> = Vec::new();
     for raw in candidates {
         let model = raw.trim();
@@ -1566,6 +1635,12 @@ where
     let format = cfg
         .api_format
         .unwrap_or_else(|| api_format_for_provider(&cfg.provider));
+    if format == ProviderApiFormat::Acp {
+        return Err(CoreError::Provider {
+            provider: cfg.provider.clone(),
+            message: "ACP CLI providers must run through the approval-gated ACP adapter.".to_string(),
+        });
+    }
     let client = shared_http_client(&base_url)?;
 
     match format {
@@ -1611,6 +1686,7 @@ where
             )
             .await
         }
+        ProviderApiFormat::Acp => unreachable!("handled above"),
     }
 }
 

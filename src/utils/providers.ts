@@ -113,14 +113,21 @@ export function formatEffectiveRoute(
         ? "daemon_default"
         : "workspace_default"
       : r.source;
+    const isAcp = r.api_format === "acp";
     const badge =
       r.transport === "local"
         ? "Local"
-        : isDefault
-          ? context === "daemon"
-            ? "Cloud · Daemon"
-            : "Cloud · Default"
-          : "Cloud";
+        : isAcp
+          ? isDefault
+            ? context === "daemon"
+              ? "CLI · Daemon"
+              : "CLI · Default"
+            : "CLI · Cloud"
+          : isDefault
+            ? context === "daemon"
+              ? "Cloud · Daemon"
+              : "Cloud · Default"
+            : "Cloud";
     return {
       provider: r.provider,
       modelId: r.model_id,

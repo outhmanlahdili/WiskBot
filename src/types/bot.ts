@@ -344,8 +344,20 @@ export interface CitationValidationReport {
   unknown_urls: string[];
 }
 
-export type ProviderApiFormat = "ollama" | "gemini" | "openai" | "anthropic";
+export type ProviderApiFormat = "ollama" | "gemini" | "openai" | "anthropic" | "acp";
 export type ProviderCategory = "local" | "cloud" | "custom";
+
+export interface AcpAgentStatus {
+  provider: string;
+  name: string;
+  installed: boolean;
+  resolved_command?: string | null;
+  command: string;
+  args: string[];
+  using_override: boolean;
+  login_hint: string;
+  install_hint: string;
+}
 
 export interface ProviderSettingsSummary {
   provider: string;

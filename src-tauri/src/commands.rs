@@ -1183,6 +1183,29 @@ pub async fn check_provider_health(
         details: None,
     })??;
 
+    if wiskbot_core::is_acp_provider(&provider_clean) {
+        let provider_for_ov = provider_clean.clone();
+        let store_for_ov = Arc::clone(&state.provider_store);
+        let acp_override = tauri::async_runtime::spawn_blocking(move || {
+            store_for_ov
+                .acp_agent_override(&provider_for_ov)
+                .map_err(ErrorPayload::from)
+        })
+        .await
+        .map_err(|e| ErrorPayload {
+            code: "TASK_JOIN_ERROR".to_string(),
+            message: format!("Failed to read ACP configuration: {e}"),
+            details: None,
+        })??;
+        return wiskbot_core::check_acp_health(
+            &provider_clean,
+            acp_override.as_ref(),
+            &resolved.configured_models,
+        )
+        .await
+        .map_err(ErrorPayload::from);
+    }
+
     core_check_provider_health_with_options(
         &provider_clean,
         resolved.api_format,
@@ -1227,6 +1250,43 @@ pub async fn verify_cloud_model(
         details: None,
     })??;
 
+    if wiskbot_core::is_acp_provider(&provider_clean) {
+        let provider_for_ov = provider_clean.clone();
+        let store_for_ov = Arc::clone(&state.provider_store);
+        let acp_override = tauri::async_runtime::spawn_blocking(move || {
+            store_for_ov
+                .acp_agent_override(&provider_for_ov)
+                .map_err(ErrorPayload::from)
+        })
+        .await
+        .map_err(|e| ErrorPayload {
+            code: "TASK_JOIN_ERROR".to_string(),
+            message: format!("Failed to read ACP configuration: {e}"),
+            details: None,
+        })??;
+        let health = wiskbot_core::check_acp_health(
+            &provider_clean,
+            acp_override.as_ref(),
+            &candidate_models,
+        )
+        .await
+        .map_err(ErrorPayload::from)?;
+        let model = health
+            .models
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "default".to_string());
+        return Ok(wiskbot_core::CloudModelVerificationResult {
+            verified: health.available,
+            verified_model: health.available.then_some(model.clone()),
+            attempted_models: vec![model],
+            unavailable_models: Vec::new(),
+            status_message: health.status_message,
+            error_kind: health.error_kind,
+            recovery_hint: health.recovery_hint,
+        });
+    }
+
     wiskbot_core::verify_chat_model_candidates(
         &provider_clean,
         resolved.api_format,
@@ -1237,6 +1297,61 @@ pub async fn verify_cloud_model(
     )
     .await
     .map_err(ErrorPayload::from)
+}
+
+#[tauri::command]
+pub async fn detect_acp_agents(
+    state: State<'_, AppState>,
+) -> Result<Vec<wiskbot_core::AcpAgentStatus>, ErrorPayload> {
+    let pstore = Arc::clone(&state.provider_store);
+    tauri::async_runtime::spawn_blocking(move || {
+        let overrides = pstore.acp_agent_overrides().unwrap_or_default();
+        Ok(wiskbot_core::detect_acp_agents(&overrides))
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to detect ACP CLIs: {e}"),
+        details: None,
+    })?
+}
+
+#[tauri::command]
+pub async fn save_acp_agent_config(
+    provider: String,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::AcpAgentStatus, ErrorPayload> {
+    let pstore = Arc::clone(&state.provider_store);
+    let provider_clean = provider.trim().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let next = match command.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) {
+            Some(cmd) => Some(wiskbot_core::AcpAgentOverride {
+                command: cmd,
+                args: args.unwrap_or_default(),
+            }),
+            None => None,
+        };
+        pstore
+            .set_acp_agent_override(&provider_clean, next)
+            .map_err(ErrorPayload::from)?;
+        let overrides = pstore.acp_agent_overrides().map_err(ErrorPayload::from)?;
+        wiskbot_core::detect_acp_agents(&overrides)
+            .into_iter()
+            .find(|s| s.provider == provider_clean)
+            .ok_or_else(|| {
+                ErrorPayload::from(CoreError::Validation(format!(
+                    "Unsupported ACP provider '{provider_clean}'."
+                )))
+            })
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to save ACP CLI config: {e}"),
+        details: None,
+    })?
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1607,7 +1722,281 @@ pub async fn send_chat_message(
         let mut nudged_promised_action = false;
         let mut nudged_empty_reply = false;
 
+        let is_acp_turn = resolved_route.api_format == Some(ProviderApiFormat::Acp)
+            || wiskbot_core::is_acp_provider(&resolved_route.provider);
+
+        if is_acp_turn {
+            struct DesktopAcpCallbacks {
+                app: AppHandle,
+                conversation_id: String,
+                bot_id: String,
+                stream_id: String,
+                store: Arc<Mutex<BotStore>>,
+                approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
+                cancel: CancellationToken,
+                sandbox: bool,
+                in_room: bool,
+            }
+
+            impl wiskbot_core::AcpTurnCallbacks for DesktopAcpCallbacks {
+                fn on_delta(&self, delta: StreamDelta) {
+                    let events = ChatEvents {
+                        app: &self.app,
+                        id: &self.conversation_id,
+                    };
+                    let payload = match delta {
+                        StreamDelta::Text(text) => ChatStreamChunkEvent {
+                            stream_id: self.stream_id.clone(),
+                            bot_id: self.bot_id.clone(),
+                            delta: text,
+                            reasoning_delta: None,
+                        },
+                        StreamDelta::Reasoning(reasoning) => ChatStreamChunkEvent {
+                            stream_id: self.stream_id.clone(),
+                            bot_id: self.bot_id.clone(),
+                            delta: String::new(),
+                            reasoning_delta: Some(reasoning),
+                        },
+                    };
+                    let _ = events.emit("chat-stream-chunk", payload);
+                }
+
+                fn on_tool_event(&self, _event: wiskbot_core::AcpToolEvent) {}
+
+                fn on_policy_deny(
+                    &self,
+                    req: &wiskbot_core::AcpPermissionRequest,
+                    reason: &str,
+                ) {
+                    let rec = ToolCallRecord {
+                        id: if req.tool_call_id.is_empty() {
+                            "acp_denied".to_string()
+                        } else {
+                            req.tool_call_id.clone()
+                        },
+                        tool: format!("acp:{}", req.kind),
+                        arguments_preview: req.preview(),
+                        risk_level: ToolRiskLevel::High,
+                        decision: ApprovalOutcome::Blocked,
+                        ok: false,
+                        output: reason.to_string(),
+                    };
+                    let store = Arc::clone(&self.store);
+                    let bot_id = self.bot_id.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = log_audit_async(store, bot_id, &rec, "blocked").await;
+                    });
+                }
+
+                fn request_approval(
+                    &self,
+                    req: wiskbot_core::AcpPermissionRequest,
+                ) -> wiskbot_core::AcpApprovalFuture {
+                    let app = self.app.clone();
+                    let conversation_id = self.conversation_id.clone();
+                    let bot_id = self.bot_id.clone();
+                    let stream_id = self.stream_id.clone();
+                    let store = Arc::clone(&self.store);
+                    let approvals = Arc::clone(&self.approvals);
+                    let cancel = self.cancel.clone();
+                    let sandbox = self.sandbox;
+                    let in_room = self.in_room;
+
+                    Box::pin(async move {
+                        let seq = APPROVAL_SEQ.fetch_add(1, Ordering::Relaxed);
+                        let nanos = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0);
+                        let req_id = format!("appr_{nanos:x}_{seq}");
+                        let (tx, rx) =
+                            oneshot::channel::<(ApprovalDecision, Option<String>)>();
+                        if let Ok(mut guard) = approvals.lock() {
+                            guard.insert(
+                                req_id.clone(),
+                                PendingApproval {
+                                    bot_id: bot_id.clone(),
+                                    stream_id: stream_id.clone(),
+                                    tx,
+                                },
+                            );
+                        }
+                        let risk_level = if matches!(
+                            req.kind.to_ascii_lowercase().as_str(),
+                            "execute" | "delete"
+                        ) {
+                            ToolRiskLevel::High
+                        } else {
+                            ToolRiskLevel::Medium
+                        };
+                        let preview = req.preview();
+                        let tool_label = format!("acp:{}", req.kind);
+                        let events = ChatEvents {
+                            app: &app,
+                            id: &conversation_id,
+                        };
+                        let _ = events.emit(
+                            "tool-approval-required",
+                            ToolApprovalRequiredEvent {
+                                request_id: req_id.clone(),
+                                stream_id,
+                                bot_id: bot_id.clone(),
+                                tool: tool_label.clone(),
+                                arguments_preview: preview.clone(),
+                                risk_level,
+                                // Never grant allow_always for ACP requests.
+                                allow_session_option: false,
+                                sandbox,
+                                allow_task_edits_option: false,
+                            },
+                        );
+                        crate::tray::notify_hidden_chat(
+                            &app,
+                            wiskbot_core::run_state::Status::AwaitingApproval,
+                        );
+                        let _ = in_room;
+                        let decision = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => {
+                                if let Ok(mut guard) = approvals.lock() {
+                                    guard.remove(&req_id);
+                                }
+                                wiskbot_core::AcpPermissionDecision::Cancelled
+                            }
+                            _ = tokio::time::sleep(Duration::from_secs(APPROVAL_TIMEOUT_SECS)) => {
+                                if let Ok(mut guard) = approvals.lock() {
+                                    guard.remove(&req_id);
+                                }
+                                wiskbot_core::AcpPermissionDecision::RejectOnce {
+                                    reason: Some("Approval timed out.".to_string()),
+                                }
+                            }
+                            res = rx => match res {
+                                Ok((ApprovalDecision::ApproveOnce, _)) => {
+                                    wiskbot_core::AcpPermissionDecision::AllowOnce
+                                }
+                                Ok((_, fb)) => wiskbot_core::AcpPermissionDecision::RejectOnce {
+                                    reason: fb.or_else(|| Some("Rejected by user.".to_string())),
+                                },
+                                Err(_) => wiskbot_core::AcpPermissionDecision::Cancelled,
+                            },
+                        };
+                        let _ = events.emit(
+                            "tool-approval-cleared",
+                            ToolApprovalClearedEvent {
+                                request_id: req_id,
+                                bot_id: bot_id.clone(),
+                            },
+                        );
+                        let (audit_outcome, audit_status) = match &decision {
+                            wiskbot_core::AcpPermissionDecision::AllowOnce => {
+                                (ApprovalOutcome::ApprovedOnce, "approved")
+                            }
+                            wiskbot_core::AcpPermissionDecision::RejectOnce { .. } => {
+                                (ApprovalOutcome::Denied, "denied")
+                            }
+                            wiskbot_core::AcpPermissionDecision::Cancelled => {
+                                (ApprovalOutcome::Denied, "cancelled")
+                            }
+                        };
+                        let rec = ToolCallRecord {
+                            id: if req.tool_call_id.is_empty() {
+                                "acp_appr".to_string()
+                            } else {
+                                req.tool_call_id
+                            },
+                            tool: tool_label,
+                            arguments_preview: preview,
+                            risk_level,
+                            decision: audit_outcome,
+                            ok: matches!(decision, wiskbot_core::AcpPermissionDecision::AllowOnce),
+                            output: audit_status.to_string(),
+                        };
+                        let _ = log_audit_async(store, bot_id, &rec, audit_status).await;
+                        decision
+                    })
+                }
+            }
+
+            let in_room_acp = room_turn.is_some();
+            let bot_id_acp = bot_id_bg.clone();
+            let data_dir_acp = data_dir_bg.clone();
+            let provider_acp = resolved_route.provider.clone();
+            let acp_setup = with_store(Arc::clone(&store_bg), move |store| {
+                let details = store.runtime_bot(&bot_id_acp).map_err(ErrorPayload::from)?;
+                let mut perms = details
+                    .config
+                    .map(|c| c.permissions)
+                    .ok_or_else(|| {
+                        ErrorPayload::from(CoreError::Validation("Invalid bot config.".into()))
+                    })?;
+                if in_room_acp {
+                    perms.update_memory = wiskbot_core::PermissionMode::Deny;
+                }
+                let ws_root = match perms
+                    .allowed_root
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(r) => wiskbot_core::verify_workspace_root_with_data_dir(
+                        r,
+                        Some(&data_dir_acp),
+                    )
+                    .map_err(ErrorPayload::from)?,
+                    None => data_dir_acp.join("bots").join(&bot_id_acp),
+                };
+                let ov = wiskbot_core::ProviderStore::new(data_dir_acp)
+                    .acp_agent_override(&provider_acp)
+                    .map_err(ErrorPayload::from)?;
+                Ok::<_, ErrorPayload>((perms, ws_root, ov))
+            })
+            .await;
+
+            hit_turn_limit = false;
+            match acp_setup {
+                Ok((perms, ws_root, ov)) => {
+                    let cb = DesktopAcpCallbacks {
+                        app: app.clone(),
+                        conversation_id: conversation_id.clone(),
+                        bot_id: bot_id_bg.clone(),
+                        stream_id: stream_id_bg.clone(),
+                        store: Arc::clone(&store_bg),
+                        approvals: Arc::clone(&approvals_bg),
+                        cancel: cancel_token.clone(),
+                        sandbox: perms.sandbox,
+                        in_room: in_room_acp,
+                    };
+                    match wiskbot_core::run_acp_prompt(
+                        &resolved_route.provider,
+                        ov.as_ref(),
+                        &ws_root,
+                        &perms,
+                        &conversation_messages,
+                        cancel_token.clone(),
+                        &cb,
+                    )
+                    .await
+                    {
+                        Ok(res) => {
+                            final_text = res.text;
+                            collected_tools = res.tool_records;
+                        }
+                        Err(err) => {
+                            loop_error = Some(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    loop_error = Some(CoreError::Validation(err.message));
+                }
+            }
+        }
+
         for turn in 0..max_turns {
+            if is_acp_turn {
+                break;
+            }
             if cancel_token.is_cancelled() {
                 loop_error = Some(CoreError::Cancelled);
                 break;
@@ -5446,6 +5835,37 @@ fn resolve_interactive_chat_route_matches_desktop_routing_for_remote_bot() {
     assert!(msg.contains("Settings → Providers & Keys"), "got: {msg}");
     assert!(!msg.contains("daemon host"), "got: {msg}");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolve_interactive_chat_route_allows_acp_without_keyring_key() {
+    let dir = std::env::temp_dir().join(format!(
+        "wiskbot-acp-route-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pstore = wiskbot_core::ProviderStore::new(dir.clone());
+    pstore
+        .set_default_model(Some(wiskbot_core::WorkspaceDefaultModel {
+            provider: "acp_claude".to_string(),
+            model_id: "default".to_string(),
+            base_url: None,
+        }))
+        .unwrap();
+    let bot_cfg: wiskbot_core::BotConfig = serde_json::from_str(
+        r#"{"id":"b","name":"B","model":{"inherit_workspace_default":true,"provider":"","model_id":"","temperature":0.2}}"#,
+    )
+    .unwrap();
+    let (route, req) =
+        resolve_interactive_chat_route(&dir, &bot_cfg, None, |_| Ok(None)).unwrap();
+    assert_eq!(route.provider, "acp_claude");
+    assert_eq!(route.api_format, Some(ProviderApiFormat::Acp));
+    assert!(!route.requires_api_key);
+    assert_eq!(req.api_format, Some(ProviderApiFormat::Acp));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

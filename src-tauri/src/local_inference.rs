@@ -378,4 +378,47 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&test_dir);
     }
+
+    #[tokio::test]
+    async fn acp_route_blocks_private_signals_unless_allow_cloud_models_is_enabled() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "wiskbot-privacy-acp-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&test_dir).unwrap();
+        let dir_path = test_dir.as_path();
+
+        crate::connectors::update_meta(dir_path, |m| {
+            m.allow_cloud_models = false;
+            Ok(())
+        })
+        .unwrap();
+
+        let acp_bot: BotConfig = serde_json::from_str(
+            r#"{"id":"a","name":"A","model":{"inherit_workspace_default":false,"provider":"acp_claude","model_id":"default","base_url":null,"temperature":0.2}}"#,
+        )
+        .unwrap();
+        let blocked = resolve_route_with_privacy_policy(dir_path, &acp_bot, None, true, |_| Ok(None))
+            .await
+            .unwrap_err();
+        assert!(
+            blocked.to_ascii_lowercase().contains("local")
+                || blocked.to_ascii_lowercase().contains("cloud"),
+            "expected privacy gate block for ACP route, got: {blocked}"
+        );
+
+        crate::connectors::update_meta(dir_path, |m| {
+            m.allow_cloud_models = true;
+            Ok(())
+        })
+        .unwrap();
+        let allowed = resolve_route_with_privacy_policy(dir_path, &acp_bot, None, true, |_| Ok(None))
+            .await
+            .unwrap();
+        assert_eq!(allowed.provider, "acp_claude");
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
 }

@@ -18,8 +18,8 @@ use crate::error::CoreError;
 use crate::models::{BotConfig, ExecutionTarget, ReasoningEffort};
 use crate::provider_store::{validate_cloud_workspace_default, ProviderStore, WorkspaceDefaultModel};
 use crate::providers::{
-    is_builtin_provider, provider_env_vars, provider_requires_api_key,
-    resolve_and_validate_provider_url, ProviderApiFormat, ProviderRequestConfig,
+    category_for_provider, is_builtin_provider, provider_env_vars, provider_requires_api_key,
+    resolve_and_validate_provider_url, ProviderApiFormat, ProviderCategory, ProviderRequestConfig,
 };
 use crate::validation::validate_model_id;
 
@@ -125,14 +125,22 @@ fn resolve_concrete_route(
                 .or(Some(custom.base_url));
             (Some(custom.api_format), custom.requires_api_key, base)
         } else if is_builtin_provider(provider_clean) {
-            let base = if !provider_requires_api_key(provider_clean) {
+            let is_acp = crate::acp::is_acp_provider(provider_clean);
+            let base = if is_acp {
+                override_url.map(str::to_string)
+            } else if !provider_requires_api_key(provider_clean) {
                 override_url
                     .map(str::to_string)
                     .or(pstore.local_base_url(provider_clean)?)
             } else {
                 override_url.map(str::to_string)
             };
-            (None, provider_requires_api_key(provider_clean), base)
+            let fmt = if is_acp {
+                Some(ProviderApiFormat::Acp)
+            } else {
+                None
+            };
+            (fmt, provider_requires_api_key(provider_clean), base)
         } else {
             return Err(CoreError::Validation(format!(
                 "Unsupported provider '{provider_clean}'."
@@ -373,8 +381,9 @@ fn resolve_daemon_inherited_route(
             };
         }
         let custom_url = d_model.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let is_builtin_cloud =
-            is_builtin_provider(provider_clean) && provider_requires_api_key(provider_clean);
+        let is_builtin_cloud = is_builtin_provider(provider_clean)
+            && category_for_provider(provider_clean) == ProviderCategory::Cloud;
+        let is_acp = crate::acp::is_acp_provider(provider_clean);
         if !is_builtin_cloud && custom_url.is_none() {
             return EffectiveRouteSummary {
                 status: ResolvedRouteStatus::Unavailable,
@@ -408,8 +417,16 @@ fn resolve_daemon_inherited_route(
                 provider: provider_clean.to_string(),
                 model_id: model_clean.to_string(),
                 base_url: validated_url,
-                api_format: None,
-                requires_api_key: if is_builtin_cloud { true } else { true },
+                api_format: if is_acp {
+                    Some(ProviderApiFormat::Acp)
+                } else {
+                    None
+                },
+                requires_api_key: if is_builtin_cloud {
+                    provider_requires_api_key(provider_clean)
+                } else {
+                    true
+                },
                 transport,
                 source: RouteSource::WorkspaceDefault,
                 reasoning_effort: ReasoningEffort::Low,

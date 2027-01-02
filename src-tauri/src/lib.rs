@@ -217,6 +217,8 @@ pub fn run() {
             commands::delete_provider_api_key,
             commands::check_provider_health,
             commands::verify_cloud_model,
+            commands::detect_acp_agents,
+            commands::save_acp_agent_config,
             commands::tavily_key_status,
             commands::tavily_key_save,
             commands::tavily_key_clear,

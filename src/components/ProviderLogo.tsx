@@ -171,7 +171,24 @@ export function ProviderLogo({
   title,
 }: ProviderLogoProps) {
   const uid = useId();
-  const mark = MARKS[provider] ?? CUSTOM_MARK;
+  const alias: Record<string, string> = {
+    acp_claude: "anthropic",
+    acp_codex: "openai",
+    acp_gemini: "google_ai_studio",
+  };
+  const opencodeMark: Mark = {
+    color: "currentColor",
+    render: () => (
+      <g fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M5 7l5 5-5 5" />
+        <path d="M12.5 17H19" />
+      </g>
+    ),
+  };
+  const mark =
+    provider === "acp_opencode"
+      ? opencodeMark
+      : (MARKS[alias[provider] ?? provider] ?? CUSTOM_MARK);
   const style: CSSProperties | undefined = mark.color ? { color: mark.color } : undefined;
 
   const svg = (

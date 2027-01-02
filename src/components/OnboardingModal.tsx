@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   checkProviderHealth,
+  detectAcpAgents,
   estimateToolSupport,
   formatBackendError,
   saveProviderSettings,
@@ -12,6 +13,7 @@ import {
   type SelectedOnboardingModel,
 } from "../lib/onboardingFlow";
 import type {
+  AcpAgentStatus,
   OnboardingGoal,
   OnboardingState,
   OnboardingStep,
@@ -111,6 +113,7 @@ const GOALS: Array<{
 
 const AI_MODE_OPTIONS = [
   { value: "cloud" as const, label: "Cloud API" },
+  { value: "cli" as const, label: "CLI (ACP)" },
   { value: "local" as const, label: "Local" },
   { value: "explore" as const, label: "Explore first" },
 ];
@@ -125,7 +128,13 @@ export function OnboardingModal({
   onProvidersChanged,
 }: OnboardingModalProps) {
   const [step, setStep] = useState<OnboardingStep>(initialState.last_step || "welcome");
-  const [providerMode, setProviderMode] = useState<"local" | "cloud" | "explore">("cloud");
+  const [providerMode, setProviderMode] = useState<"local" | "cloud" | "cli" | "explore">("cloud");
+  const [acpAgents, setAcpAgents] = useState<AcpAgentStatus[]>([]);
+  const [detectingAcp, setDetectingAcp] = useState(false);
+  const [selectedAcpProvider, setSelectedAcpProvider] = useState("acp_claude");
+  const [acpHealthById, setAcpHealthById] = useState<Record<string, ProviderHealth>>({});
+  const [acpTestingId, setAcpTestingId] = useState<string | null>(null);
+  const [acpError, setAcpError] = useState("");
   const [ollamaHealth, setOllamaHealth] = useState<ProviderHealth | null>(null);
   const [lmStudioHealth, setLmStudioHealth] = useState<ProviderHealth | null>(null);
   const [detectingLocal, setDetectingLocal] = useState(false);
@@ -179,11 +188,48 @@ export function OnboardingModal({
     }
   }, []);
 
+  const detectAcpRunners = useCallback(async () => {
+    setDetectingAcp(true);
+    try {
+      const list = await detectAcpAgents();
+      setAcpAgents(list);
+      const firstInstalled = list.find((a) => a.installed);
+      if (firstInstalled) {
+        setSelectedAcpProvider((prev) =>
+          list.some((a) => a.provider === prev && a.installed) ? prev : firstInstalled.provider,
+        );
+      }
+    } catch {
+      // Non-fatal outside desktop shell.
+    } finally {
+      setDetectingAcp(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (open && step === "provider") {
       void detectLocalRunners();
+      void detectAcpRunners();
     }
-  }, [open, step, detectLocalRunners]);
+  }, [open, step, detectLocalRunners, detectAcpRunners]);
+
+  const handleTestAcp = async (providerId: string) => {
+    setAcpTestingId(providerId);
+    setAcpError("");
+    try {
+      const res = await checkProviderHealth(providerId, null);
+      setAcpHealthById((prev) => ({ ...prev, [providerId]: res }));
+      if (!res.available) {
+        setAcpError(
+          res.recovery_hint ? `${res.status_message} ${res.recovery_hint}` : res.status_message,
+        );
+      }
+    } catch (err) {
+      setAcpError(formatBackendError(err));
+    } finally {
+      setAcpTestingId(null);
+    }
+  };
 
   const goToStep = useCallback(
     async (nextStep: OnboardingStep) => {
@@ -272,6 +318,7 @@ export function OnboardingModal({
       selectedCloudModel &&
       verifiedCloudModels.includes(selectedCloudModel),
   );
+  const selectedAcpReady = Boolean(acpHealthById[selectedAcpProvider]?.available);
   const cloudReady = selectedCloudVerified;
 
   const resolvedModel: SelectedOnboardingModel | null =
@@ -282,23 +329,33 @@ export function OnboardingModal({
           mode: "cloud",
           verified: true,
         }
-      : providerMode === "local" && localReady
-        ? { provider: selectedLocalProvider, modelId: selectedLocalModel, mode: "local" }
-        : null;
+      : providerMode === "cli" && selectedAcpReady
+        ? {
+            provider: selectedAcpProvider,
+            modelId: acpHealthById[selectedAcpProvider]?.models[0] || "default",
+            mode: "cloud",
+            verified: true,
+          }
+        : providerMode === "local" && localReady
+          ? { provider: selectedLocalProvider, modelId: selectedLocalModel, mode: "local" }
+          : null;
 
   const canContinueFromProvider =
     providerMode === "explore" ||
     (providerMode === "local" && localReady) ||
-    (providerMode === "cloud" && cloudReady);
+    (providerMode === "cloud" && cloudReady) ||
+    (providerMode === "cli" && selectedAcpReady);
 
   const continueHint =
     providerMode === "local" && !localReady
       ? "Start a local runner or pick Explore first"
-      : providerMode === "cloud" && !cloudReady
-        ? cloudHealth?.available && selectedCloudModel
-          ? "Verify selected model to continue"
-          : "Test your key to continue"
-        : null;
+      : providerMode === "cli" && !selectedAcpReady
+        ? "Test an installed CLI to continue"
+        : providerMode === "cloud" && !cloudReady
+          ? cloudHealth?.available && selectedCloudModel
+            ? "Verify selected model to continue"
+            : "Test your key to continue"
+          : null;
 
   const handleFinish = async () => {
     setSubmitting(true);
@@ -396,6 +453,132 @@ export function OnboardingModal({
               onChange={(val) => setProviderMode(val)}
               options={AI_MODE_OPTIONS}
             />
+
+            {providerMode === "cli" && (
+              <div
+                className="space-y-2.5 rounded-xl p-4 min-w-0"
+                style={{ background: "var(--bg-sidebar)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-[12px] font-medium"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    Reuse an existing CLI login (no API key needed)
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={detectingAcp}
+                    onClick={() => void detectAcpRunners()}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    {detectingAcp ? "Checking…" : "Refresh"}
+                  </Button>
+                </div>
+
+                {acpAgents.map((agent) => {
+                  const chosen = selectedAcpProvider === agent.provider;
+                  const h = acpHealthById[agent.provider];
+                  const isTesting = acpTestingId === agent.provider;
+                  const ok = Boolean(h?.available);
+                  return (
+                    <div
+                      key={agent.provider}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        setSelectedAcpProvider(agent.provider);
+                        setAcpError("");
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedAcpProvider(agent.provider);
+                          setAcpError("");
+                        }
+                      }}
+                      className="rounded-lg p-3 space-y-1.5 cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                      style={{
+                        background: "var(--bg-surface)",
+                        border: `1px solid ${chosen ? "var(--brand-emerald)" : "var(--border-subtle)"}`,
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ProviderLogo provider={agent.provider} size={17} />
+                          <span className="text-[13px] font-medium truncate">{agent.name}</span>
+                        </div>
+                        <div
+                          className="flex items-center gap-2 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span
+                            className="inline-flex items-center gap-1.5 text-[11.5px] whitespace-nowrap"
+                            style={{
+                              color:
+                                ok || agent.installed
+                                  ? "var(--brand-emerald-ink)"
+                                  : "var(--text-muted)",
+                            }}
+                          >
+                            <span
+                              className="size-1.5 rounded-full"
+                              style={{
+                                background:
+                                  ok || agent.installed
+                                    ? "var(--brand-emerald)"
+                                    : "var(--text-muted)",
+                                opacity: ok || agent.installed ? 1 : 0.45,
+                              }}
+                            />
+                            {ok ? "Ready" : agent.installed ? "Installed" : "Not found"}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="xs"
+                            disabled={isTesting}
+                            onClick={() => {
+                              setSelectedAcpProvider(agent.provider);
+                              void handleTestAcp(agent.provider);
+                            }}
+                          >
+                            {isTesting ? "Testing…" : "Test"}
+                          </Button>
+                        </div>
+                      </div>
+                      {chosen && h?.available && (
+                        <p className="text-[11.5px]" style={{ color: "var(--brand-emerald-ink)" }}>
+                          {h.status_message}
+                        </p>
+                      )}
+                      {chosen && !agent.installed && !h && (
+                        <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                          {agent.install_hint}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {acpError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg px-3 py-2 text-[12px] leading-relaxed"
+                    style={{
+                      background: "var(--danger-bg)",
+                      color: "var(--danger-text)",
+                      border: "1px solid var(--danger-border)",
+                    }}
+                  >
+                    <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 break-words">{acpError}</span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {providerMode === "local" && (
               <div

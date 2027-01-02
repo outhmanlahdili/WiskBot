@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopSettingsGroup } from "./DesktopSettingsGroup";
+import { AcpAgentsSection } from "./AcpAgentsSection";
 import {
   AlertTriangle,
   Check,
@@ -552,7 +553,9 @@ export function SettingsModal({
   const remoteBotsCount = bots.filter((b) => b.execution_target === "remote").length;
   const configuredKeysCount = providers.filter((p) => p.has_api_key).length;
   const localProviders = providers.filter((p) => p.category === "local");
-  const cloudProviders = providers.filter((p) => p.category === "cloud");
+  const cloudProviders = providers.filter(
+    (p) => p.category === "cloud" && p.api_format !== "acp",
+  );
   const customProviders = providers.filter((p) => p.category === "custom");
   const cloudDefaultCandidates = providers.filter(
     (p) =>
@@ -1520,6 +1523,12 @@ export function SettingsModal({
                             </div>
                           </div>
                         )}
+
+                        <AcpAgentsSection
+                          busy={busy}
+                          workspaceDefaultModel={workspaceDefaultModel}
+                          onUseAsDefault={onSaveWorkspaceDefault}
+                        />
 
                         {cloudProviders.length > 0 && (
                           <div className="settings-group">

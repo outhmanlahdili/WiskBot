@@ -270,7 +270,81 @@ pub(crate) async fn execute_headless_run(
     let tool_specs = builtin_tool_specs(&cfg.permissions);
     let user_prompt_for_verify = user_msg.content.clone();
 
+    if req_cfg.api_format == Some(crate::providers::ProviderApiFormat::Acp)
+        || crate::acp::is_acp_provider(&req_cfg.provider)
+    {
+        let ov = crate::provider_store::ProviderStore::new(data_dir.clone())
+            .acp_agent_override(&req_cfg.provider)?;
+        let ws_root = match cfg
+            .permissions
+            .allowed_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(r) => crate::tools::verify_workspace_root_with_data_dir(r, Some(&data_dir))?,
+            None => data_dir.join("bots").join(&bot_id),
+        };
+        let acp_res = crate::acp::run_acp_prompt(
+            &req_cfg.provider,
+            ov.as_ref(),
+            &ws_root,
+            &cfg.permissions,
+            &conversation_messages,
+            cancel.clone(),
+            &crate::acp::HeadlessAcpCallbacks::default(),
+        )
+        .await?;
+        if !user_msg_persisted {
+            let bot_for_append = bot_id.clone();
+            let msg_clone = user_msg.clone();
+            with_store(Arc::clone(&store), move |s| {
+                s.append_message(&bot_for_append, &msg_clone)
+            })
+            .await?;
+            user_msg_persisted = true;
+        }
+        collected_tools.extend(acp_res.tool_records);
+        let verified_reply = acp_res.text;
+        let bot_id_chk = bot_id.clone();
+        let reply_chk = verified_reply.clone();
+        let prompt_chk = user_prompt_for_verify.clone();
+        let tools_chk = collected_tools.clone();
+        let missing = with_store(Arc::clone(&store), move |s| {
+            Ok(crate::deliverables::missing_claimed_deliverables(
+                s,
+                &bot_id_chk,
+                &reply_chk,
+                &prompt_chk,
+                &tools_chk,
+            ))
+        })
+        .await
+        .unwrap_or_default();
+        if !missing.is_empty() {
+            let note = format!(
+                "Verification warning: referenced deliverable file(s) not found on disk: {}.",
+                missing.join(", ")
+            );
+            progress.missing_deliverables = missing;
+            progress.verification_note = Some(note.clone());
+            final_text = format!("{verified_reply}\n\n_{note}_");
+        } else {
+            progress.missing_deliverables.clear();
+            progress.verification_note = None;
+            final_text = verified_reply;
+        }
+        status_label = "completed".into();
+        let _ = user_msg_persisted;
+        // Skip the HTTP tool loop below; proceed directly to persistence.
+        progress.remaining_tool_turns = 0;
+    }
+
+    let skip_http_loop = status_label == "completed";
     for turn in MAX_HEADLESS_TOOL_TURNS - progress.remaining_tool_turns..MAX_HEADLESS_TOOL_TURNS {
+        if skip_http_loop {
+            break;
+        }
         progress.remaining_tool_turns = MAX_HEADLESS_TOOL_TURNS - turn - 1;
         if cancel.is_cancelled() {
             return Err(CoreError::Cancelled);
@@ -1220,6 +1294,92 @@ pub(crate) async fn execute_workflow_step(
     let mut verified_deliverables: Vec<String> = Vec::new();
     let mut missing_deliverables: Vec<String> = Vec::new();
     let mut paused_already_persisted = false;
+
+    if req_cfg.api_format == Some(crate::providers::ProviderApiFormat::Acp)
+        || crate::acp::is_acp_provider(&req_cfg.provider)
+    {
+        let ov = crate::provider_store::ProviderStore::new(data_dir.clone())
+            .acp_agent_override(&req_cfg.provider)?;
+        let ws_root = match cfg
+            .permissions
+            .allowed_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(r) => crate::tools::verify_workspace_root_with_data_dir(r, Some(&data_dir))?,
+            None => data_dir.join("bots").join(&bot_id),
+        };
+        turns_this_run += 1;
+        match crate::acp::run_acp_prompt(
+            &req_cfg.provider,
+            ov.as_ref(),
+            &ws_root,
+            &cfg.permissions,
+            &conversation_messages,
+            cancel.clone(),
+            &crate::acp::HeadlessAcpCallbacks::default(),
+        )
+        .await
+        {
+            Ok(acp_res) => {
+                final_text = acp_res.text;
+                outcome_status = WfStatus::Completed;
+            }
+            Err(CoreError::Cancelled) => {
+                let rid = room_id.clone();
+                let k = key.clone();
+                let _ = with_store(Arc::clone(&store), move |s| {
+                    s.mark_workflow_cancelled_step_exit(
+                        &rid,
+                        &k,
+                        Some("Paused on cancellation/exit. Resume when ready.".into()),
+                    )
+                })
+                .await;
+                return Ok(WfStatus::Cancelled);
+            }
+            Err(err) => {
+                step_error = Some(err.to_string());
+                outcome_status = WfStatus::Failed;
+            }
+        }
+        // Skip HTTP turn loop.
+        let mut _acp_done = true;
+        if _acp_done {
+            let mut reply = ChatMessage::new(
+                ChatRole::Assistant,
+                if final_text.trim().is_empty() {
+                    step_error.clone().unwrap_or_default()
+                } else {
+                    final_text.clone()
+                },
+                None,
+                None,
+            );
+            reply.room_bot_id = Some(bot_id.clone());
+            reply.model = Some(req_cfg.model_id.clone());
+            let store_fin = Arc::clone(&store);
+            let outcome = StepOutcome {
+                error: step_error,
+                turns_used: turns_this_run,
+                tool_calls_count: tool_calls_this_run,
+                deliverables: verified_deliverables,
+                missing_deliverables,
+            };
+            let mut msg_opt =
+                if outcome_status == WfStatus::Completed && !reply.content.trim().is_empty() {
+                    Some(reply)
+                } else {
+                    None
+                };
+            let _ = with_store(store_fin, move |s| {
+                room_turn.finish_workflow_detailed(s, msg_opt.as_mut(), outcome_status, outcome)
+            })
+            .await?;
+            return Ok(outcome_status);
+        }
+    }
 
     for turn_idx in 0..turn_budget {
         if cancel.is_cancelled() {

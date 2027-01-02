@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AcpAgentStatus,
   ApprovalDecision,
   AuditEntry,
   BotEffectiveRouting,
@@ -161,6 +162,22 @@ export async function getContextBudget(botId: string): Promise<ContextBudget> {
 
 export async function getProviderSettings(): Promise<ProviderSettingsSummary[]> {
   return invoke<ProviderSettingsSummary[]>("get_provider_settings");
+}
+
+export async function detectAcpAgents(): Promise<AcpAgentStatus[]> {
+  return invoke<AcpAgentStatus[]>("detect_acp_agents");
+}
+
+export async function saveAcpAgentConfig(
+  provider: string,
+  command: string | null,
+  args: string[] | null,
+): Promise<AcpAgentStatus> {
+  return invoke<AcpAgentStatus>("save_acp_agent_config", {
+    provider,
+    command,
+    args,
+  });
 }
 
 export async function saveProviderSettings(

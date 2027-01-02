@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::acp::{is_acp_provider, validate_acp_override, AcpAgentOverride};
 use crate::error::CoreError;
 use crate::models::{now_rfc3339, CURRENT_SCHEMA_VERSION};
 use crate::providers::{
@@ -64,6 +65,8 @@ pub struct ProvidersFile {
     pub custom_providers: Vec<CustomProviderConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<WorkspaceDefaultModel>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub acp_agents: HashMap<String, AcpAgentOverride>,
 }
 
 impl Default for ProvidersFile {
@@ -73,6 +76,7 @@ impl Default for ProvidersFile {
             local_base_urls: HashMap::new(),
             custom_providers: Vec::new(),
             default_model: None,
+            acp_agents: HashMap::new(),
         }
     }
 }
@@ -224,6 +228,44 @@ impl ProviderStore {
 
     pub fn default_model(&self) -> Result<Option<WorkspaceDefaultModel>, CoreError> {
         Ok(self.load()?.default_model)
+    }
+
+    pub fn acp_agent_overrides(&self) -> Result<HashMap<String, AcpAgentOverride>, CoreError> {
+        Ok(self.load()?.acp_agents)
+    }
+
+    pub fn acp_agent_override(&self, provider: &str) -> Result<Option<AcpAgentOverride>, CoreError> {
+        Ok(self.load()?.acp_agents.get(provider.trim()).cloned())
+    }
+
+    pub fn set_acp_agent_override(
+        &self,
+        provider: &str,
+        next: Option<AcpAgentOverride>,
+    ) -> Result<Option<AcpAgentOverride>, CoreError> {
+        let provider_clean = provider.trim();
+        if !is_acp_provider(provider_clean) {
+            return Err(CoreError::Validation(format!(
+                "Unsupported ACP provider '{provider_clean}'."
+            )));
+        }
+        let validated = match next {
+            Some(cfg) => Some(validate_acp_override(&cfg)?),
+            None => None,
+        };
+        with_file_lock(&self.lock_path, || {
+            let mut data = self.load()?;
+            match validated.clone() {
+                Some(cfg) => {
+                    data.acp_agents.insert(provider_clean.to_string(), cfg);
+                }
+                None => {
+                    data.acp_agents.remove(provider_clean);
+                }
+            }
+            self.write_file_unlocked(&data)?;
+            Ok(validated)
+        })
     }
 
     pub fn set_default_model(
