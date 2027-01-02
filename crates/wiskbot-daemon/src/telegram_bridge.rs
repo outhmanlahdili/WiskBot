@@ -396,6 +396,7 @@ pub fn spawn_telegram_bridge_loop(
     tokio::spawn(async move {
         let tg_store = TelegramBridgeStore::new(state.data_dir.clone());
         let mut logged_disabled = false;
+        let mut logged_active = false;
         let mut backoff_secs = 5u64;
 
         loop {
@@ -416,6 +417,7 @@ pub fn spawn_telegram_bridge_loop(
                 if !logged_disabled {
                     info!("Telegram bridge disabled or missing allowlist; idle");
                     logged_disabled = true;
+                    logged_active = false;
                 }
                 tokio::select! {
                     _ = shutdown.cancelled() => break,
@@ -428,6 +430,7 @@ pub fn spawn_telegram_bridge_loop(
                         "Telegram bridge enabled but no token found ({TELEGRAM_TOKEN_ENV} or OS keyring); idle"
                     );
                     logged_disabled = true;
+                    logged_active = false;
                 }
                 tokio::select! {
                     _ = shutdown.cancelled() => break,
@@ -435,6 +438,10 @@ pub fn spawn_telegram_bridge_loop(
                 }
             };
             logged_disabled = false;
+            if !logged_active {
+                info!(token_source, "Telegram bridge active; polling for updates");
+                logged_active = true;
+            }
             let client = match TelegramClient::new(token) {
                 Ok(c) => c,
                 Err(err) => {

@@ -138,7 +138,7 @@ export function TelegramBridgeSection({ busy }: TelegramBridgeSectionProps) {
 
   return (
     <div className="settings-group">
-      <div className="settings-group__head">
+      <div className="settings-group__head flex-wrap">
         <h4 className="settings-group__heading">Telegram approval bridge</h4>
         <span className="settings-group__meta">
           Long-polling · Private DM allowlist
@@ -147,9 +147,9 @@ export function TelegramBridgeSection({ busy }: TelegramBridgeSectionProps) {
 
       <div className="settings-card">
         <div className="settings-row">
-          <div className="settings-row__text">
+          <div className="settings-row__info">
             <span className="settings-row__label">Enable Telegram bridge</span>
-            <span className="settings-row__desc">
+            <span className="settings-row__hint">
               Approve or reject 24/7 daemon actions from your phone
             </span>
           </div>
@@ -221,7 +221,7 @@ export function TelegramBridgeSection({ busy }: TelegramBridgeSectionProps) {
         </div>
 
         <div className="settings-row">
-          <div className="settings-row__text">
+          <div className="settings-row__info">
             <span className="settings-row__label">Approval notifications</span>
           </div>
           <Switch
@@ -233,7 +233,7 @@ export function TelegramBridgeSection({ busy }: TelegramBridgeSectionProps) {
         </div>
 
         <div className="settings-row">
-          <div className="settings-row__text">
+          <div className="settings-row__info">
             <span className="settings-row__label">Allow /run commands</span>
           </div>
           <Switch

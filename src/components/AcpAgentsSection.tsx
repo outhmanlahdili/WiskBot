@@ -94,9 +94,9 @@ export function AcpAgentsSection({
 
   return (
     <div className="settings-group">
-      <div className="settings-group__head">
+      <div className="settings-group__head flex-wrap">
         <h4 className="settings-group__heading">CLI Subscriptions (ACP)</h4>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="settings-group__meta">
             Uses your existing CLI login · WiskBot gates permissions
           </span>
@@ -130,8 +130,8 @@ export function AcpAgentsSection({
           const readyOrInstalled = health ? health.available : agent.installed;
 
           return (
-            <div key={agent.provider} className="provider-acc-row">
-              <div className="flex items-center justify-between gap-3 py-2.5 px-3">
+            <div key={agent.provider} className="provider-acc-item">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5 px-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <ProviderLogo provider={agent.provider} size={18} />
                   <div className="min-w-0">

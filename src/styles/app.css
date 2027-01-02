@@ -3618,7 +3618,7 @@ button.settings-nav-item--active:hover {
 }
 
 .settings-modal__scroll-inner {
-  padding: 28px 40px 36px 36px;
+  padding: 28px 56px 36px 36px;
 }
 
 .settings-modal__close {
@@ -3626,7 +3626,7 @@ button.settings-nav-item--active:hover {
   top: 16px;
   right: 16px;
   z-index: 10;
-  background: transparent;
+  background: var(--bg-canvas);
   border-radius: 8px;
 }
 
@@ -3687,9 +3687,10 @@ button.settings-nav-item--active:hover {
 
 .settings-group__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
 }
 
 .settings-group__heading {
@@ -8128,6 +8129,19 @@ textarea.composer-pill__input:focus-visible {
 
 .approval-card__risk--high svg {
   color: var(--danger-text);
+}
+
+.approval-card__risk--medium {
+  color: var(--warning-text);
+}
+
+.approval-card__risk--medium svg {
+  color: var(--warning-text);
+}
+
+.approval-card__code-wrap {
+  min-width: 0;
+  overflow: hidden;
 }
 
 .approval-card__copy-btn,

@@ -1448,7 +1448,7 @@ export function SettingsModal({
                             <div className="settings-card">
                               <div className="settings-row">
                                 <div className="settings-row__info">
-                                  <p className="settings-row__desc">
+                                  <p className="settings-row__hint m-0">
                                     New and inheriting desktop bots use this cloud model. Ollama and
                                     LM Studio stay explicit per-bot choices.
                                   </p>
