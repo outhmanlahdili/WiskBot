@@ -889,3 +889,22 @@ export interface TavilyKeyStatus {
   configured: boolean;
   source: "keyring" | "env" | "none";
 }
+
+export interface SharedBrowserTab {
+  url: string;
+  title: string;
+  selection: string;
+  text: string;
+  received_at: string;
+  prompt: string | null;
+  bot_id: string | null;
+}
+
+export interface ExtensionBridgeStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  has_token: boolean;
+  error: string | null;
+  latest_tab: SharedBrowserTab | null;
+}

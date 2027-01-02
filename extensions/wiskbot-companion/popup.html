@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WiskBot Companion</title>
+    <style>
+      :root {
+        --bg: #111113;
+        --surface: #151517;
+        --surface-2: #1c1c1f;
+        --border: #26262a;
+        --text: #f4f4f6;
+        --text-secondary: #a1a1aa;
+        --text-muted: #71717a;
+        --accent: #4d9f46;
+        --accent-bright: #5cc26c;
+        --accent-soft: rgba(77, 159, 70, 0.14);
+        --danger: #f87171;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        width: 340px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        padding: 14px;
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--text-muted);
+        flex: none;
+      }
+
+      .dot.ok {
+        background: var(--accent-bright);
+      }
+
+      .dot.err {
+        background: var(--danger);
+      }
+
+      .title {
+        font: 600 14px/1.2 "Figtree", "Inter", sans-serif;
+        margin: 0;
+      }
+
+      .status-text {
+        font-size: 11px;
+        color: var(--text-secondary);
+      }
+
+      .link-btn {
+        background: transparent;
+        border: 1px solid var(--border);
+        color: var(--text-secondary);
+        border-radius: 8px;
+        padding: 4px 8px;
+        font-size: 11.5px;
+        cursor: pointer;
+      }
+
+      .link-btn:hover {
+        color: var(--text);
+        background: var(--surface-2);
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px;
+        margin-bottom: 10px;
+      }
+
+      .hidden {
+        display: none;
+      }
+
+      .field {
+        margin-bottom: 8px;
+      }
+
+      .field:last-child {
+        margin-bottom: 0;
+      }
+
+      label {
+        display: block;
+        font-size: 11.5px;
+        color: var(--text-secondary);
+        margin-bottom: 4px;
+      }
+
+      input,
+      select,
+      textarea {
+        width: 100%;
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 7px 9px;
+        font: inherit;
+        outline: none;
+      }
+
+      input:focus,
+      select:focus,
+      textarea:focus {
+        border-color: var(--accent);
+      }
+
+      textarea {
+        resize: vertical;
+        min-height: 62px;
+      }
+
+      .tab-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-bottom: 3px;
+      }
+
+      .domain {
+        font-size: 11.5px;
+        color: var(--accent-bright);
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .badge {
+        font-size: 10.5px;
+        color: var(--accent-bright);
+        background: var(--accent-soft);
+        border-radius: 999px;
+        padding: 1px 7px;
+        white-space: nowrap;
+        flex: none;
+      }
+
+      .tab-title {
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .tab-sub {
+        font-size: 11px;
+        color: var(--text-muted);
+        margin-top: 2px;
+      }
+
+      .row {
+        display: flex;
+        gap: 8px;
+      }
+
+      .btn {
+        flex: 1;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        padding: 8px 10px;
+        font: 500 12.5px/1.2 "Inter", sans-serif;
+        cursor: pointer;
+        background: var(--surface-2);
+        color: var(--text);
+      }
+
+      .btn:hover:not(:disabled) {
+        background: #232327;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #f4f4f6;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--accent-bright);
+        border-color: var(--accent-bright);
+        color: #0e0e0f;
+      }
+
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .note {
+        font-size: 11px;
+        color: var(--text-muted);
+        margin-top: 8px;
+        min-height: 16px;
+        word-break: break-word;
+      }
+
+      .note.ok {
+        color: var(--accent-bright);
+      }
+
+      .note.err {
+        color: var(--danger);
+      }
+
+      .setup-row {
+        display: flex;
+        gap: 8px;
+        align-items: flex-end;
+      }
+
+      .setup-port {
+        width: 88px;
+        flex: none;
+      }
+
+      .setup-token {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .hint {
+        font-size: 11px;
+        color: var(--text-muted);
+        margin-top: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <span id="statusDot" class="dot" aria-hidden="true"></span>
+        <div>
+          <h1 class="title">WiskBot Companion</h1>
+          <div id="statusLabel" class="status-text">Not connected</div>
+        </div>
+      </div>
+      <button id="toggleSetup" type="button" class="link-btn">Setup</button>
+    </header>
+
+    <section id="setupPanel" class="card hidden" aria-label="Connection setup">
+      <div class="setup-row field">
+        <div class="setup-token">
+          <label for="tokenInput">Pairing token</label>
+          <input id="tokenInput" type="password" autocomplete="off" placeholder="Paste from Settings → MCP & Browser" />
+        </div>
+        <div class="setup-port">
+          <label for="portInput">Port</label>
+          <input id="portInput" type="number" min="1024" max="65535" value="47835" />
+        </div>
+      </div>
+      <div class="row">
+        <button id="saveSetup" type="button" class="btn btn-primary">Save & connect</button>
+      </div>
+      <div class="hint">Stored locally in this browser. Only talks to 127.0.0.1.</div>
+    </section>
+
+    <section class="card" aria-label="Active tab">
+      <div class="tab-meta">
+        <span id="tabDomain" class="domain">Active tab</span>
+        <span id="tabBadge" class="badge">Visible text</span>
+      </div>
+      <div id="tabTitle" class="tab-title">Reading tab…</div>
+      <div id="tabSub" class="tab-sub">Never reads inputs, passwords, or cookies.</div>
+    </section>
+
+    <section class="card" aria-label="Send to bot">
+      <div class="field">
+        <label for="botSelect">Target bot</label>
+        <select id="botSelect">
+          <option value="">Current open bot</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="promptInput">Prompt (optional)</label>
+        <textarea id="promptInput" placeholder="Summarize key points, compare prices, extract action items…"></textarea>
+      </div>
+      <div class="row">
+        <button id="sendTabBtn" type="button" class="btn">Send tab</button>
+        <button id="askBotBtn" type="button" class="btn btn-primary">Ask bot</button>
+      </div>
+    </section>
+
+    <div id="feedback" class="note" role="status" aria-live="polite"></div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

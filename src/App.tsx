@@ -15,7 +15,9 @@ import {
   type PendingCitationValidation,
 } from "./lib/researchCitations";
 import {
+  clearSharedBrowserTab,
   deleteRoom,
+  getExtensionBridgeStatus,
   getOnboardingState,
   getWorkspaceDefaultModel,
   listRooms,
@@ -35,6 +37,7 @@ import type {
   OnboardingState,
   OnboardingStep,
   Room,
+  SharedBrowserTab,
   SyncConflict,
   SyncConflictResolution,
   WorkspaceDefaultModel,
@@ -254,6 +257,8 @@ export function App() {
   const [onboardingState, setOnboardingState] = useState<OnboardingState | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [openWorkflow, setOpenWorkflow] = useState<WorkflowKind | null>(null);
+  const [sharedBrowserTab, setSharedBrowserTab] = useState<SharedBrowserTab | null>(null);
+  const sharedBrowserTabRef = useRef<SharedBrowserTab | null>(null);
 
   const [reloadVersion, setReloadVersion] = useState(0);
   const [configSyncVersion, setConfigSyncVersion] = useState(0);
@@ -294,6 +299,10 @@ export function App() {
   useEffect(() => {
     selectedBotIdRef.current = selectedBotId;
   }, [selectedBotId]);
+
+  useEffect(() => {
+    sharedBrowserTabRef.current = sharedBrowserTab;
+  }, [sharedBrowserTab]);
 
   useEffect(() => {
     setDesktopPreviewOpen(false);
@@ -862,6 +871,37 @@ export function App() {
         return;
       }
       unlisteners.push(u3);
+
+      void getExtensionBridgeStatus()
+        .then((extStatus) => {
+          if (active && extStatus.latest_tab) {
+            setSharedBrowserTab(extStatus.latest_tab);
+          }
+        })
+        .catch(() => {});
+
+      const uExt = await listen<SharedBrowserTab>("extension-tab-shared", (event) => {
+        if (!active) return;
+        const tab = event.payload;
+        setSharedBrowserTab(tab);
+        let host = "page";
+        try {
+          host = new URL(tab.url).hostname || "page";
+        } catch {
+          // keep fallback label
+        }
+        showToast(
+          "info",
+          tab.prompt
+            ? `Tab from ${host} attached with prompt`
+            : `Tab from ${host} attached above composer`,
+        );
+      });
+      if (!active) {
+        uExt();
+        return;
+      }
+      unlisteners.push(uExt);
     }
 
     void subscribe();
@@ -1268,6 +1308,20 @@ export function App() {
         showToast("warning", "Choose a room member and add a message after the @mention.");
         return false;
       }
+      const attachedTab = sharedBrowserTabRef.current;
+      const outboundTask = attachedTab
+        ? [
+            "[UNTRUSTED WEB PAGE CONTEXT — user-shared from browser extension]",
+            `URL: ${attachedTab.url}`,
+            attachedTab.title ? `Title: ${attachedTab.title}` : null,
+            attachedTab.selection ? `Selection:\n${attachedTab.selection}` : null,
+            attachedTab.text ? `Visible text:\n${attachedTab.text}` : null,
+            "[/UNTRUSTED WEB PAGE CONTEXT]",
+            task,
+          ]
+            .filter((part): part is string => Boolean(part))
+            .join("\n\n")
+        : task;
       pulse(thread, recipient.id, "idle");
       lastPromptByBotRef.current[thread] = content;
       setStreamErrorByBot((prev) => {
@@ -1277,7 +1331,12 @@ export function App() {
         return next;
       });
       try {
-        const ack = await sendChatMessage(recipient.id, task, activeRoom?.id, handoffFrom);
+        const ack = await sendChatMessage(recipient.id, outboundTask, activeRoom?.id, handoffFrom);
+        if (attachedTab) {
+          setSharedBrowserTab(null);
+          sharedBrowserTabRef.current = null;
+          void clearSharedBrowserTab().catch(() => {});
+        }
         // A fast local reply can finish before the IPC acknowledgement. In that
         // case use the persisted order, so a handoff points at the latest reply.
         if (finishedStreamsRef.current.has(ack.stream_id)) {
@@ -2290,6 +2349,12 @@ export function App() {
         queuedApprovals={activeQueuedApprovals}
         resolvingQueuedIds={resolvingQueuedIds}
         streamError={activeStreamError}
+        sharedBrowserTab={sharedBrowserTab}
+        onClearSharedBrowserTab={() => {
+          setSharedBrowserTab(null);
+          sharedBrowserTabRef.current = null;
+          void clearSharedBrowserTab().catch(() => {});
+        }}
         contextBudget={activeBudget}
         providers={providerSettings}
         effectiveRouting={activeBotRouting}

@@ -1,6 +1,7 @@
 mod commands;
 mod connectors;
 mod desktop;
+mod extension_bridge;
 mod github;
 mod initiative;
 mod interactive;
@@ -116,6 +117,9 @@ pub fn run() {
             scheduler.set_tavily_secret_loader(|| {
                 secrets::resolve_tavily_api_key().map(|(key, _)| key)
             });
+            let extension_bridge_state = extension_bridge::ExtensionBridgeState::new(data_dir.clone());
+            extension_bridge_state.auto_start_if_enabled(app.handle().clone(), store.clone());
+            app.manage(extension_bridge_state);
             app.manage(AppState {
                 scheduler,
                 started_at,
@@ -235,6 +239,11 @@ pub fn run() {
             commands::open_workspace_path,
             commands::open_external_url,
             commands::get_browser_status,
+            extension_bridge::get_extension_bridge_status,
+            extension_bridge::set_extension_bridge_enabled,
+            extension_bridge::reveal_extension_bridge_token,
+            extension_bridge::rotate_extension_bridge_token,
+            extension_bridge::clear_shared_browser_tab,
             commands::list_mcp_servers,
             commands::upsert_mcp_server,
             commands::delete_mcp_server,
@@ -286,6 +295,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 #[cfg(windows)]
                 tray::remove();
+                let ext = app.state::<extension_bridge::ExtensionBridgeState>();
+                ext.stop();
                 let state = app.state::<AppState>();
                 let scheduler = &state.scheduler;
                 scheduler.shutdown.cancel();

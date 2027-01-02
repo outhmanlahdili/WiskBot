@@ -3,6 +3,52 @@ use wiskbot_core::{env_api_key_for_provider, CoreError};
 
 const KEYRING_SERVICE: &str = "com.wiskbot.desktop";
 const TAVILY_KEYRING_ACCOUNT: &str = "web:tavily_api_key";
+const EXTENSION_TOKEN_ACCOUNT: &str = "bridge:extension_token";
+
+fn entry_for_extension_bridge() -> Result<Entry, CoreError> {
+    Entry::new(KEYRING_SERVICE, EXTENSION_TOKEN_ACCOUNT).map_err(|e| CoreError::Provider {
+        provider: "extension_bridge".to_string(),
+        message: format!("OS keyring unavailable: {e}"),
+    })
+}
+
+pub fn get_extension_bridge_token() -> Result<Option<String>, CoreError> {
+    let entry = entry_for_extension_bridge()?;
+    match entry.get_password() {
+        Ok(val) => {
+            let trimmed = val.trim().to_string();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(CoreError::Provider {
+            provider: "extension_bridge".to_string(),
+            message: format!("Failed to read extension pairing token from OS keyring: {e}"),
+        }),
+    }
+}
+
+pub fn get_or_create_extension_bridge_token() -> Result<String, CoreError> {
+    if let Some(existing) = get_extension_bridge_token()? {
+        return Ok(existing);
+    }
+    rotate_extension_bridge_token()
+}
+
+pub fn rotate_extension_bridge_token() -> Result<String, CoreError> {
+    let token = wiskbot_core::generate_daemon_token()?;
+    let entry = entry_for_extension_bridge()?;
+    entry
+        .set_password(&token)
+        .map_err(|e| CoreError::Provider {
+            provider: "extension_bridge".to_string(),
+            message: format!("Failed to store extension pairing token in OS keyring: {e}"),
+        })?;
+    Ok(token)
+}
 
 fn entry_for_provider(provider: &str) -> Result<Entry, CoreError> {
     let account = format!("provider:{provider}");

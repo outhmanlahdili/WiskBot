@@ -19,6 +19,7 @@ import type {
   DaemonHealthResponse,
   DaemonStatusResponse,
   DesktopSessionStatus,
+  ExtensionBridgeStatus,
   LocalBrowserInfo,
   McpServerConfig,
   McpServerSummary,
@@ -714,4 +715,30 @@ export function resolveBotRouting(params: {
     daemonDefaultModel: params.daemonDefaultModel ?? null,
     daemonDefaultRoute: params.daemonDefaultRoute ?? null,
   });
+}
+
+export function getExtensionBridgeStatus(): Promise<ExtensionBridgeStatus> {
+  return invoke<ExtensionBridgeStatus>("get_extension_bridge_status");
+}
+
+export function setExtensionBridgeEnabled(
+  enabled: boolean,
+  port?: number,
+): Promise<ExtensionBridgeStatus> {
+  return invoke<ExtensionBridgeStatus>("set_extension_bridge_enabled", {
+    enabled,
+    port: port ?? null,
+  });
+}
+
+export function revealExtensionBridgeToken(): Promise<string> {
+  return invoke<string>("reveal_extension_bridge_token");
+}
+
+export function rotateExtensionBridgeToken(): Promise<string> {
+  return invoke<string>("rotate_extension_bridge_token");
+}
+
+export function clearSharedBrowserTab(): Promise<void> {
+  return invoke<void>("clear_shared_browser_tab");
 }

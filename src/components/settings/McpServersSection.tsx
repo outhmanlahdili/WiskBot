@@ -31,6 +31,7 @@ import type {
 import { Button as ActionButton } from "@/components/ui/button-clean";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { ExtensionBridgeCard } from "./ExtensionBridgeCard";
 
 const MCP_BEARER_TOKEN_KEY = "MCP_BEARER_TOKEN";
 
@@ -444,6 +445,8 @@ export function McpServersSection({ active }: McpServersSectionProps) {
           </div>
         </div>
       </div>
+
+      <ExtensionBridgeCard />
 
       <div className="settings-group">
         <div className="settings-group__head">

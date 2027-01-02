@@ -48,6 +48,7 @@ import type {
   InspectorTab,
   ProviderHealth,
   ProviderSettingsSummary,
+  SharedBrowserTab,
   QueuedApproval,
   ToolApprovalRequest,
   ToolCallRecord,
@@ -600,6 +601,8 @@ interface CenterWorkspaceProps {
   queuedApprovals: QueuedApproval[];
   resolvingQueuedIds: Record<string, boolean>;
   streamError: { message: string; lastPrompt: string } | null;
+  sharedBrowserTab?: SharedBrowserTab | null;
+  onClearSharedBrowserTab?: () => void;
   contextBudget: ContextBudget | null;
   providers?: ProviderSettingsSummary[];
   effectiveRouting?: BotEffectiveRouting | null;
@@ -668,6 +671,8 @@ export function CenterWorkspace({
   queuedApprovals,
   resolvingQueuedIds,
   streamError,
+  sharedBrowserTab = null,
+  onClearSharedBrowserTab,
   contextBudget,
   providers,
   effectiveRouting = null,
@@ -2060,6 +2065,48 @@ export function CenterWorkspace({
       </div>
 
       <div className="composer-wrap">
+        {sharedBrowserTab && (
+          <div
+            className="mb-2 flex items-center justify-between gap-2 rounded-full px-3 py-1.5 text-[12px]"
+            style={{
+              background: "var(--bg-surface-hover)",
+              color: "var(--text-primary)",
+            }}
+            role="status"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ background: "var(--brand-emerald)" }}
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                <strong className="font-medium">
+                  Tab:{" "}
+                  {(() => {
+                    try {
+                      return new URL(sharedBrowserTab.url).hostname;
+                    } catch {
+                      return "page";
+                    }
+                  })()}
+                </strong>
+                {sharedBrowserTab.title ? ` · ${sharedBrowserTab.title}` : ""}
+                {sharedBrowserTab.selection ? " (selection)" : ""}
+              </span>
+            </div>
+            {onClearSharedBrowserTab && (
+              <button
+                type="button"
+                aria-label="Remove attached browser tab"
+                onClick={onClearSharedBrowserTab}
+                className="shrink-0 rounded-full p-0.5 opacity-70 hover:opacity-100"
+              >
+                <X size={13} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
         {!room && bot && (
           <BrowserControls
             key={`browser-${bot.id}`}
