@@ -94,12 +94,9 @@ export function AcpAgentsSection({
 
   return (
     <div className="settings-group">
-      <div className="settings-group__head flex-wrap">
-        <h4 className="settings-group__heading">CLI Subscriptions (ACP)</h4>
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="settings-group__meta">
-            Uses your existing CLI login · WiskBot gates permissions
-          </span>
+      <div className="space-y-0.5">
+        <div className="settings-group__head">
+          <h4 className="settings-group__heading">CLI Subscriptions (ACP)</h4>
           <Button
             type="button"
             variant="ghost"
@@ -111,6 +108,9 @@ export function AcpAgentsSection({
             {loading ? "Checking…" : "Refresh"}
           </Button>
         </div>
+        <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+          Uses your existing CLI login · WiskBot gates permissions
+        </p>
       </div>
 
       <div className="settings-card provider-acc-list">

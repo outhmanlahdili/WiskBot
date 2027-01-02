@@ -27,7 +27,7 @@ import type {
   ToolApprovalRequest,
 } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Clock, Inbox as InboxIcon, MessageSquare, MoreHorizontal, RotateCcw, ShieldCheck } from "./icons";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Clock, Inbox as InboxIcon, MessageSquare, MoreHorizontal, RefreshCw, ShieldCheck } from "./icons";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/chatcn/popover";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import {
@@ -774,7 +774,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
             aria-label="Refresh inbox"
             title="Refresh"
           >
-            <RotateCcw size={14} strokeWidth={1.5} aria-hidden="true" />
+            <RefreshCw size={14} aria-hidden="true" />
           </button>
         </div>
 
@@ -892,7 +892,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
                 <li key={`rem:${rem.id}`} className="proactive-inbox__card">
                   <div className="proactive-inbox__card-head">
                     <div className="proactive-inbox__card-brand min-w-0">
-                      <Clock size={14} aria-hidden="true" />
+                      <Clock size={14} className="mt-0.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                       <div className="proactive-inbox__card-meta min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <strong className="truncate">{rem.title}</strong>

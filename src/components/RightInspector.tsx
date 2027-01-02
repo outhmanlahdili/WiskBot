@@ -720,10 +720,11 @@ export function RightInspector({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 onClick={onClose}
                 aria-label="Close inspector"
               >
-                <X aria-hidden="true" />
+                <X size={14} aria-hidden="true" />
               </Button>
             </TooltipTrigger>
             <TooltipContent>Close inspector (Ctrl+\)</TooltipContent>
@@ -787,10 +788,11 @@ export function RightInspector({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 onClick={onClose}
                 aria-label="Close inspector"
               >
-                <X size={16} strokeWidth={1.5} aria-hidden="true" />
+                <X size={14} aria-hidden="true" />
               </Button>
             </TooltipTrigger>
             <TooltipContent>Close inspector (Ctrl+\)</TooltipContent>
@@ -1464,7 +1466,7 @@ export function RightInspector({
                           onChange={(e) => setPersistBrowserSession(e.target.checked)}
                         />
                         {isTauriRuntime() && (
-                          <div className="flex items-center justify-between gap-2 pt-1.5">
+                          <div className="flex items-center justify-between gap-2 pt-1.5 mt-1">
                             <ActionButton
                               type="button"
                               size="sm"

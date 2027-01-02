@@ -26,7 +26,6 @@ import {
   GlassMenuContent,
   GlassMenuItem,
   GlassMenuSeparator,
-  GlassMenuShortcut,
   GlassMenuTrigger,
 } from "@/components/liquid-glass/glass-menu";
 import { Button } from "@/components/ui/button";
@@ -39,6 +38,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd-clean";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -266,37 +273,38 @@ export function Sidebar({
           )}
         </div>
 
-        <GlassMenu tempo="quick">
-          <GlassMenuTrigger
-            className="wisk-glass-trigger wisk-glass-trigger--sm"
-            aria-label="Create or quick actions"
-            title="Create or jump"
-          >
-            <Plus size={15} aria-hidden="true" />
-          </GlassMenuTrigger>
-          <GlassMenuContent
-            side="bottom"
-            align="end"
-            sideOffset={8}
-            className="wisk-glass-menu wisk-glass-menu--wide"
-          >
-            <GlassMenuItem className="wisk-glass-menu__item" onSelect={onOpenNewBot}>
-              <PencilEdit size={15} strokeWidth={1.5} aria-hidden="true" />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              style={{ width: 32, height: 32 }}
+              className="rounded-[8px] border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
+              aria-label="Create or quick actions"
+              title="Create or jump"
+            >
+              <Plus size={14} aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="bottom" align="end" sideOffset={6} className="min-w-[200px]">
+            <DropdownMenuItem onSelect={onOpenNewBot}>
+              <PencilEdit size={14} aria-hidden="true" />
               <span>New local bot</span>
-              <GlassMenuShortcut className="wisk-glass-menu__shortcut">Ctrl+N</GlassMenuShortcut>
-            </GlassMenuItem>
-            <GlassMenuItem className="wisk-glass-menu__item" onSelect={onOpenCommandPalette}>
-              <CommandIcon size={15} strokeWidth={1.5} aria-hidden="true" />
+              <DropdownMenuShortcut>Ctrl+N</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={onOpenCommandPalette}>
+              <CommandIcon size={14} aria-hidden="true" />
               <span>Quick switcher</span>
-              <GlassMenuShortcut className="wisk-glass-menu__shortcut">Ctrl+K</GlassMenuShortcut>
-            </GlassMenuItem>
-            <GlassMenuSeparator className="wisk-glass-menu__sep" />
-            <GlassMenuItem className="wisk-glass-menu__item" onSelect={onOpenProviderSettings}>
-              <Plug size={15} strokeWidth={1.5} aria-hidden="true" />
+              <DropdownMenuShortcut>Ctrl+K</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onOpenProviderSettings}>
+              <Plug size={14} aria-hidden="true" />
               <span>Providers &amp; Keys</span>
-            </GlassMenuItem>
-          </GlassMenuContent>
-        </GlassMenu>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {(remoteCount > 0 || filter === "remote") && (

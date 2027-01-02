@@ -78,6 +78,13 @@ import { ModelPickerField } from "./ModelPickerField";
 import { SegmentedControl } from "@/components/ui/segmented-control-clean";
 import { Button } from "@/components/ui/button";
 import { Button as ActionButton } from "@/components/ui/button-clean";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ReasoningEffort, Room } from "../types/bot";
@@ -1279,7 +1286,7 @@ export function CenterWorkspace({
                 <span className="topbar-model-btn__provider">
                   {displayRoute.badge}
                 </span>
-                <ChevronDown size={13} className="shrink-0 opacity-65" aria-hidden="true" />
+                <ChevronDown size={12} className="shrink-0 opacity-65 ml-0.5" aria-hidden="true" />
               </Popover.Trigger>
 
               <Popover.Portal>
@@ -2076,49 +2083,51 @@ export function CenterWorkspace({
 
       <div className="composer-wrap">
         {sharedBrowserTab && (
-          <div
-            className="mb-2 flex items-center justify-between gap-2 rounded-full px-3 py-1.5 text-[12px]"
-            style={{
-              background: "var(--bg-surface-hover)",
-              color: "var(--text-primary)",
-            }}
-            role="status"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ background: "var(--brand-emerald)" }}
-                aria-hidden="true"
-              />
-              <span className="truncate">
-                <strong className="font-medium">
-                  Tab:{" "}
-                  {(() => {
-                    try {
-                      return new URL(sharedBrowserTab.url).hostname;
-                    } catch {
-                      return "page";
-                    }
-                  })()}
-                </strong>
-                {sharedBrowserTab.title ? ` · ${sharedBrowserTab.title}` : ""}
-                {sharedBrowserTab.selection ? " (selection)" : ""}
-              </span>
+          <div className="max-w-[760px] mx-auto w-full">
+            <div
+              className="mb-2 flex items-center justify-between gap-2 rounded-full px-3 py-1.5 text-[12px]"
+              style={{
+                background: "var(--bg-surface-hover)",
+                color: "var(--text-primary)",
+              }}
+              role="status"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ background: "var(--brand-emerald)" }}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  <strong className="font-medium">
+                    Tab:{" "}
+                    {(() => {
+                      try {
+                        return new URL(sharedBrowserTab.url).hostname;
+                      } catch {
+                        return "page";
+                      }
+                    })()}
+                  </strong>
+                  {sharedBrowserTab.title ? ` · ${sharedBrowserTab.title}` : ""}
+                  {sharedBrowserTab.selection ? " (selection)" : ""}
+                </span>
+              </div>
+              {onClearSharedBrowserTab && (
+                <button
+                  type="button"
+                  aria-label="Remove attached browser tab"
+                  onClick={onClearSharedBrowserTab}
+                  className="appearance-none border-0 bg-transparent text-current inline-flex size-5 shrink-0 items-center justify-center rounded-full p-0 cursor-pointer opacity-70 transition-opacity hover:bg-[var(--bg-surface)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                >
+                  <X size={12} strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              )}
             </div>
-            {onClearSharedBrowserTab && (
-              <button
-                type="button"
-                aria-label="Remove attached browser tab"
-                onClick={onClearSharedBrowserTab}
-                className="appearance-none border-0 bg-transparent text-current inline-flex size-5 shrink-0 items-center justify-center rounded-full p-0 cursor-pointer opacity-70 transition-opacity hover:bg-[var(--bg-surface)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-              >
-                <X size={12} strokeWidth={1.6} aria-hidden="true" />
-              </button>
-            )}
           </div>
         )}
         {!room && bot && (
-          <>
+          <div className="max-w-[760px] mx-auto w-full">
             {pendingReminder?.botId === bot.id && (
               <ReminderConfirmCard
                 botId={bot.id}
@@ -2136,7 +2145,7 @@ export function CenterWorkspace({
               />
             )}
             <ActiveRemindersBar botId={bot.id} />
-          </>
+          </div>
         )}
         {!room && bot && (
           <BrowserControls
@@ -2190,79 +2199,60 @@ export function CenterWorkspace({
               optics={COMPOSER_GLASS_OPTICS}
             />
 
-            {!room && <GlassMenu tempo="quick">
-              <GlassMenuTrigger
-                className="wisk-glass-trigger wisk-glass-trigger--composer"
-                disabled={hasConfigError}
-                aria-label="Workspace shortcuts"
-                title="Model & bot files"
-              >
-                <Plus size={15} aria-hidden="true" />
-              </GlassMenuTrigger>
-              <GlassMenuContent
-                side="top"
-                align="start"
-                sideOffset={10}
-                className="wisk-glass-menu"
-              >
-                <GlassMenuItem
-                  className="wisk-glass-menu__item"
-                  onSelect={() => setModelPopoverOpen(true)}
-                >
-                  <SlidersHorizontal size={15} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Switch model</span>
-                </GlassMenuItem>
-                <GlassMenuSeparator className="wisk-glass-menu__sep" />
-                <GlassMenuItem
-                  className="wisk-glass-menu__item"
-                  onSelect={() => onOpenInspectorTab("skill")}
-                >
-                  <FileText size={15} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Edit SKILL.md</span>
-                </GlassMenuItem>
-                <GlassMenuItem
-                  className="wisk-glass-menu__item"
-                  onSelect={() => onOpenInspectorTab("memory")}
-                >
-                  <Brain size={15} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Edit MEMORY.md</span>
-                </GlassMenuItem>
-                <GlassMenuSeparator className="wisk-glass-menu__sep" />
-                <GlassMenuItem
-                  className="wisk-glass-menu__item"
-                  onSelect={onOpenProviderSettings}
-                >
-                  <SlidersHorizontal size={15} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Providers &amp; Keys</span>
-                </GlassMenuItem>
-                {onOpenWorkflow && (
-                  <>
-                    <GlassMenuSeparator className="wisk-glass-menu__sep" />
-                    <GlassMenuItem
-                      className="wisk-glass-menu__item"
-                      onSelect={() => onOpenWorkflow("research")}
-                    >
-                      <Search size={15} strokeWidth={1.5} aria-hidden="true" />
-                      <span>Research Assistant</span>
-                    </GlassMenuItem>
-                    <GlassMenuItem
-                      className="wisk-glass-menu__item"
-                      onSelect={() => onOpenWorkflow("organize")}
-                    >
-                      <FolderOpen size={15} strokeWidth={1.5} aria-hidden="true" />
-                      <span>File Organizer</span>
-                    </GlassMenuItem>
-                    <GlassMenuItem
-                      className="wisk-glass-menu__item"
-                      onSelect={() => onOpenWorkflow("inbox")}
-                    >
-                      <MessageSquare size={15} strokeWidth={1.5} aria-hidden="true" />
-                      <span>Inbox Assistant</span>
-                    </GlassMenuItem>
-                  </>
-                )}
-              </GlassMenuContent>
-            </GlassMenu>}
+            {!room && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    disabled={hasConfigError}
+                    className="size-9 rounded-full shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    aria-label="Workspace shortcuts"
+                    title="Model & bot files"
+                  >
+                    <Plus size={15} aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" sideOffset={10} className="min-w-[200px]">
+                  <DropdownMenuItem onSelect={() => setModelPopoverOpen(true)}>
+                    <SlidersHorizontal size={14} aria-hidden="true" />
+                    <span>Switch model</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => onOpenInspectorTab("skill")}>
+                    <FileText size={14} aria-hidden="true" />
+                    <span>Edit SKILL.md</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onOpenInspectorTab("memory")}>
+                    <Brain size={14} aria-hidden="true" />
+                    <span>Edit MEMORY.md</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={onOpenProviderSettings}>
+                    <SlidersHorizontal size={14} aria-hidden="true" />
+                    <span>Providers &amp; Keys</span>
+                  </DropdownMenuItem>
+                  {onOpenWorkflow && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={() => onOpenWorkflow("research")}>
+                        <Search size={14} aria-hidden="true" />
+                        <span>Research Assistant</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onOpenWorkflow("organize")}>
+                        <FolderOpen size={14} aria-hidden="true" />
+                        <span>File Organizer</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onOpenWorkflow("inbox")}>
+                        <MessageSquare size={14} aria-hidden="true" />
+                        <span>Inbox Assistant</span>
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
 
             <textarea
               ref={composerRef}

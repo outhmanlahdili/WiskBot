@@ -406,7 +406,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
     return (
       <div className="connector-oauth-box">
         <div className="connector-oauth-box__head">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <span className="connector-oauth-box__title">Google account</span>
             <p className="field__hint">
               {oauthApp?.configured && !editingOAuthApp
@@ -415,11 +415,11 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
             </p>
           </div>
           {oauthApp?.configured && !editingOAuthApp && (
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
+                variant="secondary"
                 disabled={isBusy}
                 onClick={() => {
                   setEditingOAuthApp(true);
