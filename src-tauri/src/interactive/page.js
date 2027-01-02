@@ -7,6 +7,21 @@
       readyState: document.readyState,
     };
   }
+  if (action === "observe_outcome") {
+    const visibleObs = el => !!el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+    const statusAlerts = [...document.querySelectorAll('[role="status"],[role="alert"],[aria-live]')]
+      .filter(visibleObs)
+      .map(el => (el.innerText || "").trim().slice(0, 240))
+      .filter(Boolean)
+      .slice(0, 5);
+    return {
+      url: location.href,
+      title: (document.title || "").slice(0, 240),
+      readyState: document.readyState,
+      textSnippet: (document.body ? document.body.innerText : "").slice(0, 1200),
+      statusAlerts,
+    };
+  }
   if (location.href !== url || document.readyState === "loading") {
     return { error: "Page changed or loading. Take a new snapshot." };
   }
@@ -75,11 +90,25 @@
   if (action === "click" && el.matches("input,textarea") && !/^(submit|checkbox|radio|button|reset)$/.test(el.type)) {
     return { error: "Use fill for text fields." };
   }
-  if (action === "download" && !el.matches("a[href],button,[role='button']")) {
-    return { error: "Choose a visible download link or button." };
-  }
 
   const form = el.form || el.closest("form");
+  const isSubmitControl = el.matches('input[type="submit"],button[type="submit"]') ||
+    (el.tagName === "BUTTON" && Boolean(form) && !el.hasAttribute("type"));
+  const labelLower = (control.label || "").toLowerCase();
+  const isSensitiveLabel = /pay|purchase|buy now|checkout|place order|charge|subscribe|delete|remove|destroy|erase|purge|revoke|permanently|publish|post|deploy|broadcast|share publicly|send|submit|confirm/.test(labelLower);
+
+  if (action === "download") {
+    if (!el.matches("a[href],button,[role='button']")) {
+      return { error: "Choose a visible download link or button." };
+    }
+    if (isSubmitControl || (el.tagName !== "A" && isSensitiveLabel)) {
+      return { error: "Download cannot target a form submission or sensitive action. Use click for submissions." };
+    }
+    if (el.tagName === "A" && isSensitiveLabel && !el.hasAttribute("download")) {
+      return { error: "Download cannot target a sensitive action link without explicit download semantics. Use click instead." };
+    }
+  }
+
   const fields = [];
   if (action === "click" && !control.href) {
     // Include editable SPA fields as well as ordinary form data. Never return credentials.
@@ -107,7 +136,7 @@
   }
 
   // formAction defaults to the current URL even when the button has no override.
-  const submit = action === "click" && Boolean(form) && el.type === "submit";
+  const submit = action === "click" && Boolean(form) && isSubmitControl;
   const destination = submit
     ? (el.hasAttribute("formaction") ? el.formAction : form.action)
     : action === "upload"
@@ -121,7 +150,6 @@
   const suggestedFilename = action === "download"
     ? (el.getAttribute("download") || (control.href ? control.href.split("/").pop().split("?")[0] : "") || "")
     : undefined;
-  const labelLower = (control.label || "").toLowerCase();
   const sensitiveKind = action === "upload"
     ? "upload"
     : action === "download"
@@ -140,6 +168,7 @@
 
   const preview = {
     url,
+    page_origin: location.origin,
     action,
     control,
     destination,
@@ -182,6 +211,18 @@
     } catch (_) {
       return { manual: true, reason: "Browser blocked attaching the file programmatically. Take over to select it manually." };
     }
+  }
+
+  const isSensitiveClick = action === "click" &&
+    (sensitiveKind === "submit" || sensitiveKind === "publish" || sensitiveKind === "delete" || sensitiveKind === "payment");
+  if (isSensitiveClick) {
+    const before = {
+      url: location.href,
+      title: (document.title || "").slice(0, 240),
+      textSnippet: (document.body ? document.body.innerText : "").slice(0, 1200),
+    };
+    el.click();
+    return { dispatched: true, sensitive_kind: sensitiveKind, before };
   }
 
   if (action === "click" || action === "download") {
