@@ -37,6 +37,12 @@ pub(crate) struct OpenLoop {
     pub last_seen_at: DateTime<Utc>,
     #[serde(default)]
     pub nudged_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub source_message_id: Option<String>,
+    #[serde(default)]
+    pub source_excerpt: Option<String>,
+    #[serde(default)]
+    pub snoozed_until: Option<DateTime<Utc>>,
     pub status: LoopStatus,
 }
 
@@ -56,7 +62,16 @@ pub(crate) fn sync_loops(
 
     // Upsert open items from MEMORY.md.
     for (key, title) in mem_open {
-        upsert_loop(existing, key, title, LoopSource::Memory, now, now);
+        upsert_loop(
+            existing,
+            key,
+            title,
+            LoopSource::Memory,
+            now,
+            now,
+            None,
+            Some("MEMORY.md".into()),
+        );
     }
 
     // Mark MEMORY.md-sourced loops as resolved if checked off or removed from MEMORY.md.
@@ -91,7 +106,17 @@ pub(crate) fn sync_loops(
 
         // Then extract any new explicit user open loops.
         for (key, title) in extract_user_chat_loops(&msg.content) {
-            upsert_loop(existing, key, title, LoopSource::UserChat, msg_time, msg_time);
+            let excerpt: String = msg.content.trim().chars().take(120).collect();
+            upsert_loop(
+                existing,
+                key,
+                title,
+                LoopSource::UserChat,
+                msg_time,
+                msg_time,
+                Some(msg.id.clone()),
+                (!excerpt.is_empty()).then_some(excerpt),
+            );
         }
     }
 
@@ -120,8 +145,8 @@ pub(crate) fn sync_loops(
     }
 }
 
-/// Returns up to `MAX_DUE_NUDGES` open loops that have never been nudged yet and are mature enough
-/// for a gentle one-time follow-up.
+/// Returns up to `MAX_DUE_NUDGES` open loops that have never been nudged yet (or whose snooze elapsed)
+/// and are mature enough for a gentle one-time follow-up.
 pub(crate) fn due_for_nudge(
     loops: &[OpenLoop],
     now: DateTime<Utc>,
@@ -130,9 +155,13 @@ pub(crate) fn due_for_nudge(
     loops
         .iter()
         .filter(|item| {
-            item.status == LoopStatus::Open
-                && item.nudged_at.is_none()
-                && (item.source == LoopSource::Memory || now - item.created_at >= chat_min_age)
+            if item.status != LoopStatus::Open || item.nudged_at.is_some() {
+                return false;
+            }
+            if let Some(until) = item.snoozed_until {
+                return until <= now;
+            }
+            item.source == LoopSource::Memory || now - item.created_at >= chat_min_age
         })
         .take(MAX_DUE_NUDGES)
         .collect()
@@ -142,8 +171,24 @@ pub(crate) fn mark_nudged(loops: &mut [OpenLoop], key: &str, now: DateTime<Utc>)
     if let Some(item) = loops.iter_mut().find(|l| l.key == key) {
         if item.nudged_at.is_none() {
             item.nudged_at = Some(now);
+            item.snoozed_until = None;
         }
     }
+}
+
+pub(crate) fn snooze(
+    loops: &mut [OpenLoop],
+    key: &str,
+    until: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    if let Some(item) = loops.iter_mut().find(|l| l.key == key && l.status == LoopStatus::Open) {
+        item.snoozed_until = Some(until);
+        item.nudged_at = None;
+        item.last_seen_at = now;
+        return true;
+    }
+    false
 }
 
 pub(crate) fn resolve(loops: &mut [OpenLoop], key: &str, now: DateTime<Utc>) -> bool {
@@ -317,6 +362,8 @@ fn upsert_loop(
     source: LoopSource,
     created_at: DateTime<Utc>,
     seen_at: DateTime<Utc>,
+    source_message_id: Option<String>,
+    source_excerpt: Option<String>,
 ) {
     if let Some(current) = existing.iter_mut().find(|l| l.key == key) {
         // Never revive dismissed or resolved loops.
@@ -324,6 +371,12 @@ fn upsert_loop(
             current.last_seen_at = current.last_seen_at.max(seen_at);
             if current.title.is_empty() {
                 current.title = title;
+            }
+            if current.source_message_id.is_none() {
+                current.source_message_id = source_message_id;
+            }
+            if current.source_excerpt.is_none() {
+                current.source_excerpt = source_excerpt;
             }
         }
         return;
@@ -335,6 +388,9 @@ fn upsert_loop(
         created_at,
         last_seen_at: seen_at,
         nudged_at: None,
+        source_message_id,
+        source_excerpt,
+        snoozed_until: None,
         status: LoopStatus::Open,
     });
 }

@@ -15,12 +15,34 @@ use wiskbot_core::{
 const FILE: &str = "proactive.json";
 const LIMIT: usize = 64 * 1024;
 
-#[derive(Deserialize, Serialize)]
+fn default_quiet_start() -> String {
+    "22:00".into()
+}
+
+fn default_quiet_end() -> String {
+    "08:00".into()
+}
+
+fn default_max_nudges_per_day() -> u32 {
+    3
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Settings {
     enabled: bool,
     local_time: String,
     #[serde(default)]
     initiative: bool,
+    #[serde(default)]
+    pub(crate) initiative_paused: bool,
+    #[serde(default)]
+    pub(crate) quiet_hours_enabled: bool,
+    #[serde(default = "default_quiet_start")]
+    pub(crate) quiet_start: String,
+    #[serde(default = "default_quiet_end")]
+    pub(crate) quiet_end: String,
+    #[serde(default = "default_max_nudges_per_day")]
+    pub(crate) max_nudges_per_day: u32,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -48,6 +70,11 @@ impl Default for CheckIn {
                 enabled: false,
                 local_time: "09:00".into(),
                 initiative: false,
+                initiative_paused: false,
+                quiet_hours_enabled: false,
+                quiet_start: default_quiet_start(),
+                quiet_end: default_quiet_end(),
+                max_nudges_per_day: default_max_nudges_per_day(),
             },
             last_delivered_date: None,
             latest_brief: None,
@@ -86,9 +113,36 @@ fn save(dir: &Path, check_in: &CheckIn) -> Result<(), CoreError> {
     write_string_safely(&dir.join(FILE), &raw)
 }
 
+pub(crate) fn load_settings(dir: &Path) -> Result<Settings, CoreError> {
+    Ok(load(dir)?.settings)
+}
+
+pub(crate) fn is_in_quiet_hours(settings: &Settings, now_time: NaiveTime) -> bool {
+    if !settings.quiet_hours_enabled {
+        return false;
+    }
+    let (Ok(start), Ok(end)) = (
+        parse_time(&settings.quiet_start),
+        parse_time(&settings.quiet_end),
+    ) else {
+        return false;
+    };
+    if start == end {
+        return false;
+    }
+    if start < end {
+        now_time >= start && now_time < end
+    } else {
+        // Overnight window, e.g. 22:00 -> 08:00
+        now_time >= start || now_time < end
+    }
+}
+
 pub(crate) fn initiative_enabled(dir: &Path) -> Result<bool, CoreError> {
     let check_in = load(dir)?;
-    Ok(check_in.settings.enabled && check_in.settings.initiative)
+    Ok(check_in.settings.enabled
+        && check_in.settings.initiative
+        && !check_in.settings.initiative_paused)
 }
 
 pub(crate) fn bot_dir(store: &BotStore, id: &str) -> Result<std::path::PathBuf, CoreError> {
@@ -127,10 +181,15 @@ pub async fn save_check_in(
     state: State<'_, AppState>,
 ) -> Result<Settings, ErrorPayload> {
     parse_time(&settings.local_time)?;
+    parse_time(&settings.quiet_start)?;
+    parse_time(&settings.quiet_end)?;
+    settings.max_nudges_per_day = settings.max_nudges_per_day.clamp(1, 10);
     if !settings.enabled {
         settings.initiative = false;
+        settings.initiative_paused = false;
     }
-    let trigger_bot = (settings.enabled && settings.initiative).then(|| bot.clone());
+    let trigger_bot = (settings.enabled && settings.initiative && !settings.initiative_paused)
+        .then(|| bot.clone());
     let saved = with_store(state.store.clone(), move |store| {
         let dir = bot_dir(store, &bot)?;
         with_file_lock(&dir.join(".wiskbot.lock"), || {
@@ -150,6 +209,142 @@ pub async fn save_check_in(
     Ok(saved)
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct WatchedSource {
+    pub id: String,
+    pub label: String,
+    pub status: String, // "active" | "off" | "privacy_blocked"
+    pub detail: String,
+}
+
+#[tauri::command]
+pub async fn get_proactive_sources(
+    bot: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<WatchedSource>, ErrorPayload> {
+    let data_dir = state.data_dir.clone();
+    let bot_owned = bot.clone();
+    let (cfg, dir, check_in, has_github, folder_enabled) =
+        with_store(state.store.clone(), move |store| {
+            let cfg = local_config(store, &bot_owned)?;
+            let dir = bot_dir(store, &bot_owned)?;
+            let check_in = load(&dir)?;
+            let has_github = matches!(
+                crate::github::pending_review_for_bot(&data_dir, &bot_owned),
+                Ok(Some(_))
+            ) || dir.join("github_watch.json").exists();
+            let folder_enabled = read_optional_string_bounded(&dir.join("folder_watch.json"), 16 * 1024)
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .and_then(|v| v.get("enabled").and_then(|e| e.as_bool()))
+                .unwrap_or(false);
+            Ok((cfg, dir, check_in, has_github, folder_enabled))
+        })
+        .await?;
+
+    let initiative_active = check_in.settings.enabled
+        && check_in.settings.initiative
+        && !check_in.settings.initiative_paused;
+    let private_allowed = crate::initiative::can_read_private_connectors(&state, &cfg).await;
+    let _ = dir;
+
+    let enabled_routines = cfg.schedule.routines.iter().filter(|r| r.enabled).count();
+    let gmail_on = wiskbot_core::models::ReadConnector::Gmail.enabled_for(&cfg);
+    let cal_on = wiskbot_core::models::ReadConnector::GoogleCalendar.enabled_for(&cfg);
+    let notion_on = wiskbot_core::models::ReadConnector::Notion.enabled_for(&cfg);
+
+    let private_status = |enabled: bool| -> (&'static str, String) {
+        if !enabled {
+            ("off", "Connector off for this bot".into())
+        } else if !initiative_active {
+            ("off", "Paused while initiative is off".into())
+        } else if !private_allowed {
+            (
+                "privacy_blocked",
+                "Blocked on cloud model — enable Allow cloud models or switch to a local model".into(),
+            )
+        } else {
+            ("active", "Read-only signal checks enabled".into())
+        }
+    };
+
+    let (gmail_st, gmail_dt) = private_status(gmail_on);
+    let (cal_st, cal_dt) = private_status(cal_on);
+    let (notion_st, notion_dt) = private_status(notion_on);
+
+    Ok(vec![
+        WatchedSource {
+            id: "reminders".into(),
+            label: "Explicit reminders".into(),
+            status: "active".into(),
+            detail: "Always active on this desktop (no model call)".into(),
+        },
+        WatchedSource {
+            id: "open_loops".into(),
+            label: "Chat & MEMORY.md".into(),
+            status: if initiative_active { "active".into() } else { "off".into() },
+            detail: if initiative_active {
+                "Tracks unfinished commitments in this bot's own memory and private chat".into()
+            } else {
+                "Off until Teammate initiative is active".into()
+            },
+        },
+        WatchedSource {
+            id: "routines".into(),
+            label: "Scheduled routines".into(),
+            status: if enabled_routines > 0 && initiative_active {
+                "active".into()
+            } else {
+                "off".into()
+            },
+            detail: if enabled_routines > 0 {
+                format!("{enabled_routines} enabled routine(s) monitored for failures")
+            } else {
+                "No enabled routines".into()
+            },
+        },
+        WatchedSource {
+            id: "folder_watch".into(),
+            label: "Folder watcher".into(),
+            status: if folder_enabled && initiative_active { "active".into() } else { "off".into() },
+            detail: if folder_enabled {
+                "Watches configured local folder for changes".into()
+            } else {
+                "Off".into()
+            },
+        },
+        WatchedSource {
+            id: "github".into(),
+            label: "GitHub watch".into(),
+            status: if has_github && initiative_active { "active".into() } else { "off".into() },
+            detail: if has_github {
+                "Pending draft reviews surfaced in Inbox".into()
+            } else {
+                "Not configured".into()
+            },
+        },
+        WatchedSource {
+            id: "gmail".into(),
+            label: "Gmail".into(),
+            status: gmail_st.into(),
+            detail: gmail_dt,
+        },
+        WatchedSource {
+            id: "calendar".into(),
+            label: "Google Calendar".into(),
+            status: cal_st.into(),
+            detail: cal_dt,
+        },
+        WatchedSource {
+            id: "notion".into(),
+            label: "Notion".into(),
+            status: notion_st.into(),
+            detail: notion_dt,
+        },
+    ])
+}
+
 #[derive(Default, Serialize)]
 pub struct Inbox {
     briefs: Vec<(String, Brief)>,
@@ -158,6 +353,7 @@ pub struct Inbox {
     github_review: Option<crate::github::ReviewSummary>,
     github_reviews: Vec<crate::github::ReviewSummary>,
     initiatives: Vec<(String, crate::initiative::InboxView)>,
+    reminders: Vec<crate::reminders::Reminder>,
     unavailable: Vec<String>,
     any_enabled: bool,
 }
@@ -196,6 +392,9 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
                     Ok(None) => {}
                     Err(_) => inbox.unavailable.push(format!("{} initiative", bot.name)),
                 }
+                if let Ok(items) = crate::reminders::list_active_for_inbox(store, &bot.id) {
+                    inbox.reminders.extend(items);
+                }
             }
             match bot_dir(store, &bot.id).and_then(|dir| load(&dir)) {
                 Ok(check_in) => {
@@ -209,6 +408,7 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
                 Err(_) => inbox.unavailable.push(bot.name),
             }
         }
+        inbox.reminders.sort_by_key(|r| r.due_at);
         inbox
             .briefs
             .sort_by_key(|(_, brief)| std::cmp::Reverse(brief.created_at));
@@ -336,21 +536,24 @@ pub async fn poll(app: &AppHandle) {
                     || brief.sources_unavailable;
             }
         }
-        Ok((delivered, needs_attention, delivered_bots))
+        Ok((delivered, needs_attention, now.date_naive(), delivered_bots))
     })
     .await;
     let forced_bots = match result {
-        Ok((true, needs_attention, bots)) => {
+        Ok((true, needs_attention, date, bots)) => {
             let _ = app.emit("proactive-inbox-changed", ());
             if needs_attention {
-                crate::tray::notify_text(
-                    app,
-                    "A bot check-in needs your attention. Review it in the WiskBot Inbox.",
-                );
+                if let Some(first_bot) = bots.first() {
+                    crate::tray::notify_once(
+                        app,
+                        &format!("brief:{first_bot}:{date}"),
+                        "A bot check-in needs your attention. Review it in the WiskBot Inbox.",
+                    );
+                }
             }
             bots
         }
-        Ok((false, _, bots)) => bots,
+        Ok((false, _, _, bots)) => bots,
         Err(_) => Vec::new(),
     };
     crate::initiative::poll(app, &forced_bots).await;
@@ -360,6 +563,25 @@ pub async fn poll(app: &AppHandle) {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn quiet_hours_handles_overnight_and_daytime_windows() {
+        let mut s = CheckIn::default().settings;
+        assert!(!is_in_quiet_hours(&s, NaiveTime::from_hms_opt(23, 0, 0).unwrap()));
+
+        s.quiet_hours_enabled = true;
+        s.quiet_start = "22:00".into();
+        s.quiet_end = "08:00".into();
+        assert!(is_in_quiet_hours(&s, NaiveTime::from_hms_opt(23, 30, 0).unwrap()));
+        assert!(is_in_quiet_hours(&s, NaiveTime::from_hms_opt(7, 59, 0).unwrap()));
+        assert!(!is_in_quiet_hours(&s, NaiveTime::from_hms_opt(8, 0, 0).unwrap()));
+        assert!(!is_in_quiet_hours(&s, NaiveTime::from_hms_opt(14, 0, 0).unwrap()));
+
+        s.quiet_start = "13:00".into();
+        s.quiet_end = "15:00".into();
+        assert!(is_in_quiet_hours(&s, NaiveTime::from_hms_opt(13, 30, 0).unwrap()));
+        assert!(!is_in_quiet_hours(&s, NaiveTime::from_hms_opt(15, 0, 0).unwrap()));
+    }
 
     #[test]
     fn daily_check_in_catches_up_once_and_ignores_clock_rollback() {

@@ -1,7 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { formatBackendError, isTauriRuntime } from "../api/bots";
+import {
+  dismissReminder,
+  formatBackendError,
+  isTauriRuntime,
+  snoozeReminder,
+  updateReminder,
+} from "../api/bots";
+import {
+  computeSnoozeUntil,
+  formatLocalDateTime,
+  fromDatetimeLocalValue,
+  sourceRefDestination,
+  toDatetimeLocalValue,
+} from "../lib/proactiveHelpers";
 import type {
   BotRoutineStatus,
   BotSummary,
@@ -10,14 +23,16 @@ import type {
   ProposalOutcomeStatus,
   ProposedAction,
   QueuedApproval,
+  Reminder,
   ToolApprovalRequest,
 } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
-import { AlertTriangle, Check, ChevronRight, Inbox as InboxIcon, MessageSquare, RotateCcw, ShieldCheck } from "./icons";
+import { AlertTriangle, Check, ChevronRight, Clock, Inbox as InboxIcon, MessageSquare, RotateCcw, ShieldCheck } from "./icons";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/chatcn/popover";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { GmailDraftReview, type GmailDraft } from "./GmailDraftReview";
 
@@ -41,6 +56,9 @@ type InitiativeProposal = {
   signal_revision?: string | null;
   outcome?: ProposalOutcome | null;
   created_at?: string | null;
+  source_label?: string | null;
+  source_ref?: string | null;
+  reason?: string | null;
 };
 type InitiativeState = {
   summary: string;
@@ -49,17 +67,18 @@ type InitiativeState = {
   muted: string[];
   updated_at?: string | null;
 };
-type InitiativeAction = "approve" | "approve_edited" | "dismiss" | "mute" | "unmute" | "done";
+type InitiativeAction = "approve" | "approve_edited" | "dismiss" | "mute" | "unmute" | "done" | "snooze";
 type Inbox = {
   briefs: [string, Brief][];
   gmail_drafts: [string, GmailDraft][];
   gmail_issues: [string, string][];
   github_review: { bot_id: string; repo: string; number: number; title: string } | null;
   initiatives?: [string, InitiativeState][];
+  reminders?: Reminder[];
   unavailable: string[];
   any_enabled?: boolean;
 };
-type Destination = "review" | "chat" | "routines";
+type Destination = "review" | "chat" | "routines" | "memory";
 type Props = {
   bots: BotSummary[];
   queued: QueuedApproval[];
@@ -330,7 +349,10 @@ function ProposalReview({
     }
   }
 
-  async function decide(action: Extract<InitiativeAction, "approve" | "approve_edited" | "dismiss" | "mute">) {
+  async function decide(
+    action: Extract<InitiativeAction, "approve" | "approve_edited" | "dismiss" | "mute" | "snooze" | "done">,
+    overrideText?: string,
+  ) {
     setPending(true);
     setError("");
     try {
@@ -338,7 +360,12 @@ function ProposalReview({
         bot,
         key: currentItem.key,
         action,
-        text: action === "approve" || action === "approve_edited" ? text.trim() : "",
+        text:
+          overrideText !== undefined
+            ? overrideText
+            : action === "approve" || action === "approve_edited"
+              ? text.trim()
+              : "",
         expectedDigest: currentItem.payload_digest_sha256 ?? null,
       });
       onDecided();
@@ -445,7 +472,36 @@ function ProposalReview({
           </div>
         )}
 
+        {(currentItem.source_label || currentItem.reason) && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[12px]"
+            style={{ background: "var(--bg-sidebar)", color: "var(--text-secondary)" }}
+          >
+            <span>
+              {currentItem.source_label ? <strong style={{ color: "var(--text-primary)" }}>{currentItem.source_label}</strong> : null}
+              {currentItem.source_label && currentItem.reason ? " · " : ""}
+              {currentItem.reason ?? ""}
+            </span>
+          </div>
+        )}
+
         <DialogFooter className="flex-wrap">
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={pending || savingEdit}
+            onClick={() => void decide("snooze", computeSnoozeUntil("2h"))}
+          >
+            Snooze 2h
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={pending || savingEdit}
+            onClick={() => void decide("done", "")}
+          >
+            Done
+          </Button>
           {currentItem.topic.trim() && (
             <Button
               type="button"
@@ -495,6 +551,9 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
   const [seen, setSeen] = useState<string>(readStoredLastSeen);
   const [review, setReview] = useState<[string, GmailDraft]>();
   const [proposalReview, setProposalReview] = useState<{ bot: string; item: InitiativeProposal }>();
+  const [editingReminder, setEditingReminder] = useState<Reminder | null>(null);
+  const [editRemTitle, setEditRemTitle] = useState("");
+  const [editRemLocal, setEditRemLocal] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const requestRef = useRef(0);
@@ -544,7 +603,8 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
   async function decideInline(
     bot: string,
     key: string,
-    action: Extract<InitiativeAction, "unmute" | "done">,
+    action: Extract<InitiativeAction, "unmute" | "done" | "snooze">,
+    text = "",
   ) {
     const id = `${action}:${bot}:${key}`;
     setBusyKey(id);
@@ -554,14 +614,77 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
         bot,
         key,
         action,
-        text: "",
+        text,
         expectedDigest: null,
       });
+      if (action === "snooze") {
+        onNotify?.("info", "Snoozed for 2 hours.");
+      } else if (action === "done") {
+        onNotify?.("success", "Marked done — won't nudge again.");
+      }
       refresh();
     } catch (err) {
       const msg = formatBackendError(err);
       setError(msg);
       onNotify?.("error", msg);
+    } finally {
+      setBusyKey((current) => (current === id ? null : current));
+    }
+  }
+
+  async function handleReminderAction(
+    rem: Reminder,
+    kind: "snooze_15m" | "snooze_1h" | "snooze_tomorrow" | "dismiss",
+  ) {
+    const id = `rem:${kind}:${rem.id}`;
+    setBusyKey(id);
+    setError("");
+    try {
+      if (kind === "dismiss") {
+        await dismissReminder({ bot: rem.bot_id, id: rem.id, status: "dismissed" });
+        onNotify?.("info", "Reminder dismissed.");
+      } else {
+        const preset =
+          kind === "snooze_15m" ? "15m" : kind === "snooze_1h" ? "1h" : "tomorrow_9am";
+        await snoozeReminder({
+          bot: rem.bot_id,
+          id: rem.id,
+          until: computeSnoozeUntil(preset),
+        });
+        onNotify?.("info", "Reminder snoozed.");
+      }
+      refresh();
+    } catch (err) {
+      const msg = formatBackendError(err);
+      setError(msg);
+      onNotify?.("error", msg);
+    } finally {
+      setBusyKey((current) => (current === id ? null : current));
+    }
+  }
+
+  async function saveReminderEdit() {
+    if (!editingReminder) return;
+    const iso = fromDatetimeLocalValue(editRemLocal);
+    if (!editRemTitle.trim() || !iso) {
+      setError("Enter reminder text and a valid date/time.");
+      return;
+    }
+    const id = `rem:edit:${editingReminder.id}`;
+    setBusyKey(id);
+    setError("");
+    try {
+      await updateReminder({
+        bot: editingReminder.bot_id,
+        id: editingReminder.id,
+        title: editRemTitle.trim(),
+        dueAt: iso,
+      });
+      setEditingReminder(null);
+      onNotify?.("success", "Reminder updated.");
+      refresh();
+    } catch (err) {
+      setError(formatBackendError(err));
     } finally {
       setBusyKey((current) => (current === id ? null : current));
     }
@@ -603,9 +726,11 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
     }),
   ).sort((a, b) => Number(b.failed) - Number(a.failed)
     || (b.run.last_completed_at ?? "").localeCompare(a.run.last_completed_at ?? ""));
+  const reminders = inbox?.reminders ?? [];
   const count = currentApprovals.length + Number(Boolean(github))
     + (inbox?.gmail_drafts.length ?? 0) + (inbox?.gmail_issues.length ?? 0)
-    + initiativeProposals.length;
+    + initiativeProposals.length
+    + reminders.filter((r) => r.status === "delivered").length;
   const hasNew = !open && isNewerTimestamp(latest, seen);
   const hasInitiatives = initiativeBriefs.length > 0 || initiativeAccepted.length > 0 || initiativeMuted.length > 0;
 
@@ -680,20 +805,153 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
               ))}
               {initiativeProposals.map(({ bot, item }) => {
                 const src = formatSourceLabel(item.topic);
+                const dest = sourceRefDestination(item.source_ref);
                 return (
-                  <Row key={`proposal:${bot}:${item.key}`}
-                    title={item.title || "Proposal"}
-                    detail={`${botName(bot)} · ${describeAction(item.action)}`}
-                    badge={
-                      <>
-                        {src && <SourceBadge topic={item.topic} />}
-                        <OutcomeBadge outcome={item.outcome} />
-                      </>
-                    }
-                    avatar={botInfo(bot)}
-                    onClick={() => setProposalReview({ bot, item })} />
+                  <li key={`proposal:${bot}:${item.key}`} className="proactive-inbox__card">
+                    <div className="proactive-inbox__card-head">
+                      <button
+                        type="button"
+                        className="appearance-none border-0 bg-transparent p-0 text-left flex items-center gap-2 min-w-0 flex-1 cursor-pointer"
+                        onClick={() => setProposalReview({ bot, item })}
+                      >
+                        <BotAvatar avatarId={botInfo(bot).avatarId} name={botInfo(bot).name} size="xs" animated={false} decorative />
+                        <div className="proactive-inbox__card-meta min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <strong className="truncate">{item.title || "Proposal"}</strong>
+                            {src && <SourceBadge topic={item.topic} />}
+                            <OutcomeBadge outcome={item.outcome} />
+                          </div>
+                          <small>
+                            {botName(bot)} · {item.reason || describeAction(item.action)}
+                          </small>
+                        </div>
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={busyKey === `snooze:${bot}:${item.key}`}
+                          onClick={() => void decideInline(bot, item.key, "snooze", computeSnoozeUntil("2h"))}
+                        >
+                          Snooze
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          disabled={busyKey === `done:${bot}:${item.key}`}
+                          onClick={() => void decideInline(bot, item.key, "done")}
+                        >
+                          Done
+                        </Button>
+                      </div>
+                    </div>
+                    {item.source_label && (
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        <PopoverClose asChild>
+                          <button
+                            type="button"
+                            className="appearance-none border-0 bg-transparent p-0 underline cursor-pointer text-[var(--text-secondary)]"
+                            onClick={() => onOpen(bot, dest)}
+                          >
+                            Source: {item.source_label}
+                          </button>
+                        </PopoverClose>
+                        <button
+                          type="button"
+                          className="appearance-none border-0 bg-transparent p-0 cursor-pointer text-[var(--text-secondary)]"
+                          onClick={() => setProposalReview({ bot, item })}
+                        >
+                          Review
+                        </button>
+                      </div>
+                    )}
+                  </li>
                 );
               })}
+            </ul>
+          </section>}
+          {reminders.length > 0 && <section aria-label="Reminders">
+            <h3>Reminders</h3>
+            <ul className="proactive-inbox__list">
+              {reminders.map((rem) => (
+                <li key={`rem:${rem.id}`} className="proactive-inbox__card">
+                  <div className="proactive-inbox__card-head">
+                    <div className="proactive-inbox__card-brand min-w-0">
+                      <Clock size={14} aria-hidden="true" />
+                      <div className="proactive-inbox__card-meta min-w-0">
+                        <strong className="truncate">{rem.title}</strong>
+                        <small>
+                          {botName(rem.bot_id)} · {formatLocalDateTime(rem.due_at)} ({rem.timezone_label})
+                          {rem.status === "delivered" ? " · Due" : rem.status === "snoozed" ? " · Snoozed" : ""}
+                        </small>
+                      </div>
+                    </div>
+                    <PopoverClose asChild>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => onOpen(rem.bot_id, "chat")}
+                      >
+                        Chat
+                      </Button>
+                    </PopoverClose>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => void handleReminderAction(rem, "snooze_15m")}
+                    >
+                      +15m
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => void handleReminderAction(rem, "snooze_1h")}
+                    >
+                      +1h
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => void handleReminderAction(rem, "snooze_tomorrow")}
+                    >
+                      Tomorrow
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => {
+                        setEditingReminder(rem);
+                        setEditRemTitle(rem.title);
+                        setEditRemLocal(toDatetimeLocalValue(rem.due_at));
+                      }}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => void handleReminderAction(rem, "dismiss")}
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
+                </li>
+              ))}
             </ul>
           </section>}
           {initiativeBriefs.length > 0 && <section aria-label="Teammate briefs">
@@ -808,7 +1066,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
               })}
             </ul>
           </section>}
-          {inbox && !count && !hasInitiatives && !inbox.briefs.length && !recent.length && !inbox.unavailable.length && (
+          {inbox && !count && !hasInitiatives && !reminders.length && !inbox.briefs.length && !recent.length && !inbox.unavailable.length && (
             <div className="proactive-inbox__empty">
               <InboxIcon size={18} aria-hidden="true" />
               <p>
@@ -820,6 +1078,48 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
           )}
         </div>
       </PopoverContent>
+      {editingReminder && (
+        <Dialog open onOpenChange={(isOpen) => !isOpen && setEditingReminder(null)}>
+          <DialogContent className="sm:max-w-[420px]">
+            <DialogHeader>
+              <DialogTitle>Edit reminder</DialogTitle>
+              <DialogDescription>
+                Update the reminder text and exact local date and time.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                  Reminder
+                </span>
+                <Input
+                  value={editRemTitle}
+                  onChange={(e) => setEditRemTitle(e.target.value)}
+                  placeholder="What should I remind you about?"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                  Local date &amp; time
+                </span>
+                <Input
+                  type="datetime-local"
+                  value={editRemLocal}
+                  onChange={(e) => setEditRemLocal(e.target.value)}
+                />
+              </label>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={() => setEditingReminder(null)}>
+                Cancel
+              </Button>
+              <Button type="button" disabled={Boolean(busyKey)} onClick={() => void saveReminderEdit()}>
+                Save reminder
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
       {review && (
         <GmailDraftReview
           bot={review[0]}

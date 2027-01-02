@@ -908,3 +908,55 @@ export interface ExtensionBridgeStatus {
   error: string | null;
   latest_tab: SharedBrowserTab | null;
 }
+
+export type ReminderStatus =
+  | "scheduled"
+  | "delivered"
+  | "snoozed"
+  | "dismissed"
+  | "done";
+
+export interface Reminder {
+  id: string;
+  bot_id: string;
+  title: string;
+  due_at: string;
+  timezone_label: string;
+  status: ReminderStatus;
+  created_at: string;
+  delivered_at?: string | null;
+  snoozed_until?: string | null;
+  source_message_id?: string | null;
+  delivery_message_id?: string | null;
+}
+
+export interface ReminderCandidate {
+  due_at: string;
+  local_date: string;
+  local_time: string;
+  timezone: string;
+  label: string;
+}
+
+export type ReminderParseResult =
+  | { kind: "none" }
+  | { kind: "resolved"; title: string; candidate: ReminderCandidate }
+  | { kind: "ambiguous"; title: string; question: string; options: ReminderCandidate[] };
+
+export interface ProactiveCheckInSettings {
+  enabled: boolean;
+  local_time: string;
+  initiative?: boolean;
+  initiative_paused?: boolean;
+  quiet_hours_enabled?: boolean;
+  quiet_start?: string;
+  quiet_end?: string;
+  max_nudges_per_day?: number;
+}
+
+export interface WatchedSource {
+  id: string;
+  label: string;
+  status: "active" | "off" | "privacy_blocked";
+  detail: string;
+}

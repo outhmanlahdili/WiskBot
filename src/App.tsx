@@ -902,6 +902,26 @@ export function App() {
         return;
       }
       unlisteners.push(uExt);
+
+      const uHist = await listen<string>("bot-history-updated", (event) => {
+        if (!active) return;
+        const updatedBotId = event.payload;
+        if (!updatedBotId) return;
+        const epoch = historyEpochByBotRef.current[updatedBotId];
+        void loadChatHistory(updatedBotId)
+          .then((history) => {
+            if (!active) return;
+            if (epoch === historyEpochByBotRef.current[updatedBotId]) {
+              setMessagesByBot((prev) => ({ ...prev, [updatedBotId]: history }));
+            }
+          })
+          .catch(() => {});
+      });
+      if (!active) {
+        uHist();
+        return;
+      }
+      unlisteners.push(uHist);
     }
 
     void subscribe();
@@ -992,7 +1012,7 @@ export function App() {
     handleRequestSelectBot(botId);
   }
 
-  function openInboxItem(botId: string, destination: "review" | "chat" | "routines") {
+  function openInboxItem(botId: string, destination: "review" | "chat" | "routines" | "memory") {
     const room = rooms.find((r) => "room:" + r.id === botId);
     if (room) {
       setReviewRequest({ botId });
@@ -1000,6 +1020,11 @@ export function App() {
     } else if (destination === "routines") {
       setReviewRequest({ botId, routines: true });
       setInspectorOpen(true);
+      handleRequestSelectBot(botId);
+    } else if (destination === "memory") {
+      setInspectorTab("memory");
+      setInspectorOpen(true);
+      window.localStorage.setItem("wiskbot-inspector", "open");
       handleRequestSelectBot(botId);
     } else reviewBot(botId);
   }

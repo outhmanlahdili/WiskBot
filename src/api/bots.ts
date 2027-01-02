@@ -32,7 +32,10 @@ import type {
   CloudModelVerificationResult,
   ProviderSettingsSummary,
   QueuedApproval,
+  Reminder,
+  ReminderParseResult,
   Room,
+  WatchedSource,
   ResolveQueuedApprovalResponse,
   ResolveSyncConflictResponse,
   SandboxExportResponse,
@@ -741,4 +744,68 @@ export function rotateExtensionBridgeToken(): Promise<string> {
 
 export function clearSharedBrowserTab(): Promise<void> {
   return invoke<void>("clear_shared_browser_tab");
+}
+
+export function parseChatReminder(text: string): Promise<ReminderParseResult> {
+  return invoke<ReminderParseResult>("parse_chat_reminder", { text });
+}
+
+export function listReminders(bot?: string | null): Promise<Reminder[]> {
+  return invoke<Reminder[]>("list_reminders", { bot: bot ?? null });
+}
+
+export function createReminder(params: {
+  bot: string;
+  title: string;
+  dueAt: string;
+  sourceMessageId?: string | null;
+}): Promise<Reminder> {
+  return invoke<Reminder>("create_reminder", {
+    bot: params.bot,
+    title: params.title,
+    dueAt: params.dueAt,
+    sourceMessageId: params.sourceMessageId ?? null,
+  });
+}
+
+export function updateReminder(params: {
+  bot: string;
+  id: string;
+  title: string;
+  dueAt: string;
+}): Promise<Reminder> {
+  return invoke<Reminder>("update_reminder", {
+    bot: params.bot,
+    id: params.id,
+    title: params.title,
+    dueAt: params.dueAt,
+  });
+}
+
+export function snoozeReminder(params: {
+  bot: string;
+  id: string;
+  until: string;
+}): Promise<Reminder> {
+  return invoke<Reminder>("snooze_reminder", {
+    bot: params.bot,
+    id: params.id,
+    until: params.until,
+  });
+}
+
+export function dismissReminder(params: {
+  bot: string;
+  id: string;
+  status?: "dismissed" | "done";
+}): Promise<Reminder> {
+  return invoke<Reminder>("dismiss_reminder", {
+    bot: params.bot,
+    id: params.id,
+    status: params.status ?? "dismissed",
+  });
+}
+
+export function getProactiveSources(bot: string): Promise<WatchedSource[]> {
+  return invoke<WatchedSource[]>("get_proactive_sources", { bot });
 }

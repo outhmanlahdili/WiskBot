@@ -87,7 +87,9 @@ import { RoomHandoff } from "./RoomHandoff";
 import { ApprovalCard } from "./ApprovalCard";
 import { GitHubWorkflow } from "./GitHubWorkflow";
 import { listen } from "@tauri-apps/api/event";
-import { desktopStatus, isTauriRuntime } from "../api/bots";
+import { desktopStatus, isTauriRuntime, parseChatReminder } from "../api/bots";
+import type { ReminderParseResult } from "../types/bot";
+import { ActiveRemindersBar, ReminderConfirmCard } from "./ChatReminderControls";
 import { DesktopPreviewPanel } from "./DesktopPreviewPanel";
 import { BrowserControls } from "./BrowserControls";
 import type { MoodFor } from "./bot-avatar/moods";
@@ -711,6 +713,11 @@ export function CenterWorkspace({
 }: CenterWorkspaceProps) {
   const [draftByBot, setDraftByBot] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
+  const [pendingReminder, setPendingReminder] = useState<{
+    botId: string;
+    originalText: string;
+    parsed: Exclude<ReminderParseResult, { kind: "none" }>;
+  } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [editingCustomModel, setEditingCustomModel] = useState(false);
@@ -961,9 +968,30 @@ export function CenterWorkspace({
     void submitMessageRef.current(prompt, false);
   }, []);
 
-  async function submitMessage(text: string, fromDraft: boolean) {
+  async function submitMessage(text: string, fromDraft: boolean, bypassReminderParse = false) {
     const trimmed = text.trim();
     if (!trimmed || (!room && !bot?.config) || isStreaming || sending) return;
+    if (!bypassReminderParse && !room && bot && isTauriRuntime()) {
+      const lower = trimmed.toLowerCase();
+      if (
+        lower.startsWith("remind me ") ||
+        lower.startsWith("set a reminder ") ||
+        lower.startsWith("set reminder ") ||
+        lower.startsWith("create a reminder ") ||
+        lower.startsWith("reminder: ")
+      ) {
+        try {
+          const parsed = await parseChatReminder(trimmed);
+          if (parsed.kind !== "none") {
+            setPendingReminder({ botId: bot.id, originalText: trimmed, parsed });
+            return;
+          }
+        } catch {
+          // Fall through to normal chat if local parser is unavailable.
+        }
+      }
+    }
+    setPendingReminder(null);
     setSending(true);
     setSendPulse((n) => n + 1);
     setModelPopoverOpen(false);
@@ -2106,6 +2134,27 @@ export function CenterWorkspace({
               </button>
             )}
           </div>
+        )}
+        {!room && bot && (
+          <>
+            {pendingReminder?.botId === bot.id && (
+              <ReminderConfirmCard
+                botId={bot.id}
+                originalText={pendingReminder.originalText}
+                parsed={pendingReminder.parsed}
+                onSaved={() => {
+                  setPendingReminder(null);
+                  setCurrentDraft("");
+                }}
+                onCancel={() => setPendingReminder(null)}
+                onSendAsChat={(text) => {
+                  setPendingReminder(null);
+                  void submitMessage(text, true, true);
+                }}
+              />
+            )}
+            <ActiveRemindersBar botId={bot.id} />
+          </>
         )}
         {!room && bot && (
           <BrowserControls

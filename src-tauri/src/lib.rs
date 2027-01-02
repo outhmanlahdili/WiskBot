@@ -13,6 +13,7 @@ mod local_inference;
 mod notion;
 mod open_loops;
 mod proactive;
+mod reminders;
 mod sandbox;
 mod secrets;
 mod tray;
@@ -263,6 +264,13 @@ pub fn run() {
             proactive::save_check_in,
             proactive::check_in_now,
             proactive::get_proactive_inbox,
+            proactive::get_proactive_sources,
+            reminders::parse_chat_reminder,
+            reminders::list_reminders,
+            reminders::create_reminder,
+            reminders::update_reminder,
+            reminders::snooze_reminder,
+            reminders::dismiss_reminder,
             initiative::initiative_edit_proposal,
             initiative::initiative_decide,
             folder_watcher::folder_watch_status,

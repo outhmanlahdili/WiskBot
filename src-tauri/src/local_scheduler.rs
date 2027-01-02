@@ -19,6 +19,7 @@ pub fn start(
     wake: Arc<tokio::sync::Notify>,
 ) -> Arc<Scheduler> {
     let events = app.clone();
+    let cb_store = store.clone();
     let scheduler = Scheduler::new(
         store,
         data_dir,
@@ -26,7 +27,36 @@ pub fn start(
         |provider| crate::secrets::resolve_provider_secret(provider).map(|(key, _)| key),
         move |bot, status| {
             let _ = events.emit("routine-state-changed", bot);
-            crate::tray::notify(&events, status);
+            if matches!(status, Status::Failed | Status::Interrupted) {
+                // Derive the canonical failure key so initiative::poll cannot fire a duplicate notification.
+                let event_key = cb_store
+                    .lock()
+                    .ok()
+                    .and_then(|s| {
+                        let cfg = s.get_bot(bot).ok()?.config?;
+                        let st = s.routine_state(&cfg).ok()?;
+                        let (rid, run) = st
+                            .routines
+                            .iter()
+                            .filter(|(_, p)| matches!(p.status, Status::Failed | Status::Interrupted))
+                            .max_by_key(|(_, p)| p.last_attempt_at)?;
+                        let stamp = run.last_attempt_at.map(|t| t.timestamp()).unwrap_or(0);
+                        Some(format!("routine_fail:{bot}:{rid}:{stamp}"))
+                    })
+                    .unwrap_or_else(|| format!("routine_fail:{bot}:latest"));
+                crate::tray::notify_once(
+                    &events,
+                    &event_key,
+                    "A scheduled routine failed. Open WiskBot to review the diagnosis and next step.",
+                );
+                let poll_app = events.clone();
+                let bot_id = bot.to_string();
+                tauri::async_runtime::spawn(async move {
+                    crate::initiative::poll(&poll_app, &[bot_id]).await;
+                });
+            } else {
+                crate::tray::notify(&events, status);
+            }
         },
     );
     let wf_events = app.clone();
@@ -74,6 +104,7 @@ pub fn start(
                 eprintln!("Local schedule check failed: {e}");
             }
             crate::folder_watcher::poll(&app, &host).await;
+            crate::reminders::poll(&app).await;
             crate::proactive::poll(&app).await;
         }
     });

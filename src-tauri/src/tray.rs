@@ -1,10 +1,13 @@
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use tauri::{Emitter, Manager};
 use tokio::sync::Notify;
 use wiskbot_core::{run_state::Status, CoreError, ErrorPayload};
+
+const MAX_NOTIFIED_KEYS: usize = 256;
 
 #[cfg(windows)]
 mod preferences;
@@ -18,6 +21,22 @@ pub struct Desktop {
     ready: AtomicBool,
     close_to_tray: AtomicBool,
     notifications: AtomicBool,
+    notified_keys: Mutex<VecDeque<String>>,
+}
+
+pub(crate) fn should_notify_once(seen: &mut VecDeque<String>, event_key: &str) -> bool {
+    let key = event_key.trim();
+    if key.is_empty() {
+        return true;
+    }
+    if seen.iter().any(|existing| existing == key) {
+        return false;
+    }
+    seen.push_back(key.to_string());
+    while seen.len() > MAX_NOTIFIED_KEYS {
+        seen.pop_front();
+    }
+    true
 }
 
 #[derive(serde::Serialize)]
@@ -143,6 +162,29 @@ pub fn notify_text(app: &tauri::AppHandle, text: &'static str) {
     let _ = (app, text);
 }
 
+pub fn notify_once(app: &tauri::AppHandle, event_key: &str, text: &str) {
+    let Some(state) = app.try_state::<Desktop>() else {
+        return;
+    };
+    let should_send = state
+        .notified_keys
+        .lock()
+        .map(|mut seen| should_notify_once(&mut seen, event_key))
+        .unwrap_or(false);
+    if !should_send {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        if state.ready.load(Ordering::Relaxed) && state.notifications.load(Ordering::Relaxed) {
+            let owned = text.to_string();
+            let _ = app.run_on_main_thread(move || windows::notify(&owned));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, text);
+}
+
 pub fn notify_hidden_chat(app: &tauri::AppHandle, status: Status) {
     if app
         .get_webview_window("main")
@@ -174,5 +216,19 @@ mod tests {
         ] {
             assert!(notification(status).is_some());
         }
+    }
+
+    #[test]
+    fn notify_once_deduplicates_same_event_key_and_allows_distinct_events() {
+        let mut seen = VecDeque::new();
+        assert!(should_notify_once(&mut seen, "reminder:r1"));
+        assert!(!should_notify_once(&mut seen, "reminder:r1"));
+        assert!(should_notify_once(&mut seen, "routine_fail:wisk:daily:100"));
+        assert!(!should_notify_once(&mut seen, "routine_fail:wisk:daily:100"));
+        assert!(should_notify_once(&mut seen, "routine_fail:wisk:daily:200"));
+        for i in 0..MAX_NOTIFIED_KEYS + 5 {
+            assert!(should_notify_once(&mut seen, &format!("evt:{i}")));
+        }
+        assert!(seen.len() <= MAX_NOTIFIED_KEYS);
     }
 }
