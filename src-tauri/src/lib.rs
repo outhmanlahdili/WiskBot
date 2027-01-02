@@ -216,6 +216,7 @@ pub fn run() {
             commands::delete_custom_provider,
             commands::delete_provider_api_key,
             commands::check_provider_health,
+            commands::verify_cloud_model,
             commands::tavily_key_status,
             commands::tavily_key_save,
             commands::tavily_key_clear,

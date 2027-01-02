@@ -81,11 +81,12 @@ pub use providers::{
     api_format_for_provider, builtin_provider_spec, category_for_provider,
     check_provider_health, check_provider_health_with_options, curated_models_for_provider,
     default_base_url_for_provider, default_model_for_provider, display_name_for_provider,
-    env_api_key_for_provider, is_builtin_provider, official_host_for_provider,
-    provider_env_vars, provider_requires_api_key, resolve_and_validate_provider_url, stream_chat,
-    stream_chat_turn, stream_chat_with_events, BuiltinProviderSpec, ProviderApiFormat,
-    ProviderCategory, ProviderHealth, ProviderImage, ProviderMessage, ProviderRequestConfig,
-    StreamDelta, StreamResult, KNOWN_PROVIDERS,
+    env_api_key_for_provider, is_builtin_provider, is_model_unavailable_chat_error,
+    official_host_for_provider, provider_env_vars, provider_requires_api_key,
+    resolve_and_validate_provider_url, stream_chat, stream_chat_turn, stream_chat_with_events,
+    verify_chat_model_candidates, BuiltinProviderSpec, CloudModelVerificationResult,
+    ProviderApiFormat, ProviderCategory, ProviderHealth, ProviderImage, ProviderMessage,
+    ProviderRequestConfig, StreamDelta, StreamResult, KNOWN_PROVIDERS, MAX_ONBOARDING_MODEL_PROBES,
 };
 pub use routing::{
     classify_route_transport, is_loopback_endpoint, resolve_bot_effective_routing,

@@ -1300,6 +1300,200 @@ pub async fn check_provider_health_with_options(
     }
 }
 
+pub const MAX_ONBOARDING_MODEL_PROBES: usize = 4;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CloudModelVerificationResult {
+    pub verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_model: Option<String>,
+    pub attempted_models: Vec<String>,
+    pub unavailable_models: Vec<String>,
+    pub status_message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_hint: Option<String>,
+}
+
+/// Returns true when a chat error indicates the specific model ID is missing or unsupported
+/// for text generation (as opposed to an auth, rate-limit, timeout, or network failure).
+pub fn is_model_unavailable_chat_error(err: &CoreError) -> bool {
+    let CoreError::Provider { message, .. } = err else {
+        return false;
+    };
+    let lower = message.to_ascii_lowercase();
+    lower.contains("http 404")
+        || lower.contains("404 not found")
+        || lower.contains("model not found")
+        || lower.contains("does not exist")
+        || lower.contains("is not found for api version")
+        || lower.contains("not supported for generatecontent")
+        || lower.contains("model unavailable")
+        || (lower.contains("404") && lower.contains("model"))
+}
+
+fn classify_probe_error(err: &CoreError) -> (ProviderErrorKind, String) {
+    let msg = err.to_string();
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("401") || lower.contains("403") || lower.contains("api key") || lower.contains("unauthorized") {
+        (
+            ProviderErrorKind::InvalidKey,
+            "Check that your API key is valid, active, and allowed to run chat completions.".to_string(),
+        )
+    } else if lower.contains("429") || lower.contains("rate limit") || lower.contains("quota") {
+        (
+            ProviderErrorKind::RateLimited,
+            "Wait a moment and retry, or choose another model or provider with available quota.".to_string(),
+        )
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        (
+            ProviderErrorKind::Timeout,
+            "Check your connection and retry, or choose another model.".to_string(),
+        )
+    } else if is_model_unavailable_chat_error(err) {
+        (
+            ProviderErrorKind::ModelUnavailable,
+            "Choose another model from the list or switch providers.".to_string(),
+        )
+    } else {
+        (
+            ProviderErrorKind::NetworkFailure,
+            "Check your internet connection and provider status, then retry.".to_string(),
+        )
+    }
+}
+
+/// Probes up to `MAX_ONBOARDING_MODEL_PROBES` candidate models in order using the real `stream_chat`
+/// adapter and a minimal prompt. Advances only on model-unavailable (404) errors; stops immediately
+/// on auth, quota/rate-limit, timeout, or network errors so retries stay strictly bounded.
+pub async fn verify_chat_model_candidates(
+    provider: &str,
+    api_format: Option<ProviderApiFormat>,
+    base_url: Option<&str>,
+    api_key: Option<&str>,
+    requires_api_key: Option<bool>,
+    candidates: &[String],
+) -> Result<CloudModelVerificationResult, CoreError> {
+    let mut unique: Vec<String> = Vec::new();
+    for raw in candidates {
+        let model = raw.trim();
+        if model.is_empty() || unique.iter().any(|existing| existing == model) {
+            continue;
+        }
+        unique.push(model.to_string());
+        if unique.len() >= MAX_ONBOARDING_MODEL_PROBES {
+            break;
+        }
+    }
+    if unique.is_empty() {
+        return Ok(CloudModelVerificationResult {
+            verified: false,
+            verified_model: None,
+            attempted_models: Vec::new(),
+            unavailable_models: Vec::new(),
+            status_message: "No candidate models were returned by the provider.".to_string(),
+            error_kind: Some(ProviderErrorKind::NoModels),
+            recovery_hint: Some("Check your provider account or choose a different provider.".to_string()),
+        });
+    }
+
+    let probe_messages = [ProviderMessage::text(ChatRole::User, "Reply with OK.".to_string())];
+    let mut attempted_models = Vec::new();
+    let mut unavailable_models = Vec::new();
+    let mut last_unavailable_msg: Option<String> = None;
+
+    for model in unique {
+        let req_cfg = ProviderRequestConfig {
+            provider: provider.to_string(),
+            api_format,
+            requires_api_key,
+            model_id: model.clone(),
+            base_url: base_url.map(str::to_string),
+            api_key: api_key.map(str::to_string),
+            temperature: 0.0,
+            reasoning_effort: ReasoningEffort::Off,
+        };
+        attempted_models.push(model.clone());
+        let cancel = CancellationToken::new();
+        let probe_res = tokio::time::timeout(
+            Duration::from_secs(15),
+            stream_chat(&req_cfg, &probe_messages, cancel, |_| {}),
+        )
+        .await;
+
+        match probe_res {
+            Ok(Ok(reply)) if !reply.trim().is_empty() => {
+                let status_message = if unavailable_models.is_empty() {
+                    format!("Verified '{model}' with a minimal chat check.")
+                } else {
+                    format!(
+                        "Verified '{model}' (skipped unavailable: {}).",
+                        unavailable_models.join(", ")
+                    )
+                };
+                return Ok(CloudModelVerificationResult {
+                    verified: true,
+                    verified_model: Some(model),
+                    attempted_models,
+                    unavailable_models,
+                    status_message,
+                    error_kind: None,
+                    recovery_hint: None,
+                });
+            }
+            Ok(Ok(_)) => {
+                unavailable_models.push(model.clone());
+                last_unavailable_msg = Some(format!("'{model}' returned an empty response."));
+            }
+            Ok(Err(err)) if is_model_unavailable_chat_error(&err) => {
+                unavailable_models.push(model.clone());
+                last_unavailable_msg = Some(format!("'{model}' is unavailable for chat ({err})."));
+            }
+            Ok(Err(err)) => {
+                let (kind, hint) = classify_probe_error(&err);
+                return Ok(CloudModelVerificationResult {
+                    verified: false,
+                    verified_model: None,
+                    attempted_models,
+                    unavailable_models,
+                    status_message: err.to_string(),
+                    error_kind: Some(kind),
+                    recovery_hint: Some(hint),
+                });
+            }
+            Err(_) => {
+                return Ok(CloudModelVerificationResult {
+                    verified: false,
+                    verified_model: None,
+                    attempted_models,
+                    unavailable_models,
+                    status_message: format!("Verification request for '{model}' timed out."),
+                    error_kind: Some(ProviderErrorKind::Timeout),
+                    recovery_hint: Some(
+                        "Check your internet connection and retry, or select another model.".to_string(),
+                    ),
+                });
+            }
+        }
+    }
+
+    Ok(CloudModelVerificationResult {
+        verified: false,
+        verified_model: None,
+        attempted_models,
+        unavailable_models: unavailable_models.clone(),
+        status_message: last_unavailable_msg.unwrap_or_else(|| {
+            "None of the tested models answered a minimal chat request.".to_string()
+        }),
+        error_kind: Some(ProviderErrorKind::ModelUnavailable),
+        recovery_hint: Some(
+            "Select another model from the dropdown and click Verify model, or switch providers."
+                .to_string(),
+        ),
+    })
+}
+
 /// Streams a chat completion from the configured provider, invoking `on_chunk` for each text delta.
 /// Returns the accumulated assistant text.
 pub async fn stream_chat<F>(
@@ -3509,5 +3703,120 @@ mod tests {
             crate::ModelSettings::tool_support_estimate("ollama", "tiny-custom-model:1b"),
             "unverified"
         );
+    }
+
+    #[tokio::test]
+    async fn verify_chat_model_candidates_skips_404_bounds_retries_and_stops_on_auth() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let spawn_mock = |routes: Vec<(&'static str, &'static str, &'static str)>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            let seen_bg = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                for _ in 0..8 {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    seen_bg.lock().unwrap().push(req.clone());
+                    let mut matched = None;
+                    for (needle, status, body) in &routes {
+                        if req.contains(needle) {
+                            matched = Some((*status, *body));
+                            break;
+                        }
+                    }
+                    let (status, body) = matched.unwrap_or((
+                        "404 Not Found",
+                        r#"{"error":{"message":"model not found"}}"#,
+                    ));
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            });
+            (format!("http://{addr}/v1"), seen)
+        };
+
+        // 1. First model returns 404 on chat; second listed model succeeds.
+        let ok_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
+        let (base_url, _) = spawn_mock(vec![
+            (
+                "\"model\":\"broken-preview\"",
+                "404 Not Found",
+                r#"{"error":{"message":"models/broken-preview is not found"}}"#,
+            ),
+            ("\"model\":\"working-flash\"", "200 OK", ok_sse),
+        ]);
+        let res = verify_chat_model_candidates(
+            "custom_mock",
+            Some(ProviderApiFormat::Openai),
+            Some(&base_url),
+            Some("test-key"),
+            Some(true),
+            &[
+                "broken-preview".into(),
+                "working-flash".into(),
+                "never-called".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(res.verified);
+        assert_eq!(res.verified_model.as_deref(), Some("working-flash"));
+        assert_eq!(res.unavailable_models, vec!["broken-preview"]);
+        assert_eq!(res.attempted_models, vec!["broken-preview", "working-flash"]);
+
+        // 2. All 6 models return 404 -> bounded to MAX_ONBOARDING_MODEL_PROBES (4).
+        let (all_404_url, _) = spawn_mock(vec![]);
+        let res_404 = verify_chat_model_candidates(
+            "custom_mock",
+            Some(ProviderApiFormat::Openai),
+            Some(&all_404_url),
+            Some("test-key"),
+            Some(true),
+            &[
+                "m1".into(),
+                "m2".into(),
+                "m3".into(),
+                "m4".into(),
+                "m5".into(),
+                "m6".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(!res_404.verified);
+        assert!(res_404.verified_model.is_none());
+        assert_eq!(res_404.attempted_models.len(), MAX_ONBOARDING_MODEL_PROBES);
+        assert_eq!(res_404.error_kind, Some(ProviderErrorKind::ModelUnavailable));
+
+        // 3. Auth failure (401) stops after 1 attempt without probing remaining models.
+        let (auth_url, _) = spawn_mock(vec![(
+            "\"model\":\"m1\"",
+            "401 Unauthorized",
+            r#"{"error":{"message":"invalid api key"}}"#,
+        )]);
+        let res_auth = verify_chat_model_candidates(
+            "custom_mock",
+            Some(ProviderApiFormat::Openai),
+            Some(&auth_url),
+            Some("bad-key"),
+            Some(true),
+            &["m1".into(), "m2".into(), "m3".into()],
+        )
+        .await
+        .unwrap();
+        assert!(!res_auth.verified);
+        assert_eq!(res_auth.attempted_models, vec!["m1"]);
+        assert_eq!(res_auth.error_kind, Some(ProviderErrorKind::InvalidKey));
     }
 }

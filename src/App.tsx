@@ -25,6 +25,7 @@ import {
   setWorkspaceDefaultModel,
   updateRoom,
   validateResearchCitations,
+  verifyCloudModel,
 } from "./api/bots";
 import type {
   BotEffectiveRouting,
@@ -2074,6 +2075,18 @@ export function App() {
         ? await completeOnboardingFlow({
             selectedModel,
             targetBotId: targetBot?.id ?? null,
+            verifyCloudModelBeforeSave: async (provider, modelId) => {
+              const probe = await verifyCloudModel(provider, [modelId], null);
+              if (probe.verified && probe.verified_model === modelId) {
+                return { ok: true };
+              }
+              return {
+                ok: false,
+                error: probe.recovery_hint
+                  ? `${probe.status_message} ${probe.recovery_hint}`
+                  : probe.status_message,
+              };
+            },
             saveWorkspaceDefault: async (provider, modelId) => {
               const saved = await setWorkspaceDefaultModel({
                 provider,

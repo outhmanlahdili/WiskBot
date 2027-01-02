@@ -237,6 +237,16 @@ export interface ProviderHealth {
   recovery_hint?: string | null;
 }
 
+export interface CloudModelVerificationResult {
+  verified: boolean;
+  verified_model?: string | null;
+  attempted_models: string[];
+  unavailable_models: string[];
+  status_message: string;
+  error_kind?: ProviderErrorKind | null;
+  recovery_hint?: string | null;
+}
+
 export type OnboardingStep = "welcome" | "provider" | "goal";
 export type OnboardingGoal =
   | "research"

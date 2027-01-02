@@ -4,8 +4,10 @@ import {
   estimateToolSupport,
   formatBackendError,
   saveProviderSettings,
+  verifyCloudModel,
 } from "../api/bots";
 import {
+  resolveOnboardingCloudModel,
   validateCloudTestInput,
   type SelectedOnboardingModel,
 } from "../lib/onboardingFlow";
@@ -136,6 +138,9 @@ export function OnboardingModal({
   const [cloudTesting, setCloudTesting] = useState(false);
   const [cloudHealth, setCloudHealth] = useState<ProviderHealth | null>(null);
   const [selectedCloudModel, setSelectedCloudModel] = useState("");
+  const [verifiedCloudModels, setVerifiedCloudModels] = useState<string[]>([]);
+  const [unavailableCloudModels, setUnavailableCloudModels] = useState<string[]>([]);
+  const [cloudVerifyNotice, setCloudVerifyNotice] = useState("");
   const [cloudError, setCloudError] = useState("");
 
   const [selectedGoal, setSelectedGoal] = useState<OnboardingGoal>(
@@ -194,35 +199,47 @@ export function OnboardingModal({
     [initialState, onSaveProgress, selectedGoal],
   );
 
-  const handleTestCloud = async () => {
-    if (cloudTesting) return;
-    const hasSaved = Boolean(providerSummary(selectedCloudProvider)?.has_api_key);
-    const inputErr = validateCloudTestInput(cloudKeyInput, hasSaved);
-    if (inputErr) {
-      setCloudError(inputErr);
-      return;
-    }
+  const runCloudVerification = async (preferredModel?: string) => {
     setCloudTesting(true);
     setCloudError("");
+    setCloudVerifyNotice("");
     try {
       const key = cloudKeyInput.trim() || null;
       if (key) {
         await saveProviderSettings(selectedCloudProvider, null, key);
         setCloudKeyInput("");
+        setVerifiedCloudModels([]);
+        setUnavailableCloudModels([]);
         await onProvidersChanged();
       }
-      const health = await checkProviderHealth(selectedCloudProvider, null);
-      setCloudHealth(health);
-      if (health.available && health.models.length > 0) {
-        setSelectedCloudModel((prev) =>
-          prev && health.models.includes(prev) ? prev : health.models[0],
+      const res = await resolveOnboardingCloudModel({
+        provider: selectedCloudProvider,
+        preferredModel: key ? undefined : preferredModel,
+        checkHealth: () =>
+          !key && cloudHealth?.available && cloudHealth.models.length > 0 && preferredModel
+            ? Promise.resolve(cloudHealth)
+            : checkProviderHealth(selectedCloudProvider, null),
+        verifyCandidates: (candidates) =>
+          verifyCloudModel(selectedCloudProvider, candidates, null),
+        formatError: formatBackendError,
+      });
+      if (res.health) setCloudHealth(res.health);
+      if (res.unavailableModels.length > 0) {
+        setUnavailableCloudModels((prev) => [
+          ...new Set([...prev, ...res.unavailableModels]),
+        ]);
+      }
+      if (res.ok && res.verifiedModel) {
+        setSelectedCloudModel(res.verifiedModel);
+        setVerifiedCloudModels((prev) =>
+          prev.includes(res.verifiedModel!) ? prev : [...prev, res.verifiedModel!],
         );
-      } else if (!health.available) {
-        setCloudError(
-          health.recovery_hint
-            ? `${health.status_message}. ${health.recovery_hint}`
-            : health.status_message,
-        );
+        setCloudVerifyNotice(res.notice ?? `Verified '${res.verifiedModel}'.`);
+      } else {
+        if (res.health?.models.length && !selectedCloudModel) {
+          setSelectedCloudModel(res.health.models[0]);
+        }
+        setCloudError(res.error ?? "Could not verify a working chat model.");
       }
     } catch (err) {
       setCloudError(formatBackendError(err));
@@ -231,13 +248,40 @@ export function OnboardingModal({
     }
   };
 
+  const handleTestCloud = async () => {
+    if (cloudTesting) return;
+    const hasSaved = Boolean(providerSummary(selectedCloudProvider)?.has_api_key);
+    const inputErr = validateCloudTestInput(cloudKeyInput, hasSaved);
+    if (inputErr) {
+      setCloudError(inputErr);
+      return;
+    }
+    const explicitPick =
+      cloudHealth?.available &&
+      selectedCloudModel &&
+      !verifiedCloudModels.includes(selectedCloudModel)
+        ? selectedCloudModel
+        : undefined;
+    await runCloudVerification(explicitPick);
+  };
+
   const activeLocalHealth = selectedLocalProvider === "ollama" ? ollamaHealth : lmStudioHealth;
   const localReady = Boolean(activeLocalHealth?.available && selectedLocalModel);
-  const cloudReady = Boolean(cloudHealth?.available && selectedCloudModel);
+  const selectedCloudVerified = Boolean(
+    cloudHealth?.available &&
+      selectedCloudModel &&
+      verifiedCloudModels.includes(selectedCloudModel),
+  );
+  const cloudReady = selectedCloudVerified;
 
   const resolvedModel: SelectedOnboardingModel | null =
     providerMode === "cloud" && cloudReady
-      ? { provider: selectedCloudProvider, modelId: selectedCloudModel, mode: "cloud" }
+      ? {
+          provider: selectedCloudProvider,
+          modelId: selectedCloudModel,
+          mode: "cloud",
+          verified: true,
+        }
       : providerMode === "local" && localReady
         ? { provider: selectedLocalProvider, modelId: selectedLocalModel, mode: "local" }
         : null;
@@ -251,7 +295,9 @@ export function OnboardingModal({
     providerMode === "local" && !localReady
       ? "Start a local runner or pick Explore first"
       : providerMode === "cloud" && !cloudReady
-        ? "Test your key to continue"
+        ? cloudHealth?.available && selectedCloudModel
+          ? "Verify selected model to continue"
+          : "Test your key to continue"
         : null;
 
   const handleFinish = async () => {
@@ -493,7 +539,10 @@ export function OnboardingModal({
                           setSelectedCloudProvider(id);
                           setCloudHealth(null);
                           setCloudError("");
+                          setCloudVerifyNotice("");
                           setSelectedCloudModel("");
+                          setVerifiedCloudModels([]);
+                          setUnavailableCloudModels([]);
                         }}
                         className="flex items-center gap-2 h-9 rounded-lg px-2.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
                         style={{
@@ -550,7 +599,11 @@ export function OnboardingModal({
                     disabled={cloudTesting}
                     onClick={() => void handleTestCloud()}
                   >
-                    {cloudTesting ? "Testing…" : "Test & load models"}
+                    {cloudTesting
+                      ? "Verifying…"
+                      : cloudHealth?.available && selectedCloudModel && !selectedCloudVerified
+                        ? "Verify model"
+                        : "Test & load models"}
                   </Button>
                 </div>
 
@@ -573,10 +626,18 @@ export function OnboardingModal({
                   <div className="space-y-2">
                     <div
                       className="flex items-center gap-1.5 text-[12px]"
-                      style={{ color: "var(--brand-emerald-ink)" }}
+                      style={{
+                        color: selectedCloudVerified
+                          ? "var(--brand-emerald-ink)"
+                          : "var(--text-muted)",
+                      }}
                     >
                       <Check size={14} aria-hidden="true" />
-                      <span>{cloudHealth.status_message}</span>
+                      <span>
+                        {selectedCloudVerified && cloudVerifyNotice
+                          ? cloudVerifyNotice
+                          : cloudHealth.status_message}
+                      </span>
                     </div>
                     <select
                       className="w-full h-9 rounded-lg px-2.5 text-[13px] appearance-auto outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
@@ -586,12 +647,20 @@ export function OnboardingModal({
                         border: "1px solid var(--border-subtle)",
                       }}
                       value={selectedCloudModel}
-                      onChange={(e) => setSelectedCloudModel(e.target.value)}
+                      onChange={(e) => {
+                        setSelectedCloudModel(e.target.value);
+                        setCloudError("");
+                        setCloudVerifyNotice("");
+                      }}
                       aria-label="Choose cloud model"
                     >
                       {cloudHealth.models.map((m) => (
                         <option key={m} value={m}>
-                          {m}
+                          {unavailableCloudModels.includes(m)
+                            ? `${m} (unavailable)`
+                            : verifiedCloudModels.includes(m)
+                              ? `${m} (verified)`
+                              : m}
                         </option>
                       ))}
                     </select>

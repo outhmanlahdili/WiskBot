@@ -24,6 +24,7 @@ import type {
   ErrorPayload,
   PinnedModelRoute,
   ProviderHealth,
+  CloudModelVerificationResult,
   ProviderSettingsSummary,
   QueuedApproval,
   Room,
@@ -192,6 +193,18 @@ export async function checkProviderHealth(
   return invoke<ProviderHealth>("check_provider_health", {
     provider,
     baseUrl: baseUrl ?? null,
+  });
+}
+
+export async function verifyCloudModel(
+  provider: string,
+  candidateModels: string[],
+  baseUrl?: string | null,
+): Promise<CloudModelVerificationResult> {
+  return invoke<CloudModelVerificationResult>("verify_cloud_model", {
+    provider,
+    baseUrl: baseUrl ?? null,
+    candidateModels,
   });
 }
 

@@ -1197,6 +1197,48 @@ pub async fn check_provider_health(
     .map_err(ErrorPayload::from)
 }
 
+#[tauri::command]
+pub async fn verify_cloud_model(
+    provider: String,
+    base_url: Option<String>,
+    candidate_models: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<wiskbot_core::CloudModelVerificationResult, ErrorPayload> {
+    let provider_clean = provider.trim().to_string();
+    let provider_store = Arc::clone(&state.provider_store);
+    let provider_for_exec = provider_clean.clone();
+    let override_for_exec = base_url.clone();
+
+    let (resolved, api_key) = tauri::async_runtime::spawn_blocking(move || {
+        let resolved = resolve_provider_execution(
+            &provider_for_exec,
+            override_for_exec.as_deref(),
+            &provider_store,
+        )
+        .map_err(ErrorPayload::from)?;
+        let (api_key, _) =
+            resolve_provider_secret(&provider_for_exec).map_err(ErrorPayload::from)?;
+        Ok::<_, ErrorPayload>((resolved, api_key))
+    })
+    .await
+    .map_err(|e| ErrorPayload {
+        code: "TASK_JOIN_ERROR".to_string(),
+        message: format!("Failed to read provider configuration: {e}"),
+        details: None,
+    })??;
+
+    wiskbot_core::verify_chat_model_candidates(
+        &provider_clean,
+        resolved.api_format,
+        resolved.base_url.as_deref(),
+        api_key.as_deref(),
+        resolved.requires_api_key,
+        &candidate_models,
+    )
+    .await
+    .map_err(ErrorPayload::from)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TavilyKeyStatus {
     pub configured: bool,
