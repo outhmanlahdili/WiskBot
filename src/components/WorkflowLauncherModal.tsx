@@ -34,6 +34,14 @@ import {
   ShieldCheck,
 } from "./icons";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./ui/select";
 import {
   Dialog,
   DialogContent,
@@ -406,23 +414,22 @@ export function WorkflowLauncherModal({
         {healthyBots.length > 0 && (
           <div className="flex flex-wrap items-center gap-2.5 text-[12.5px] min-w-0">
             <span style={{ color: "var(--text-secondary)" }}>Bot</span>
-            <select
-              className="h-8 rounded-lg px-2.5 text-[12.5px] appearance-auto outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-              style={{
-                background: "var(--bg-sidebar)",
-                color: "var(--text-primary)",
-                border: "1px solid var(--border-subtle)",
-              }}
-              value={chosenBotId}
-              onChange={(e) => setChosenBotId(e.target.value)}
-              aria-label="Choose bot for workflow"
-            >
-              {healthyBots.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
+            <Select value={chosenBotId} onValueChange={setChosenBotId}>
+              <SelectTrigger
+                aria-label="Choose bot for workflow"
+                size="sm"
+                className="min-w-[160px]"
+              >
+                <SelectValue placeholder="Choose bot" />
+              </SelectTrigger>
+              <SelectContent>
+                {healthyBots.map((b) => (
+                  <SelectItem key={b.id} value={b.id}>
+                    {b.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {kind !== "organize" && !modelReady && (
               <Button
                 type="button"
@@ -478,13 +485,14 @@ export function WorkflowLauncherModal({
                 options={RESEARCH_DEPTH_OPTIONS}
               />
               <label
+                htmlFor="workflow-offer-save-md"
                 className="flex items-center gap-2 cursor-pointer"
                 style={{ color: "var(--text-secondary)" }}
               >
-                <input
-                  type="checkbox"
+                <Checkbox
+                  id="workflow-offer-save-md"
                   checked={offerSaveMd}
-                  onChange={(e) => setOfferSaveMd(e.target.checked)}
+                  onCheckedChange={(val) => setOfferSaveMd(val === true)}
                 />
                 <span>Offer Markdown export (requires approval)</span>
               </label>
@@ -507,24 +515,21 @@ export function WorkflowLauncherModal({
 
             {researchBundle && researchBundle.sources.length > 0 && (
               <div
-                className="rounded-xl p-3 space-y-2 max-h-[240px] overflow-y-auto overflow-x-hidden min-w-0"
+                className="rounded-xl border border-[var(--border-subtle)] max-h-[240px] overflow-y-auto overflow-x-hidden min-w-0"
                 style={{ background: "var(--bg-sidebar)" }}
               >
                 <div
-                  className="text-[12px] font-medium"
+                  className="px-3.5 py-2 text-[12px] font-medium border-b border-[var(--border-subtle)]"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   Found {researchBundle.sources.length} source
                   {researchBundle.sources.length === 1 ? "" : "s"} via {researchBundle.provider_used}
                 </div>
+                <div className="divide-y divide-[var(--border-subtle)]">
                 {researchBundle.sources.map((s) => (
                   <div
                     key={s.url}
-                    className="rounded-lg p-2.5 space-y-1 text-[12px] min-w-0 overflow-hidden"
-                    style={{
-                      background: "var(--bg-surface)",
-                      border: "1px solid var(--border-subtle)",
-                    }}
+                    className="px-3.5 py-2.5 space-y-1 text-[12px] min-w-0 overflow-hidden"
                   >
                     <div className="flex items-center justify-between gap-2 min-w-0">
                       <button
@@ -541,7 +546,7 @@ export function WorkflowLauncherModal({
                         style={{
                           background: s.visited
                             ? "var(--brand-emerald-soft)"
-                            : "var(--bg-sidebar)",
+                            : "var(--bg-surface-hover)",
                           color: s.visited
                             ? "var(--brand-emerald-ink)"
                             : "var(--text-muted)",
@@ -567,6 +572,7 @@ export function WorkflowLauncherModal({
                     )}
                   </div>
                 ))}
+                </div>
               </div>
             )}
 
@@ -671,42 +677,45 @@ export function WorkflowLauncherModal({
 
             {plan && !orgReport && (
               <div
-                className="rounded-xl p-3 space-y-2 max-h-[240px] overflow-y-auto overflow-x-hidden min-w-0"
+                className="rounded-xl border border-[var(--border-subtle)] max-h-[240px] overflow-y-auto overflow-x-hidden min-w-0"
                 style={{ background: "var(--bg-sidebar)" }}
               >
-                <div className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                <div
+                  className="px-3.5 py-2 text-[12px] border-b border-[var(--border-subtle)]"
+                  style={{ color: "var(--text-secondary)" }}
+                >
                   Preview: {plan.items.length} file{plan.items.length === 1 ? "" : "s"} ·{" "}
                   {plan.skipped.length} protected/skipped
                 </div>
                 {plan.items.length === 0 ? (
-                  <p className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+                  <p className="px-3.5 py-3 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
                     No movable top-level files found in this folder.
                   </p>
                 ) : (
-                  plan.items.map((item) => {
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                  {plan.items.map((item) => {
                     const checked = selectedIds.includes(item.id);
                     return (
                       <label
                         key={item.id}
-                        className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] min-w-0 overflow-hidden"
+                        className="flex items-center gap-2.5 px-3.5 py-2.5 text-[12px] min-w-0 overflow-hidden cursor-pointer hover:bg-[var(--bg-surface-hover)]"
                         style={{
-                          background: "var(--bg-surface)",
-                          border: "1px solid var(--border-subtle)",
-                          opacity: item.conflict ? 0.68 : 1,
+                          opacity: item.conflict ? 0.65 : 1,
                         }}
                       >
-                        <input
-                          type="checkbox"
-                          className="shrink-0"
+                        <Checkbox
                           disabled={item.conflict}
                           checked={!item.conflict && checked}
-                          onChange={(e) =>
+                          onCheckedChange={(val) => {
+                            const isChecked = val === true;
                             setSelectedIds((prev) =>
-                              e.target.checked
-                                ? [...prev, item.id]
+                              isChecked
+                                ? prev.includes(item.id)
+                                  ? prev
+                                  : [...prev, item.id]
                                 : prev.filter((id) => id !== item.id),
-                            )
-                          }
+                            );
+                          }}
                         />
                         <span className="truncate flex-1 min-w-0" title={`${item.from} → ${item.to}`}>
                           <span className="font-medium">{item.from}</span> → {item.to}
@@ -719,7 +728,8 @@ export function WorkflowLauncherModal({
                         </span>
                       </label>
                     );
-                  })
+                  })}
+                  </div>
                 )}
               </div>
             )}
@@ -808,10 +818,10 @@ export function WorkflowLauncherModal({
         {kind === "inbox" && (
           <div className="space-y-3.5 min-w-0">
             <div
-              className="rounded-xl p-3.5 space-y-2.5 text-[13px] min-w-0"
+              className="rounded-xl border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] text-[13px] min-w-0 overflow-hidden"
               style={{ background: "var(--bg-sidebar)" }}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-3">
                 <span className="font-medium">Gmail connection</span>
                 {gmailStatus?.connected ? (
                   <span
@@ -837,12 +847,8 @@ export function WorkflowLauncherModal({
 
               {gmailStatus?.connected && !gmailStatus.read_only && (
                 <div
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg p-2.5 text-[12px]"
-                  style={{
-                    background: "var(--bg-surface)",
-                    border: "1px solid var(--border-subtle)",
-                    color: "var(--text-secondary)",
-                  }}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-3 text-[12px]"
+                  style={{ color: "var(--text-secondary)" }}
                 >
                   <span>Gmail read access is disabled for this bot.</span>
                   <Button
@@ -860,13 +866,7 @@ export function WorkflowLauncherModal({
               )}
 
               {gmailStatus?.connected && gmailStatus.read_only && (
-                <div
-                  className="rounded-lg p-2.5 space-y-1.5 text-[12px]"
-                  style={{
-                    background: "var(--bg-surface)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
+                <div className="px-3.5 py-3 space-y-1.5 text-[12px]">
                   {!watchStatus?.enabled ? (
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span style={{ color: "var(--text-secondary)" }}>
@@ -927,7 +927,7 @@ export function WorkflowLauncherModal({
               )}
 
               <div
-                className="flex items-center gap-2 text-[12px]"
+                className="flex items-center gap-2 px-3.5 py-2.5 text-[12px]"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <ShieldCheck size={14} className="shrink-0" aria-hidden="true" />

@@ -1437,7 +1437,7 @@ export function RightInspector({
 
                       <div className="field">
                         <label className="field__label" htmlFor="bot-web-policy">
-                          Web search &amp; fetch (0 DH)
+                          Web search &amp; fetch
                         </label>
                         <Select
                           value={networkEnabled ? "allow" : "deny"}
@@ -1506,9 +1506,16 @@ export function RightInspector({
                             if (effectiveShellOn) {
                               gated.push(sandbox ? "Linux shell commands" : "shell commands");
                             }
-                            return gated.length > 0
-                              ? `Bots need your approval for every ${gated.join(", ")}.`
-                              : "All file writes, memory edits, and shell commands are currently disabled.";
+                            if (gated.length === 0) {
+                              return "All file writes, memory edits, and shell commands are currently disabled.";
+                            }
+                            const list =
+                              gated.length === 1
+                                ? gated[0]
+                                : gated.length === 2
+                                  ? `${gated[0]} or ${gated[1]}`
+                                  : `${gated.slice(0, -1).join(", ")}, or ${gated[gated.length - 1]}`;
+                            return `Bots ask for your approval before running ${list}.`;
                           })()}
                         </span>
                       </div>

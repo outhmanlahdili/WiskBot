@@ -43,6 +43,13 @@ import {
 } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { SegmentedControl } from "./ui/segmented-control-clean";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./ui/select";
 
 export type { SelectedOnboardingModel };
 
@@ -381,7 +388,7 @@ export function OnboardingModal({
     >
       <DialogContent
         showCloseButton={false}
-        className="w-[calc(100vw-2rem)] sm:max-w-[580px] max-h-[88vh] overflow-y-auto overflow-x-hidden p-6 gap-5"
+        className="w-[calc(100vw-2rem)] sm:max-w-[640px] max-h-[88vh] overflow-y-auto overflow-x-hidden p-6 gap-5"
       >
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -455,10 +462,7 @@ export function OnboardingModal({
             />
 
             {providerMode === "cli" && (
-              <div
-                className="space-y-2.5 rounded-xl p-4 min-w-0"
-                style={{ background: "var(--bg-sidebar)" }}
-              >
+              <div className="space-y-3 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span
                     className="text-[12px] font-medium"
@@ -478,6 +482,7 @@ export function OnboardingModal({
                   </Button>
                 </div>
 
+                <div className="space-y-2">
                 {acpAgents.map((agent) => {
                   const chosen = selectedAcpProvider === agent.provider;
                   const h = acpHealthById[agent.provider];
@@ -499,9 +504,9 @@ export function OnboardingModal({
                           setAcpError("");
                         }
                       }}
-                      className="rounded-lg p-3 space-y-1.5 cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                      className="rounded-xl p-3.5 space-y-1.5 cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
                       style={{
-                        background: "var(--bg-surface)",
+                        background: chosen ? "var(--bg-surface-hover)" : "var(--bg-sidebar)",
                         border: `1px solid ${chosen ? "var(--brand-emerald)" : "var(--border-subtle)"}`,
                       }}
                     >
@@ -562,6 +567,7 @@ export function OnboardingModal({
                     </div>
                   );
                 })}
+                </div>
 
                 {acpError && (
                   <div
@@ -581,10 +587,7 @@ export function OnboardingModal({
             )}
 
             {providerMode === "local" && (
-              <div
-                className="space-y-2.5 rounded-xl p-4 min-w-0"
-                style={{ background: "var(--bg-sidebar)" }}
-              >
+              <div className="space-y-3 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span
                     className="text-[12px] font-medium"
@@ -604,6 +607,7 @@ export function OnboardingModal({
                   </Button>
                 </div>
 
+                <div className="space-y-2">
                 {(["ollama", "lmstudio"] as const).map((id) => {
                   const h = id === "ollama" ? ollamaHealth : lmStudioHealth;
                   const label = id === "ollama" ? "Ollama" : "LM Studio";
@@ -625,9 +629,9 @@ export function OnboardingModal({
                           if (h?.models[0]) setSelectedLocalModel(h.models[0]);
                         }
                       }}
-                      className="rounded-lg p-3.5 space-y-2 cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+                      className="rounded-xl p-3.5 space-y-2 cursor-pointer transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
                       style={{
-                        background: "var(--bg-surface)",
+                        background: chosen ? "var(--bg-surface-hover)" : "var(--bg-sidebar)",
                         border: `1px solid ${chosen ? "var(--brand-emerald)" : "var(--border-subtle)"}`,
                       }}
                     >
@@ -670,23 +674,25 @@ export function OnboardingModal({
                           className="flex flex-wrap items-center gap-2.5 pt-1"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <select
-                            className="flex-1 min-w-[160px] h-8 rounded-lg px-2.5 text-[12.5px] appearance-auto outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-                            style={{
-                              background: "var(--bg-sidebar)",
-                              color: "var(--text-primary)",
-                              border: "1px solid var(--border-subtle)",
-                            }}
+                          <Select
                             value={selectedLocalModel}
-                            onChange={(e) => setSelectedLocalModel(e.target.value)}
-                            aria-label={`Choose ${label} model`}
+                            onValueChange={setSelectedLocalModel}
                           >
-                            {h!.models.map((m) => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ))}
-                          </select>
+                            <SelectTrigger
+                              aria-label={`Choose ${label} model`}
+                              size="sm"
+                              className="flex-1 min-w-[160px]"
+                            >
+                              <SelectValue placeholder="Choose model" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {h!.models.map((m) => (
+                                <SelectItem key={m} value={m}>
+                                  {m}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                           <span
                             className="text-[11.5px] whitespace-nowrap"
                             style={{ color: "var(--text-muted)" }}
@@ -698,6 +704,7 @@ export function OnboardingModal({
                     </div>
                   );
                 })}
+                </div>
               </div>
             )}
 
@@ -822,31 +829,32 @@ export function OnboardingModal({
                           : cloudHealth.status_message}
                       </span>
                     </div>
-                    <select
-                      className="w-full h-9 rounded-lg px-2.5 text-[13px] appearance-auto outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-                      style={{
-                        background: "var(--bg-surface)",
-                        color: "var(--text-primary)",
-                        border: "1px solid var(--border-subtle)",
-                      }}
+                    <Select
                       value={selectedCloudModel}
-                      onChange={(e) => {
-                        setSelectedCloudModel(e.target.value);
+                      onValueChange={(value) => {
+                        setSelectedCloudModel(value);
                         setCloudError("");
                         setCloudVerifyNotice("");
                       }}
-                      aria-label="Choose cloud model"
                     >
-                      {cloudHealth.models.map((m) => (
-                        <option key={m} value={m}>
-                          {unavailableCloudModels.includes(m)
-                            ? `${m} (unavailable)`
-                            : verifiedCloudModels.includes(m)
-                              ? `${m} (verified)`
-                              : m}
-                        </option>
-                      ))}
-                    </select>
+                      <SelectTrigger
+                        aria-label="Choose cloud model"
+                        className="w-full"
+                      >
+                        <SelectValue placeholder="Choose a model" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {cloudHealth.models.map((m) => (
+                          <SelectItem key={m} value={m}>
+                            {unavailableCloudModels.includes(m)
+                              ? `${m} (unavailable)`
+                              : verifiedCloudModels.includes(m)
+                                ? `${m} (verified)`
+                                : m}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
                 )}
               </div>

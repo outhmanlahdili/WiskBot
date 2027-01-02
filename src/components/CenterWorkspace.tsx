@@ -1255,16 +1255,6 @@ export function CenterWorkspace({
               </div>
             );
           })}
-
-          <button
-            type="button"
-            className="tab-strip__add"
-            onClick={onOpenNewBot}
-            aria-label="New bot"
-            title="New bot (Ctrl+N)"
-          >
-            <Plus size={13} aria-hidden="true" />
-          </button>
         </div>
 
         <div className="center-pane__actions">
@@ -1289,7 +1279,7 @@ export function CenterWorkspace({
                 <span className="topbar-model-btn__provider">
                   {displayRoute.badge}
                 </span>
-                <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                <ChevronDown size={13} className="shrink-0 opacity-65" aria-hidden="true" />
               </Popover.Trigger>
 
               <Popover.Portal>
@@ -2207,7 +2197,7 @@ export function CenterWorkspace({
                 aria-label="Workspace shortcuts"
                 title="Model & bot files"
               >
-                <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+                <Plus size={15} aria-hidden="true" />
               </GlassMenuTrigger>
               <GlassMenuContent
                 side="top"

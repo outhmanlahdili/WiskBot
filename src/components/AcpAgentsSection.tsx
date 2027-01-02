@@ -131,15 +131,15 @@ export function AcpAgentsSection({
 
           return (
             <div key={agent.provider} className="provider-acc-item">
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5 px-3">
-                <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center justify-between gap-3 py-2.5 px-3.5">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <ProviderLogo provider={agent.provider} size={18} />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span className="text-[13px] font-medium truncate">{agent.name}</span>
                       {isDefault && (
                         <span
-                          className="text-[11px] font-medium px-1.5 py-0.5 rounded"
+                          className="shrink-0 text-[11px] font-medium px-1.5 py-0.5 rounded"
                           style={{
                             background: "var(--brand-emerald-soft)",
                             color: "var(--brand-emerald-ink)",
@@ -152,6 +152,7 @@ export function AcpAgentsSection({
                     <div
                       className="text-[11.5px] truncate"
                       style={{ color: "var(--text-muted)" }}
+                      title={agent.resolved_command || `${agent.command} ${agent.args.join(" ")}`.trim()}
                     >
                       {agent.resolved_command || `${agent.command} ${agent.args.join(" ")}`.trim()}
                     </div>

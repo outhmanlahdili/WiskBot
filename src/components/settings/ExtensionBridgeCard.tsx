@@ -99,11 +99,11 @@ export function ExtensionBridgeCard() {
       </div>
       <div className="settings-card">
         <div className="settings-row">
-          <div className="settings-row__lead min-w-0">
+          <div className="settings-row__main">
             <span className="settings-row__leading" aria-hidden="true">
               <SolidPlug size={17} />
             </span>
-            <div className="settings-row__info min-w-0">
+            <div className="settings-row__info">
               <span className="settings-row__label">
                 Chrome &amp; Edge companion bridge
               </span>
@@ -133,11 +133,11 @@ export function ExtensionBridgeCard() {
           className="settings-row"
           style={{ borderTop: "1px solid var(--border-subtle)" }}
         >
-          <div className="settings-row__lead min-w-0">
+          <div className="settings-row__main">
             <span className="settings-row__leading" aria-hidden="true">
               <KeyRound size={17} />
             </span>
-            <div className="settings-row__info min-w-0">
+            <div className="settings-row__info">
               <span className="settings-row__label">Pairing token</span>
               <span className="settings-row__hint">
                 Stored in OS Keyring. Paste it into the extension Setup panel.
@@ -150,9 +150,9 @@ export function ExtensionBridgeCard() {
               variant="secondary"
               size="sm"
               disabled={busy || loading}
+              icon={copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
               onClick={() => void handleCopyToken()}
             >
-              {copied ? <Check size={13} strokeWidth={1.6} /> : <Copy size={13} strokeWidth={1.5} />}
               {copied ? "Copied" : "Copy token"}
             </ActionButton>
             <ActionButton
@@ -160,9 +160,9 @@ export function ExtensionBridgeCard() {
               variant="secondary"
               size="sm"
               disabled={busy || loading}
+              icon={<RefreshCw size={13} aria-hidden="true" />}
               onClick={() => void handleRotateToken()}
             >
-              <RefreshCw size={13} strokeWidth={1.5} />
               Rotate
             </ActionButton>
           </div>

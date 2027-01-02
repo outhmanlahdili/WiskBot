@@ -467,20 +467,22 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
               >
                 Import OAuth JSON
               </Button>
-              <button
+              <Button
                 type="button"
-                className="connector-text-link"
+                size="sm"
+                variant="ghost"
                 onClick={() => void openExternalUrl("https://console.cloud.google.com/apis/credentials")}
               >
                 Open Google Cloud Console
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="connector-text-link"
+                size="sm"
+                variant="ghost"
                 onClick={() => setGoogleShowManual((v) => !v)}
               >
                 {googleShowManual ? "Hide manual fields" : "Enter manually"}
-              </button>
+              </Button>
               {editingOAuthApp && oauthApp?.configured && (
                 <Button
                   type="button"
@@ -639,15 +641,16 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
       <div className="connector-oauth-box">
         {showClientIdInput ? (
           <div className="connector-oauth-box__form">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="connector-oauth-box__title">1-click GitHub sign-in</span>
-              <button
+              <Button
                 type="button"
-                className="connector-text-link"
+                size="sm"
+                variant="ghost"
                 onClick={() => void openExternalUrl("https://github.com/settings/applications/new")}
               >
                 Create OAuth App
-              </button>
+              </Button>
             </div>
             <p className="field__hint">
               Enable Device Flow on your GitHub OAuth App (no client secret needed), then enter its Client ID once
@@ -684,14 +687,15 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
             >
               Sign in with GitHub
             </Button>
-            <div className="flex items-center gap-2">
-              <button
+            <div className="flex items-center gap-1.5">
+              <Button
                 type="button"
-                className="connector-text-link"
+                size="sm"
+                variant="ghost"
                 onClick={() => setGhShowOAuthEdit(true)}
               >
                 Change OAuth App
-              </button>
+              </Button>
               {!ghOAuth?.from_env && (
                 <Button
                   type="button"
@@ -738,12 +742,11 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                 <span className="connector-oauth-box__title">Per-bot watchers</span>
                 <span className="field__hint">Public comments always require approval in chat</span>
               </div>
-              <ul className="space-y-1.5">
+              <ul className="divide-y divide-[var(--border-subtle)] border-t border-b border-[var(--border-subtle)]">
                 {githubWatches.map((watch) => (
                   <li
                     key={`${watch.bot}:${watch.repo}`}
-                    className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[12.5px]"
-                    style={{ background: "var(--bg-sidebar)" }}
+                    className="flex items-center justify-between gap-2 py-2.5 text-[12.5px]"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -830,13 +833,14 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                 >
                   Test connection
                 </Button>
-                <button
+                <Button
                   type="button"
-                  className="connector-text-link"
+                  size="sm"
+                  variant="ghost"
                   onClick={() => setGhShowPat((v) => !v)}
                 >
                   {ghShowPat ? "Hide token option" : "Advanced: personal token"}
-                </button>
+                </Button>
               </div>
               {ghShowPat && (
                 <div className="space-y-2">
@@ -1001,9 +1005,10 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
               </div>
               {ghOAuth?.has_account_token && (
                 <div className="connector-picker-wrap">
-                  <button
+                  <Button
                     type="button"
-                    className="connector-text-link"
+                    size="sm"
+                    variant="ghost"
                     disabled={isBusy}
                     onClick={() =>
                       void runAction("gh-repos", "github", async () => {
@@ -1016,7 +1021,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                     }
                   >
                     {busyKey === "gh-repos" ? "Loading repositories…" : "Browse your repositories"}
-                  </button>
+                  </Button>
                   {ghRepos && ghRepos.length > 0 && (
                     <div className="connector-picker-list">
                       {ghRepos.slice(0, 12).map((r) => (
@@ -1090,13 +1095,14 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
         <div className="provider-acc-body connector-drawer">
           <div className="flex flex-wrap items-center gap-2">
             <span className="field__hint">Create a Read-only integration and share pages with it</span>
-            <button
+            <Button
               type="button"
-              className="connector-text-link"
+              size="sm"
+              variant="ghost"
               onClick={() => void openExternalUrl("https://www.notion.so/profile/integrations")}
             >
               Open Notion Integrations
-            </button>
+            </Button>
           </div>
           <Input
             aria-label="Notion token"
@@ -1111,9 +1117,10 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
             <div className="flex items-center justify-between gap-2">
               <span className="connector-oauth-box__title">Allowed pages</span>
               {ntConnected && (
-                <button
+                <Button
                   type="button"
-                  className="connector-text-link"
+                  size="sm"
+                  variant="ghost"
                   disabled={isBusy}
                   onClick={() =>
                     void runAction("notion-browse", "notion", async () => {
@@ -1128,7 +1135,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                   }
                 >
                   {busyKey === "notion-browse" ? "Loading pages…" : "Browse shared pages"}
-                </button>
+                </Button>
               )}
             </div>
             {notionFoundPages && notionFoundPages.length > 0 && (
@@ -1251,6 +1258,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                   size="sm"
                   variant="ghost"
                   disabled={isBusy}
+                  icon={<Trash2 size={13} aria-hidden="true" />}
                   onClick={() =>
                     void runAction(
                       "notion-forget",
@@ -1264,8 +1272,7 @@ export function ConnectorsSection({ active, bots, onOpenMcp }: ConnectorsSection
                     )
                   }
                 >
-                  <Trash2 size={13} strokeWidth={1.6} aria-hidden="true" />
-                  <span>Disconnect</span>
+                  Disconnect
                 </Button>
               </>
             )}

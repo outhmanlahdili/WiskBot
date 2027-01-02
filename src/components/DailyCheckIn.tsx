@@ -6,6 +6,13 @@ import { isValidHHMM, sourceStatusLabel } from "../lib/proactiveHelpers";
 import { ChevronRight, Clock, RotateCcw } from "./icons";
 import { Button } from "./ui/button-clean";
 import { Input } from "./ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./ui/select";
 import { Switch } from "./ui/switch-clean";
 
 const NUDGE_CAPS = [1, 2, 3, 5, 10];
@@ -227,28 +234,31 @@ export function DailyCheckIn({ bot }: { bot: string }) {
                 )}
               </div>
             )}
-            <label className="field">
-              <span className="field__label">Max nudges per day</span>
-              <select
-                value={maxNudges}
+            <div className="field">
+              <span className="field__label" id="daily-checkin-max-nudges">
+                Max nudges per day
+              </span>
+              <Select
+                value={String(maxNudges)}
                 disabled={saving}
-                onChange={(e) =>
-                  void save({ max_nudges_per_day: Number(e.target.value) })
-                }
-                className="w-full rounded-md px-2.5 py-1.5 text-[12.5px] outline-none"
-                style={{
-                  background: "var(--bg-canvas)",
-                  color: "var(--text-primary)",
-                  border: "1px solid var(--border-subtle)",
-                }}
+                onValueChange={(v) => void save({ max_nudges_per_day: Number(v) })}
               >
-                {NUDGE_CAPS.map((n) => (
-                  <option key={n} value={n}>
-                    {n} nudge{n === 1 ? "" : "s"} / day
-                  </option>
-                ))}
-              </select>
-            </label>
+                <SelectTrigger
+                  aria-labelledby="daily-checkin-max-nudges"
+                  size="sm"
+                  className="w-full"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {NUDGE_CAPS.map((n) => (
+                    <SelectItem key={n} value={String(n)}>
+                      {n} nudge{n === 1 ? "" : "s"} / day
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </>
         )}
         {saved && (

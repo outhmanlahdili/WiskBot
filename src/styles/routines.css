@@ -27,7 +27,14 @@
   cursor: pointer;
   color: var(--text-primary);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
+}
+
+.routine-disclosure > summary > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .routine-disclosure > summary::-webkit-details-marker {

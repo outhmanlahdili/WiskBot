@@ -16,8 +16,15 @@ import {
   toDatetimeLocalValue,
 } from "../lib/proactiveHelpers";
 import type { Reminder, ReminderParseResult } from "../types/bot";
-import { Clock, X } from "./icons";
+import { Clock, MoreHorizontal, X } from "./icons";
 import { Button } from "./ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu";
 import { Input } from "./ui/input";
 
 interface ReminderConfirmCardProps {
@@ -76,9 +83,9 @@ export function ReminderConfirmCard({
 
   return (
     <div
-      className="mb-2 rounded-xl px-3.5 py-2.5 text-[12.5px] space-y-2"
+      className="mb-2 rounded-xl border border-[var(--border-subtle)] px-3.5 py-2.5 text-[12.5px] space-y-2"
       style={{
-        background: "var(--bg-surface-hover)",
+        background: "var(--bg-surface)",
         color: "var(--text-primary)",
       }}
       role="region"
@@ -110,14 +117,15 @@ export function ReminderConfirmCard({
             )}
           </div>
         </div>
-        <button
+        <Button
           type="button"
+          size="icon-xs"
+          variant="ghost"
           aria-label="Cancel reminder"
           onClick={onCancel}
-          className="appearance-none border-0 bg-transparent p-0 text-current inline-flex size-5 shrink-0 items-center justify-center rounded-full cursor-pointer opacity-70 hover:opacity-100"
         >
           <X size={12} aria-hidden="true" />
-        </button>
+        </Button>
       </div>
 
       {editing && (
@@ -244,9 +252,9 @@ export function ActiveRemindersBar({ botId }: { botId: string }) {
       {items.slice(0, 3).map((r) => (
         <div
           key={r.id}
-          className="rounded-lg px-3 py-1.5 text-[12px]"
+          className="rounded-xl border border-[var(--border-subtle)] px-3 py-2 text-[12px]"
           style={{
-            background: "var(--bg-surface-hover)",
+            background: "var(--bg-surface)",
             color: "var(--text-primary)",
           }}
         >
@@ -287,14 +295,20 @@ export function ActiveRemindersBar({ botId }: { botId: string }) {
               </Button>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Clock size={12} aria-hidden="true" />
-                <span className="shrink-0 text-[10.5px] font-medium px-1.5 py-0.5 rounded" style={{ background: "var(--bg-surface)", color: "var(--text-secondary)" }}>
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <Clock size={13} className="shrink-0 opacity-65" aria-hidden="true" />
+                <span
+                  className="shrink-0 text-[10.5px] font-medium px-1.5 py-0.5 rounded-md"
+                  style={{
+                    background: r.kind === "follow_up" ? "var(--brand-emerald-soft)" : "var(--bg-surface-hover)",
+                    color: r.kind === "follow_up" ? "var(--brand-emerald-ink)" : "var(--text-secondary)",
+                  }}
+                >
                   {r.kind === "follow_up" ? "Follow-up" : "Reminder"}
                 </span>
-                <span className="truncate font-medium">{r.title}</span>
-                <span className="shrink-0 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                <span className="truncate font-medium min-w-0">{r.title}</span>
+                <span className="shrink-0 text-[11px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
                   {formatLocalDateTime(r.due_at)} ({r.timezone_label})
                   {r.status === "delivered" ? " · Due" : r.status === "snoozed" ? " · Snoozed" : ""}
                 </span>
@@ -303,7 +317,7 @@ export function ActiveRemindersBar({ botId }: { botId: string }) {
                 <Button
                   type="button"
                   size="xs"
-                  variant="ghost"
+                  variant="secondary"
                   disabled={busyId === r.id}
                   onClick={async () => {
                     setBusyId(r.id);
@@ -317,57 +331,62 @@ export function ActiveRemindersBar({ botId }: { botId: string }) {
                 >
                   Done
                 </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  disabled={busyId === r.id}
-                  onClick={async () => {
-                    setBusyId(r.id);
-                    try {
-                      await snoozeReminder({
-                        bot: r.bot_id,
-                        id: r.id,
-                        until: computeSnoozeUntil("1h"),
-                      });
-                      void load();
-                    } finally {
-                      setBusyId(null);
-                    }
-                  }}
-                >
-                  +1h
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  disabled={busyId === r.id}
-                  onClick={() => {
-                    setEditing(r);
-                    setEditTitle(r.title);
-                    setEditLocal(toDatetimeLocalValue(r.due_at));
-                  }}
-                >
-                  Edit
-                </Button>
-                <button
-                  type="button"
-                  aria-label={`Dismiss reminder ${r.title}`}
-                  disabled={busyId === r.id}
-                  onClick={async () => {
-                    setBusyId(r.id);
-                    try {
-                      await dismissReminder({ bot: r.bot_id, id: r.id, status: "dismissed" });
-                      void load();
-                    } finally {
-                      setBusyId(null);
-                    }
-                  }}
-                  className="appearance-none border-0 bg-transparent p-0 text-current inline-flex size-5 items-center justify-center rounded-full cursor-pointer opacity-70 hover:opacity-100"
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      disabled={busyId === r.id}
+                      aria-label={`More actions for ${r.title}`}
+                    >
+                      <MoreHorizontal size={14} aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      onSelect={async () => {
+                        setBusyId(r.id);
+                        try {
+                          await snoozeReminder({
+                            bot: r.bot_id,
+                            id: r.id,
+                            until: computeSnoozeUntil("1h"),
+                          });
+                          void load();
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}
+                    >
+                      Snooze 1h
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setEditing(r);
+                        setEditTitle(r.title);
+                        setEditLocal(toDatetimeLocalValue(r.due_at));
+                      }}
+                    >
+                      Edit
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onSelect={async () => {
+                        setBusyId(r.id);
+                        try {
+                          await dismissReminder({ bot: r.bot_id, id: r.id, status: "dismissed" });
+                          void load();
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}
+                    >
+                      Dismiss
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </div>
           )}

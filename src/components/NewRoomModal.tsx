@@ -4,6 +4,7 @@ import type { BotSummary, Room } from "@/types/bot";
 import { BotAvatar } from "./BotAvatar";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 
 interface Props {
@@ -50,10 +51,20 @@ export function NewRoomModal({ bots, onClose, onCreated }: Props) {
                   <BotAvatar avatarId={bot.avatar_id} name={bot.name} size="sm" decorative />
                   <span className="truncate">{bot.name} <small>@{bot.id}</small></span>
                   {bot.status.kind !== "ok" && <small>Repair config</small>}
-                  <input type="checkbox" checked={members.includes(bot.id)}
+                  <Checkbox
+                    checked={members.includes(bot.id)}
                     disabled={saving || bot.status.kind !== "ok"}
-                    onChange={(e) => setMembers(e.target.checked
-                      ? [...members, bot.id] : members.filter((id) => id !== bot.id))} />
+                    onCheckedChange={(val) => {
+                      const isChecked = val === true;
+                      setMembers((prev) =>
+                        isChecked
+                          ? prev.includes(bot.id)
+                            ? prev
+                            : [...prev, bot.id]
+                          : prev.filter((id) => id !== bot.id),
+                      );
+                    }}
+                  />
                 </label>
               ))}
             </div>

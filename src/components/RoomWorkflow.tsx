@@ -10,6 +10,7 @@ import {
 import type { BotSummary } from "@/types/bot";
 import { Play, ShieldCheck } from "./icons";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Textarea } from "./ui/textarea";
 
@@ -228,17 +229,19 @@ export function RoomWorkflow({ roomId, members, streaming, approval }: Props) {
                     {members.map(({ id, name }) => (
                       <label key={id}>
                         {name} <small>@{id}</small>
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={order.includes(id)}
                           disabled={order.length === 8 && !order.includes(id)}
-                          onChange={(e) =>
-                            setOrder(
-                              e.target.checked
-                                ? [...order, id]
-                                : order.filter((x) => x !== id),
-                            )
-                          }
+                          onCheckedChange={(val) => {
+                            const isChecked = val === true;
+                            setOrder((prev) =>
+                              isChecked
+                                ? prev.includes(id)
+                                  ? prev
+                                  : [...prev, id]
+                                : prev.filter((x) => x !== id),
+                            );
+                          }}
                         />
                       </label>
                     ))}

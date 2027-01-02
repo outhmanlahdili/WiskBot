@@ -27,9 +27,16 @@ import type {
   ToolApprovalRequest,
 } from "../types/bot";
 import { BotAvatar } from "./BotAvatar";
-import { AlertTriangle, Check, ChevronRight, Clock, Inbox as InboxIcon, MessageSquare, RotateCcw, ShieldCheck } from "./icons";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Clock, Inbox as InboxIcon, MessageSquare, MoreHorizontal, RotateCcw, ShieldCheck } from "./icons";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/chatcn/popover";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -849,23 +856,26 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
                       </div>
                     </div>
                     {item.source_label && (
-                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                         <PopoverClose asChild>
-                          <button
+                          <Button
                             type="button"
-                            className="appearance-none border-0 bg-transparent p-0 underline cursor-pointer text-[var(--text-secondary)]"
+                            size="xs"
+                            variant="ghost"
+                            className="h-auto px-1.5 py-0.5 text-[11.5px] font-normal max-w-[70%] truncate"
                             onClick={() => onOpen(bot, dest)}
                           >
                             Source: {item.source_label}
-                          </button>
+                          </Button>
                         </PopoverClose>
-                        <button
+                        <Button
                           type="button"
-                          className="appearance-none border-0 bg-transparent p-0 cursor-pointer text-[var(--text-secondary)]"
+                          size="xs"
+                          variant="ghost"
                           onClick={() => setProposalReview({ bot, item })}
                         >
                           Review
-                        </button>
+                        </Button>
                       </div>
                     )}
                   </li>
@@ -902,18 +912,47 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
                         </small>
                       </div>
                     </div>
-                    <PopoverClose asChild>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => onOpen(rem.bot_id, "chat")}
-                      >
-                        Chat
-                      </Button>
-                    </PopoverClose>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={Boolean(busyKey)}
+                          aria-label={`More actions for ${rem.title}`}
+                        >
+                          <MoreHorizontal size={14} aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            setOpen(false);
+                            onOpen(rem.bot_id, "chat");
+                          }}
+                        >
+                          Open chat
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            setEditingReminder(rem);
+                            setEditRemTitle(rem.title);
+                            setEditRemLocal(toDatetimeLocalValue(rem.due_at));
+                          }}
+                        >
+                          Edit reminder
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          variant="destructive"
+                          onSelect={() => void handleReminderAction(rem, "dismiss")}
+                        >
+                          Dismiss
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <div className="mt-2 flex items-center gap-1.5">
                     <Button
                       type="button"
                       size="xs"
@@ -923,55 +962,30 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
                     >
                       Done
                     </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="secondary"
-                      disabled={Boolean(busyKey)}
-                      onClick={() => void handleReminderAction(rem, "snooze_15m")}
-                    >
-                      +15m
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="secondary"
-                      disabled={Boolean(busyKey)}
-                      onClick={() => void handleReminderAction(rem, "snooze_1h")}
-                    >
-                      +1h
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="secondary"
-                      disabled={Boolean(busyKey)}
-                      onClick={() => void handleReminderAction(rem, "snooze_tomorrow")}
-                    >
-                      Tomorrow
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={Boolean(busyKey)}
-                      onClick={() => {
-                        setEditingReminder(rem);
-                        setEditRemTitle(rem.title);
-                        setEditRemLocal(toDatetimeLocalValue(rem.due_at));
-                      }}
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={Boolean(busyKey)}
-                      onClick={() => void handleReminderAction(rem, "dismiss")}
-                    >
-                      Dismiss
-                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={Boolean(busyKey)}
+                        >
+                          <span>Snooze</span>
+                          <ChevronDown size={12} className="opacity-70" aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start">
+                        <DropdownMenuItem onSelect={() => void handleReminderAction(rem, "snooze_15m")}>
+                          +15 minutes
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => void handleReminderAction(rem, "snooze_1h")}>
+                          +1 hour
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => void handleReminderAction(rem, "snooze_tomorrow")}>
+                          Tomorrow morning
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 </li>
                 );

@@ -30,6 +30,7 @@ import {
   GlassMenuTrigger,
 } from "@/components/liquid-glass/glass-menu";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -271,7 +272,7 @@ export function Sidebar({
             aria-label="Create or quick actions"
             title="Create or jump"
           >
-            <Plus size={18} strokeWidth={2} aria-hidden="true" />
+            <Plus size={15} aria-hidden="true" />
           </GlassMenuTrigger>
           <GlassMenuContent
             side="bottom"
@@ -327,8 +328,11 @@ export function Sidebar({
         {filter === "all" && (
           <nav aria-label="Rooms" className="room-nav">
             <div className="room-nav__title">
-              Rooms
-              <button type="button" onClick={onNewRoom}><Plus size={14} /> New room</button>
+              <span>Rooms</span>
+              <button type="button" onClick={onNewRoom}>
+                <Plus size={12} aria-hidden="true" />
+                <span>New room</span>
+              </button>
             </div>
             {rooms.filter((room) => room.name.toLowerCase().includes(query)).map((room) => {
               const key = "room:" + room.id;
@@ -663,17 +667,19 @@ export function Sidebar({
                           {bot.name} <small>@{bot.id}</small>
                         </span>
                         {bot.status.kind !== "ok" && <small>Repair config</small>}
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={checked}
                           disabled={editRoomSaving || bot.status.kind !== "ok"}
-                          onChange={(e) =>
+                          onCheckedChange={(val) => {
+                            const isChecked = val === true;
                             setEditRoomMembers((prev) =>
-                              e.target.checked
-                                ? [...prev, bot.id]
+                              isChecked
+                                ? prev.includes(bot.id)
+                                  ? prev
+                                  : [...prev, bot.id]
                                 : prev.filter((id) => id !== bot.id),
-                            )
-                          }
+                            );
+                          }}
                         />
                       </label>
                     );

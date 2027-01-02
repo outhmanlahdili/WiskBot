@@ -29,6 +29,7 @@ import type {
   McpTransport,
 } from "@/types/bot";
 import { Button as ActionButton } from "@/components/ui/button-clean";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { ExtensionBridgeCard } from "./ExtensionBridgeCard";
@@ -416,11 +417,11 @@ export function McpServersSection({ active }: McpServersSectionProps) {
       <div className="settings-group">
         <div className="settings-group__head">
           <h4 className="settings-group__heading">Built-in browser</h4>
-          <span className="settings-group__meta">0 DH · Local</span>
+          <span className="settings-group__meta">Local</span>
         </div>
         <div className="settings-card">
           <div className="settings-row">
-            <div className="settings-row__lead">
+            <div className="settings-row__main">
               <span className="settings-row__leading" aria-hidden="true">
                 <SolidServer size={17} />
               </span>
@@ -460,12 +461,12 @@ export function McpServersSection({ active }: McpServersSectionProps) {
               type="button"
               variant="secondary"
               size="sm"
+              icon={<Plus size={13} aria-hidden="true" />}
               onClick={() => {
                 setError(null);
                 setDraft({ ...preset.draft });
               }}
             >
-              <Plus size={14} strokeWidth={1.5} />
               {preset.label}
             </ActionButton>
           ))}
@@ -484,12 +485,12 @@ export function McpServersSection({ active }: McpServersSectionProps) {
               type="button"
               variant="secondary"
               size="sm"
+              icon={<Plus size={13} aria-hidden="true" />}
               onClick={() => {
                 setError(null);
                 setDraft({ ...preset.draft });
               }}
             >
-              <Plus size={14} strokeWidth={1.5} />
               {preset.label}
             </ActionButton>
           ))}
@@ -813,11 +814,11 @@ export function McpServersSection({ active }: McpServersSectionProps) {
               return (
                 <div key={config.id} className="border-b last:border-b-0" style={{ borderColor: "var(--border-subtle)" }}>
                   <div className="settings-row">
-                    <div className="settings-row__lead min-w-0">
+                    <div className="settings-row__main">
                       <span className="settings-row__leading" aria-hidden="true">
                         <SolidPlug size={17} />
                       </span>
-                      <div className="settings-row__info min-w-0">
+                      <div className="settings-row__info">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="settings-row__label truncate">{config.name}</span>
                           <span
@@ -871,15 +872,17 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                         type="button"
                         variant="secondary"
                         size="sm"
+                        icon={<RefreshCw size={13} aria-hidden="true" />}
+                        loading={testingId === config.id}
                         onClick={() => void handleTest(config.id)}
                         disabled={testingId === config.id}
                       >
-                        <RefreshCw size={13} strokeWidth={1.5} />
                         {testingId === config.id ? "Testing…" : "Test"}
                       </ActionButton>
-                      <button
+                      <Button
                         type="button"
-                        className="icon-btn"
+                        variant="ghost"
+                        size="icon-sm"
                         aria-label={`Edit ${config.name}`}
                         onClick={() => {
                           setError(null);
@@ -907,16 +910,17 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                           });
                         }}
                       >
-                        <PencilEdit size={14} strokeWidth={1.5} />
-                      </button>
-                      <button
+                        <PencilEdit size={14} aria-hidden="true" />
+                      </Button>
+                      <Button
                         type="button"
-                        className="icon-btn"
+                        variant="ghost"
+                        size="icon-sm"
                         aria-label={`Delete ${config.name}`}
                         onClick={() => void handleDelete(config.id)}
                       >
-                        <Trash2 size={14} strokeWidth={1.5} />
-                      </button>
+                        <Trash2 size={14} aria-hidden="true" />
+                      </Button>
                       <Switch
                         checked={config.enabled}
                         onCheckedChange={(checked) =>

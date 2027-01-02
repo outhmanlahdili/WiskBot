@@ -52,6 +52,7 @@ import { CustomProviderForm } from "./settings/CustomProviderForm";
 import { McpServersSection } from "./settings/McpServersSection";
 import { ConnectorsSection } from "./settings/ConnectorsSection";
 import { Button as ActionButton } from "@/components/ui/button-clean";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -94,6 +95,45 @@ const NAV_GROUP_LABELS: Record<SettingsNavGroup, string> = {
   workspace: "Workspace",
   bots: "Your bots",
   app: "This app",
+};
+
+const SECTION_META: Record<SettingsSection, { title: string; desc?: string }> = {
+  general: {
+    title: "General",
+    desc: "Typing, panels, and background behavior",
+  },
+  appearance: {
+    title: "Appearance",
+    desc: "Theme, message bubbles, and chat spacing",
+  },
+  providers: {
+    title: "Providers & Keys",
+    desc: "Run local models or store API keys in Windows Credential Manager",
+  },
+  connectors: {
+    title: "Connectors",
+    desc: "Connect accounts once and choose which bots can use them",
+  },
+  mcp: {
+    title: "MCP & Browser",
+    desc: "Connect local MCP servers and render JavaScript pages with your installed browser",
+  },
+  daemon: {
+    title: "24/7 Daemon",
+    desc: "Local schedules run while WiskBot is open. The daemon handles 24/7 bots.",
+  },
+  workspace: {
+    title: "Workspace & Safety",
+    desc: "Every bot is stored as plain files on your disk",
+  },
+  shortcuts: {
+    title: "Shortcuts",
+    desc: "Move between bots, panels, and settings with the keyboard",
+  },
+  about: {
+    title: "About",
+    desc: "Open, local-first multi-agent workspace",
+  },
 };
 
 interface SettingsModalProps {
@@ -1102,22 +1142,31 @@ export function SettingsModal({
           </aside>
 
           <div className="settings-modal__main overflow-hidden p-0">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <ActionButton
-                  ref={closeBtnRef}
-                  type="button"
-                  variant="ghost"
-                  size="lg"
-                  className="settings-modal__close z-10"
-                  disabled={busy}
-                  onClick={onClose}
-                  icon={<X size={16} strokeWidth={1.5} />}
-                  aria-label="Close Settings"
-                />
-              </TooltipTrigger>
-              <TooltipContent>Close (Esc)</TooltipContent>
-            </Tooltip>
+            <header className="settings-modal__header">
+              <div className="settings-modal__header-text">
+                <h3 className="settings-pane__title">{SECTION_META[section].title}</h3>
+                {SECTION_META[section].desc && (
+                  <p className="settings-pane__desc">{SECTION_META[section].desc}</p>
+                )}
+              </div>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    ref={closeBtnRef}
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="settings-modal__close"
+                    disabled={busy}
+                    onClick={onClose}
+                    aria-label="Close Settings"
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Close (Esc)</TooltipContent>
+              </Tooltip>
+            </header>
 
             <ScrollArea className="min-h-0 flex-1">
               <div className="settings-modal__scroll-inner">
@@ -1128,10 +1177,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-general"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">General</h3>
-                    </header>
-
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Typing and sending</h4>
                       <div className="settings-card">
@@ -1314,10 +1359,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-appearance"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">Appearance</h3>
-                    </header>
-
                     <div className="settings-group">
                       <h4 className="settings-group__heading">How it looks</h4>
                       <div className="settings-card">
@@ -1418,13 +1459,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-providers"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">Providers &amp; Keys</h3>
-                      <p className="settings-pane__desc">
-                        Run local models or store API keys in Windows Credential Manager
-                      </p>
-                    </header>
-
                     {providers.length === 0 ? (
                       <div className="settings-card">
                         <div className="settings-row">
@@ -1625,12 +1659,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-connectors"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">Connectors</h3>
-                      <p className="settings-pane__desc">
-                        Connect accounts once and choose which bots can use them
-                      </p>
-                    </header>
                     <ConnectorsSection
                       active={open && section === "connectors"}
                       bots={bots.filter((b) => b.execution_target === "local")}
@@ -1646,12 +1674,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-mcp"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">MCP &amp; Browser</h3>
-                      <p className="settings-pane__desc">
-                        Connect local MCP servers and render JavaScript pages with your installed browser
-                      </p>
-                    </header>
                     <McpServersSection active={open && section === "mcp"} />
                   </section>
                 )}
@@ -1663,13 +1685,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-daemon"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">24/7 Daemon</h3>
-                      <p className="settings-pane__desc">
-                        Local schedules run while WiskBot is open. The daemon handles 24/7 bots.
-                      </p>
-                    </header>
-
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Background worker</h4>
                       <div className="settings-card">
@@ -2030,13 +2045,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-workspace"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">Workspace &amp; Safety</h3>
-                      <p className="settings-pane__desc">
-                        Every bot is stored as plain files on your disk
-                      </p>
-                    </header>
-
                     <div className="settings-group">
                       <h4 className="settings-group__heading">Protection</h4>
                       <div className="settings-card">
@@ -2216,13 +2224,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-shortcuts"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">Shortcuts</h3>
-                      <p className="settings-pane__desc">
-                        Move between bots, panels, and settings with the keyboard
-                      </p>
-                    </header>
-
                     {shortcutGroups.map((group) => (
                       <div key={group.heading} className="settings-group">
                         <h4 className="settings-group__heading">{group.heading}</h4>
@@ -2251,13 +2252,6 @@ export function SettingsModal({
                     aria-labelledby="settings-tab-about"
                     className="settings-pane"
                   >
-                    <header className="settings-pane__header">
-                      <h3 className="settings-pane__title">About</h3>
-                      <p className="settings-pane__desc">
-                        Open, local-first multi-agent workspace
-                      </p>
-                    </header>
-
                     <div className="settings-group">
                       <h4 className="settings-group__heading">WiskBot</h4>
                       <div className="settings-card">

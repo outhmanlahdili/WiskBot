@@ -3,6 +3,13 @@ import type { BotSummary, ChatMessage } from "@/types/bot";
 import { roomAddress } from "@/lib/rooms";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./ui/select";
 import { Textarea } from "./ui/textarea";
 
 interface Props {
@@ -40,11 +47,21 @@ export function RoomHandoff({ reply, members, onConfirm }: Props) {
           setSending(false);
           if (ok) setOpen(false);
         }}>
-          <label className="field">Send to
-            <select value={target} onChange={(e) => setTarget(e.target.value)}>
-              {targets.map((b) => <option key={b.id} value={b.id}>{b.name} · @{b.id}</option>)}
-            </select>
-          </label>
+          <div className="field">
+            <span className="field__label" id="room-handoff-target-label">Send to</span>
+            <Select value={target} onValueChange={setTarget}>
+              <SelectTrigger aria-labelledby="room-handoff-target-label" className="w-full">
+                <SelectValue placeholder="Choose a bot" />
+              </SelectTrigger>
+              <SelectContent>
+                {targets.map((b) => (
+                  <SelectItem key={b.id} value={b.id}>
+                    {b.name} · @{b.id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <label className="field">Task
             <Textarea value={task} placeholder="What should the next bot do?" required
               onChange={(e) => setTask(e.target.value)} />
