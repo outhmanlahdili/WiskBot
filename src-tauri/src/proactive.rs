@@ -356,6 +356,7 @@ pub struct Inbox {
     reminders: Vec<crate::reminders::Reminder>,
     unavailable: Vec<String>,
     any_enabled: bool,
+    any_initiative_enabled: bool,
 }
 
 #[tauri::command]
@@ -400,6 +401,9 @@ pub async fn get_proactive_inbox(state: State<'_, AppState>) -> Result<Inbox, Er
                 Ok(check_in) => {
                     if bot.execution_target == ExecutionTarget::Local && check_in.settings.enabled {
                         inbox.any_enabled = true;
+                        if check_in.settings.initiative && !check_in.settings.initiative_paused {
+                            inbox.any_initiative_enabled = true;
+                        }
                     }
                     if let Some(brief) = check_in.latest_brief {
                         inbox.briefs.push((bot.id, brief));

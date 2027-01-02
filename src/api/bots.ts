@@ -33,6 +33,7 @@ import type {
   ProviderSettingsSummary,
   QueuedApproval,
   Reminder,
+  ReminderKind,
   ReminderParseResult,
   Room,
   WatchedSource,
@@ -758,12 +759,16 @@ export function createReminder(params: {
   bot: string;
   title: string;
   dueAt: string;
+  kind?: ReminderKind;
+  sourceText?: string | null;
   sourceMessageId?: string | null;
 }): Promise<Reminder> {
   return invoke<Reminder>("create_reminder", {
     bot: params.bot,
     title: params.title,
     dueAt: params.dueAt,
+    kind: params.kind ?? null,
+    sourceText: params.sourceText ?? null,
     sourceMessageId: params.sourceMessageId ?? null,
   });
 }

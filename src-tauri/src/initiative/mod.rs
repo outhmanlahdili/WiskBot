@@ -14,7 +14,7 @@ use crate::local_inference::resolve_effective_model;
 use crate::open_loops::{self, OpenLoop};
 use crate::proactive::bot_dir;
 use crate::AppState;
-use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -854,6 +854,60 @@ fn validate_permission(perms: &wiskbot_core::ToolPermissions, kind: ProposedActi
     Ok(())
 }
 
+/// Revalidates live source context immediately before executing an approved proposal.
+/// Ensures stale proposals (e.g., recovered or disabled routine) fail closed without executing.
+fn revalidate_proposal_context(
+    store: &BotStore,
+    config: &BotConfig,
+    item: &Proposal,
+) -> Result<(), CoreError> {
+    if let Some(bound) = &item.action {
+        validate_permission(&config.permissions, bound.kind)?;
+    }
+    if item.topic == "routines" {
+        let routine_id = item
+            .key
+            .strip_prefix("routine:")
+            .and_then(|rest| rest.split(':').next())
+            .ok_or_else(|| CoreError::Validation("Routine proposal metadata is invalid.".into()))?;
+        let def = config
+            .schedule
+            .routines
+            .iter()
+            .find(|r| r.id == routine_id);
+        if !def.is_some_and(|r| r.enabled) {
+            return Err(CoreError::Validation(
+                "Routine was removed or disabled since this suggestion was created.".into(),
+            ));
+        }
+        let state = store.routine_state(config)?;
+        let Some(run) = state.routines.get(routine_id) else {
+            return Err(CoreError::Validation(
+                "Routine state is no longer available. Refresh before acting.".into(),
+            ));
+        };
+        if !matches!(run.status, Status::Failed | Status::Interrupted) {
+            return Err(CoreError::Validation(
+                "Routine has already recovered or changed state since this suggestion was created."
+                    .into(),
+            ));
+        }
+        if let Some(rev) = item.signal_revision.as_deref() {
+            let current_stamp = run
+                .last_attempt_at
+                .map(|t| t.timestamp().to_string())
+                .unwrap_or_default();
+            if !current_stamp.is_empty() && current_stamp != rev {
+                return Err(CoreError::Validation(
+                    "Routine state changed since this suggestion was created. Refresh before acting."
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn execute_proposed_action(
     state: &AppState,
     bot_id: &str,
@@ -1148,6 +1202,7 @@ pub async fn initiative_decide(
                 if let Some(bound) = &item.action {
                     validate_permission(&config.permissions, bound.kind)?;
                 }
+                revalidate_proposal_context(store, &config, &item)?;
                 save(&dir, &data)?;
                 Ok(item)
             })
@@ -2094,7 +2149,9 @@ fn collect_routine_signals(
             "Routine \"{name}\" {state_label} ({err_detail}).{last_audit_note}{last_chat_hint} Next step: inspect prerequisites in Routines, review the recovery checklist, and re-run once fixed."
         );
         let slug: String = sha256_hex(routine_id).chars().take(10).collect();
-        let action = if config.permissions.write_files != wiskbot_core::models::PermissionMode::Deny {
+        let action = if config.permissions.write_files != wiskbot_core::models::PermissionMode::Deny
+            && !config.permissions.sandbox
+        {
             ProposedAction {
                 kind: ProposedActionKind::CreateDeliverable,
                 target: format!("routine-recovery-{slug}.md"),
@@ -2258,6 +2315,230 @@ fn sanitize_inline(raw: &str, max_chars: usize, fallback: &str) -> String {
         let truncated: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
         format!("{}…", truncated.trim_end())
     }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Default)]
+pub(crate) struct BackgroundPollResult {
+    pub changed: bool,
+    pub posted_history: bool,
+    pub added_count: usize,
+    pub notification_events: Vec<(String, String)>,
+}
+
+/// Core testable background initiative trigger for one local bot (no AppHandle/LLM required).
+/// Respects opt-in `initiative_enabled`, quiet hours, cooldown, nudge caps, dedup, and rejection records.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_background_initiative_for_bot(
+    store: &BotStore,
+    data_dir: &Path,
+    bot_id: &str,
+    now: DateTime<Utc>,
+    today_local: NaiveDate,
+    now_local_time: NaiveTime,
+    forced: bool,
+    extra_signals: &[Signal],
+) -> Result<BackgroundPollResult, CoreError> {
+    let dir = bot_dir(store, bot_id)?;
+    with_file_lock(&dir.join(".wiskbot.lock"), || {
+        if !crate::proactive::initiative_enabled(&dir)? {
+            return Ok(BackgroundPollResult::default());
+        }
+        let settings = crate::proactive::load_settings(&dir)?;
+        if !forced && crate::proactive::is_in_quiet_hours(&settings, now_local_time) {
+            return Ok(BackgroundPollResult::default());
+        }
+        let mut current = load(&dir)?;
+        if !current.is_due(now, forced) {
+            return Ok(BackgroundPollResult::default());
+        }
+        let details = store.get_bot(bot_id)?;
+        let Some(config) = details
+            .config
+            .filter(|c| c.execution_target == ExecutionTarget::Local)
+        else {
+            return Ok(BackgroundPollResult::default());
+        };
+        let messages = store.load_messages(bot_id).unwrap_or_default();
+        let pending_approvals = store
+            .load_pending_approvals(Some(bot_id))
+            .map_or(0, |items| items.len());
+        let mut signals = Vec::new();
+        let has_github_review = collect_github_signal(data_dir, bot_id, &mut signals);
+        collect_folder_signal(&dir, now, &mut signals);
+        collect_routine_signals(store, &config, &messages, now, &mut signals);
+        signals.extend_from_slice(extra_signals);
+
+        let res = merge_signals_and_loops_with_limits(
+            &mut current,
+            bot_id,
+            &details.memory_md,
+            &messages,
+            &signals,
+            pending_approvals,
+            0,
+            has_github_review,
+            now,
+            Duration::hours(CHAT_OPEN_LOOP_MIN_AGE_HOURS),
+            settings.max_nudges_per_day.clamp(1, 10),
+            today_local,
+        );
+
+        let mut posted_history = false;
+        let mut notif_events = Vec::new();
+        for p in current.proposals.clone() {
+            if current.thread_posted_keys.iter().any(|k| k == &p.key) {
+                continue;
+            }
+            let src = p.source_label.as_deref().unwrap_or(p.topic.as_str());
+            let why = p.reason.as_deref().unwrap_or("Needs review");
+            let msg_text = format!(
+                "{}\nSource: {src} · Why now: {why}\n\n{}\n\nPrepared next step is waiting for your approval in the Proactive Inbox.",
+                p.title, p.proposal
+            );
+            let msg = wiskbot_core::ChatMessage::new(
+                ChatRole::Assistant,
+                msg_text,
+                Some("proactive".into()),
+                Some(p.topic.clone()),
+            );
+            store.append_message(bot_id, &msg)?;
+            current.record_thread_posted(&p.key);
+            posted_history = true;
+            notif_events.push((format!("initiative:{bot_id}:{}", p.key), format!("{}: {why}", p.title)));
+        }
+        current.last_checked_at = Some(now);
+        save(&dir, &current)?;
+        Ok(BackgroundPollResult {
+            changed: res.changed || posted_history,
+            posted_history,
+            added_count: res.added_count,
+            notification_events: notif_events,
+        })
+    })
+}
+
+/// Core testable approval/rejection decision path matching `initiative_decide`.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_local_proposal_decision(
+    store: &BotStore,
+    data_dir: &Path,
+    bot_id: &str,
+    key: &str,
+    action: &str,
+    text: &str,
+    expected_digest: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<InitiativeDecisionResult, CoreError> {
+    let dir = bot_dir(store, bot_id)?;
+    if matches!(action, "approve" | "approve_edited") {
+        let mut claimed = with_file_lock(&dir.join(".wiskbot.lock"), || {
+            let config = store
+                .get_bot(bot_id)?
+                .config
+                .filter(|cfg| cfg.execution_target == ExecutionTarget::Local)
+                .ok_or_else(|| CoreError::Validation("Initiative requires a local bot.".into()))?;
+            if !crate::proactive::initiative_enabled(&dir)? {
+                return Err(CoreError::Validation("Initiative is disabled.".into()));
+            }
+            let mut data = load(&dir)?;
+            let item =
+                data.claim_for_approval(bot_id, key, action, text, expected_digest, now)?;
+            revalidate_proposal_context(store, &config, &item)?;
+            save(&dir, &data)?;
+            Ok(item)
+        })?;
+
+        let act = claimed.action.clone().unwrap();
+        let (outcome, deliverable_path) = match act.kind {
+            ProposedActionKind::CreateDeliverable => {
+                let filename = sanitize_deliverable_filename(&act.target);
+                let content = format!(
+                    "# {}\n\n{}\n",
+                    claimed.title, claimed.proposal
+                );
+                match wiskbot_core::deliverables::create_output(data_dir, bot_id, &filename, &content) {
+                    Ok(_) => (
+                        ProposalOutcome {
+                            status: ProposalOutcomeStatus::Executed,
+                            message: format!("Created deliverable '{filename}'."),
+                            at: now,
+                            detail: Some(filename.clone()),
+                        },
+                        Some(filename),
+                    ),
+                    Err(err) => (
+                        ProposalOutcome {
+                            status: ProposalOutcomeStatus::Failed,
+                            message: format!("Could not create deliverable: {err}"),
+                            at: now,
+                            detail: None,
+                        },
+                        None,
+                    ),
+                }
+            }
+            ProposedActionKind::SaveMemoryNote => {
+                let date_str = now.format("%Y-%m-%d").to_string();
+                let _ = store.append_memory(bot_id, &format!("- [{date_str}] {}: {}", claimed.title, claimed.proposal))?;
+                (
+                    ProposalOutcome {
+                        status: ProposalOutcomeStatus::Executed,
+                        message: "Saved note to MEMORY.md.".into(),
+                        at: now,
+                        detail: Some("MEMORY.md".into()),
+                    },
+                    None,
+                )
+            }
+            _ => (
+                ProposalOutcome {
+                    status: ProposalOutcomeStatus::Executed,
+                    message: "Prepared action opened.".into(),
+                    at: now,
+                    detail: None,
+                },
+                None,
+            ),
+        };
+        let status_str = if outcome.status == ProposalOutcomeStatus::Executed {
+            "executed"
+        } else {
+            "failed"
+        };
+        let entry = AuditEntry::new(
+            bot_id.to_string(),
+            format!("initiative:{}", act.kind.as_str()),
+            format!("{} (digest:{})", act.target, claimed.payload_digest_sha256.as_deref().unwrap_or("")),
+            ToolRiskLevel::Medium,
+            ApprovalOutcome::ApprovedOnce,
+            status_str.into(),
+            outcome.message.clone(),
+        );
+        store.append_audit_entry(bot_id, &entry)?;
+        claimed.outcome = Some(outcome.clone());
+        with_file_lock(&dir.join(".wiskbot.lock"), || {
+            let mut data = load(&dir)?;
+            data.record_accepted(claimed);
+            save(&dir, &data)
+        })?;
+        return Ok(InitiativeDecisionResult {
+            status: status_str.into(),
+            message: outcome.message.clone(),
+            outcome: Some(outcome),
+            open_chat_prompt: None,
+            deliverable_path,
+        });
+    }
+
+    with_file_lock(&dir.join(".wiskbot.lock"), || {
+        let mut data = load(&dir)?;
+        let res = data.apply_decision(bot_id, key, action, text, expected_digest, now)?;
+        save(&dir, &data)?;
+        Ok(res)
+    })
 }
 
 #[cfg(test)]
@@ -2857,5 +3138,272 @@ mod tests {
         );
         assert_eq!(repoll.added_count, 0);
         assert!(store.proposals.is_empty());
+    }
+
+    fn setup_bot_with_failed_routine(
+        enable_initiative: bool,
+        pause_initiative: bool,
+    ) -> (std::path::PathBuf, BotStore, String, DateTime<Utc>) {
+        let root = std::env::temp_dir().join(format!(
+            "wiskbot-initiative-e2e-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = BotStore::new(root.clone());
+        store.init_and_seed().unwrap();
+        store
+            .create_bot(wiskbot_core::models::CreateBotRequest {
+                id: Some("autob".into()),
+                name: "AutoBot".into(),
+                role: Some("Assistant".into()),
+                description: None,
+                avatar_id: None,
+                execution_target: Some(ExecutionTarget::Local),
+                model: None,
+            })
+            .unwrap();
+        let dir = bot_dir(&store, "autob").unwrap();
+        let mut cfg = store.get_bot("autob").unwrap().config.unwrap();
+        cfg.permissions.write_files = wiskbot_core::models::PermissionMode::Ask;
+        cfg.permissions.sandbox = false;
+        cfg.schedule.enabled = true;
+        cfg.schedule.routines.push(wiskbot_core::models::RoutineConfig {
+            id: "nightly".into(),
+            name: "Nightly Sync".into(),
+            prompt: "Run nightly summary".into(),
+            cron: "0 2 * * *".into(),
+            enabled: true,
+            last_run_at: None,
+        });
+        let raw_cfg = serde_json::to_string_pretty(&cfg).unwrap();
+        std::fs::write(dir.join("config.json"), raw_cfg).unwrap();
+
+        let now = Utc::now();
+        let failed_at = now - Duration::minutes(10);
+        let mut rstate = store.routine_state(&cfg).unwrap();
+        rstate.sync(&cfg, now);
+        if let Some(prog) = rstate.routines.get_mut("nightly") {
+            prog.status = Status::Failed;
+            prog.last_attempt_at = Some(failed_at);
+            prog.last_error = Some("Provider timeout".into());
+        }
+        std::fs::write(
+            dir.join("routine_state.json"),
+            serde_json::to_string_pretty(&rstate).unwrap(),
+        )
+        .unwrap();
+
+        let proactive_json = serde_json::json!({
+            "enabled": enable_initiative,
+            "local_time": "09:00",
+            "initiative": enable_initiative,
+            "initiative_paused": pause_initiative,
+            "quiet_hours_enabled": false,
+            "quiet_start": "22:00",
+            "quiet_end": "08:00",
+            "max_nudges_per_day": 3
+        });
+        std::fs::write(
+            dir.join("proactive.json"),
+            serde_json::to_string_pretty(&proactive_json).unwrap(),
+        )
+        .unwrap();
+        let stamp = (now - Duration::minutes(10)).timestamp().to_string();
+        (root, store, stamp, now)
+    }
+
+    #[test]
+    fn background_trigger_produces_suggestion_without_chat_and_gates_write_behind_approval() {
+        let (root, store, stamp, now) = setup_bot_with_failed_routine(true, false);
+        assert!(store.load_messages("autob").unwrap().is_empty());
+
+        let poll_res = run_background_initiative_for_bot(
+            &store,
+            &root,
+            "autob",
+            now,
+            now.date_naive(),
+            NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            false,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(poll_res.added_count, 1);
+        assert!(poll_res.posted_history);
+
+        let dir = bot_dir(&store, "autob").unwrap();
+        let view = inbox_view(&dir).unwrap().expect("inbox view must exist");
+        assert_eq!(view.proposals.len(), 1);
+        let p = view.proposals[0].clone();
+        assert_eq!(p.key, format!("routine:nightly:{stamp}"));
+        let act = p.action.clone().unwrap();
+        assert_eq!(act.kind, ProposedActionKind::CreateDeliverable);
+
+        // ZERO file writes BEFORE approval.
+        let out_path = root.join("bots").join("autob").join("outputs").join(&act.target);
+        assert!(!out_path.exists(), "deliverable must not exist before approval");
+
+        // Approve once -> writes deliverable + records audit log.
+        let digest = p.payload_digest_sha256.clone();
+        let approved = execute_local_proposal_decision(
+            &store,
+            &root,
+            "autob",
+            &p.key,
+            "approve",
+            &p.proposal,
+            digest.as_deref(),
+            now + Duration::minutes(1),
+        )
+        .unwrap();
+        assert_eq!(approved.status, "executed");
+        assert!(approved.deliverable_path.is_some());
+        let audits = store.load_audit_log("autob").unwrap();
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].status, "executed");
+
+        // Replay approval fails closed (single execution only).
+        assert!(execute_local_proposal_decision(
+            &store,
+            &root,
+            "autob",
+            &p.key,
+            "approve",
+            &p.proposal,
+            digest.as_deref(),
+            now + Duration::minutes(2),
+        )
+        .is_err());
+        assert_eq!(store.load_audit_log("autob").unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn background_trigger_rejection_prevents_execution_and_retries() {
+        let (root, store, _stamp, now) = setup_bot_with_failed_routine(true, false);
+        run_background_initiative_for_bot(
+            &store,
+            &root,
+            "autob",
+            now,
+            now.date_naive(),
+            NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            false,
+            &[],
+        )
+        .unwrap();
+        let dir = bot_dir(&store, "autob").unwrap();
+        let p = inbox_view(&dir).unwrap().unwrap().proposals[0].clone();
+        let digest = p.payload_digest_sha256.clone();
+
+        // Reject (dismiss).
+        let rejected = execute_local_proposal_decision(
+            &store,
+            &root,
+            "autob",
+            &p.key,
+            "dismiss",
+            "",
+            digest.as_deref(),
+            now + Duration::minutes(1),
+        )
+        .unwrap();
+        assert_eq!(rejected.status, "dismissed");
+        assert!(store.load_audit_log("autob").unwrap().is_empty());
+
+        // Re-poll must NOT re-propose or execute it.
+        let repoll = run_background_initiative_for_bot(
+            &store,
+            &root,
+            "autob",
+            now + Duration::hours(3),
+            now.date_naive(),
+            NaiveTime::from_hms_opt(15, 0, 0).unwrap(),
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(repoll.added_count, 0);
+        assert!(execute_local_proposal_decision(
+            &store,
+            &root,
+            "autob",
+            &p.key,
+            "approve",
+            &p.proposal,
+            digest.as_deref(),
+            now + Duration::hours(3),
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn disabled_initiative_stays_silent_and_stale_approval_is_refused() {
+        // (a) Disabled initiative stays silent even with a failed routine.
+        let (root_off, store_off, _stamp, now) = setup_bot_with_failed_routine(false, false);
+        let res_off = run_background_initiative_for_bot(
+            &store_off,
+            &root_off,
+            "autob",
+            now,
+            now.date_naive(),
+            NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(res_off.added_count, 0);
+        assert!(store_off.load_messages("autob").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root_off);
+
+        // (b) Stale approval refused when routine recovers before user approves.
+        let (root, store, _stamp, now) = setup_bot_with_failed_routine(true, false);
+        run_background_initiative_for_bot(
+            &store,
+            &root,
+            "autob",
+            now,
+            now.date_naive(),
+            NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            false,
+            &[],
+        )
+        .unwrap();
+        let dir = bot_dir(&store, "autob").unwrap();
+        let p = inbox_view(&dir).unwrap().unwrap().proposals[0].clone();
+        let digest = p.payload_digest_sha256.clone();
+
+        // Routine recovers to Completed before approval.
+        let cfg = store.get_bot("autob").unwrap().config.unwrap();
+        let mut rstate = store.routine_state(&cfg).unwrap();
+        if let Some(run) = rstate.routines.get_mut("nightly") {
+            run.status = Status::Completed;
+            run.last_error = None;
+        }
+        std::fs::write(
+            dir.join("routine_state.json"),
+            serde_json::to_string_pretty(&rstate).unwrap(),
+        )
+        .unwrap();
+
+        let err = execute_local_proposal_decision(
+            &store,
+            &root,
+            "autob",
+            &p.key,
+            "approve",
+            &p.proposal,
+            digest.as_deref(),
+            now + Duration::minutes(5),
+        );
+        assert!(err.is_err(), "stale recovered routine proposal must fail closed");
+        assert!(store.load_audit_log("autob").unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -47,15 +47,25 @@ export function ReminderConfirmCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const isFollowUp = parsed.item_kind === "follow_up";
+  const noun = isFollowUp ? "follow-up" : "reminder";
+  const Noun = isFollowUp ? "Follow-up" : "Reminder";
+
   async function save(dueIso: string) {
     if (!title.trim()) {
-      setError("Reminder text cannot be empty.");
+      setError(`${Noun} text cannot be empty.`);
       return;
     }
     setBusy(true);
     setError("");
     try {
-      await createReminder({ bot: botId, title: title.trim(), dueAt: dueIso });
+      await createReminder({
+        bot: botId,
+        title: title.trim(),
+        dueAt: dueIso,
+        kind: parsed.item_kind,
+        sourceText: originalText,
+      });
       onSaved();
     } catch (err) {
       setError(formatBackendError(err));
@@ -80,16 +90,16 @@ export function ReminderConfirmCard({
           <div className="min-w-0 space-y-0.5">
             {parsed.kind === "resolved" ? (
               <>
-                <div className="font-medium truncate">Save reminder: {title}</div>
+                <div className="font-medium truncate">Save {noun}: {title}</div>
                 <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                  {parsed.candidate.label} · local desktop, no model call
+                  {parsed.candidate.label} · local desktop, saved to Inbox
                 </div>
               </>
             ) : (
               <>
                 <div className="font-medium">{parsed.question}</div>
                 <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                  Reminder: {title}
+                  {Noun}: {title}
                 </div>
               </>
             )}
@@ -146,7 +156,7 @@ export function ReminderConfirmCard({
               disabled={busy}
               onClick={() => void save(parsed.candidate.due_at)}
             >
-              {busy ? "Saving…" : "Save reminder"}
+              {busy ? "Saving…" : `Save ${noun}`}
             </Button>
           ) : (
             parsed.options.map((opt) => (
@@ -275,13 +285,33 @@ export function ActiveRemindersBar({ botId }: { botId: string }) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Clock size={12} aria-hidden="true" />
+                <span className="shrink-0 text-[10.5px] font-medium px-1.5 py-0.5 rounded" style={{ background: "var(--bg-surface)", color: "var(--text-secondary)" }}>
+                  {r.kind === "follow_up" ? "Follow-up" : "Reminder"}
+                </span>
                 <span className="truncate font-medium">{r.title}</span>
                 <span className="shrink-0 text-[11px]" style={{ color: "var(--text-secondary)" }}>
                   {formatLocalDateTime(r.due_at)} ({r.timezone_label})
-                  {r.status === "delivered" ? " · Due" : ""}
+                  {r.status === "delivered" ? " · Due" : r.status === "snoozed" ? " · Snoozed" : ""}
                 </span>
               </div>
               <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={busyId === r.id}
+                  onClick={async () => {
+                    setBusyId(r.id);
+                    try {
+                      await dismissReminder({ bot: r.bot_id, id: r.id, status: "done" });
+                      void load();
+                    } finally {
+                      setBusyId(null);
+                    }
+                  }}
+                >
+                  Done
+                </Button>
                 <Button
                   type="button"
                   size="xs"

@@ -909,6 +909,8 @@ export interface ExtensionBridgeStatus {
   latest_tab: SharedBrowserTab | null;
 }
 
+export type ReminderKind = "reminder" | "follow_up";
+
 export type ReminderStatus =
   | "scheduled"
   | "delivered"
@@ -919,6 +921,7 @@ export type ReminderStatus =
 export interface Reminder {
   id: string;
   bot_id: string;
+  kind?: ReminderKind;
   title: string;
   due_at: string;
   timezone_label: string;
@@ -940,8 +943,8 @@ export interface ReminderCandidate {
 
 export type ReminderParseResult =
   | { kind: "none" }
-  | { kind: "resolved"; title: string; candidate: ReminderCandidate }
-  | { kind: "ambiguous"; title: string; question: string; options: ReminderCandidate[] };
+  | { kind: "resolved"; item_kind: ReminderKind; title: string; candidate: ReminderCandidate }
+  | { kind: "ambiguous"; item_kind: ReminderKind; title: string; question: string; options: ReminderCandidate[] };
 
 export interface ProactiveCheckInSettings {
   enabled: boolean;

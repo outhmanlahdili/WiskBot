@@ -88,6 +88,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { GitHubWorkflow } from "./GitHubWorkflow";
 import { listen } from "@tauri-apps/api/event";
 import { desktopStatus, isTauriRuntime, parseChatReminder } from "../api/bots";
+import { looksLikeProactiveChatIntent } from "../lib/proactiveHelpers";
 import type { ReminderParseResult } from "../types/bot";
 import { ActiveRemindersBar, ReminderConfirmCard } from "./ChatReminderControls";
 import { DesktopPreviewPanel } from "./DesktopPreviewPanel";
@@ -971,24 +972,15 @@ export function CenterWorkspace({
   async function submitMessage(text: string, fromDraft: boolean, bypassReminderParse = false) {
     const trimmed = text.trim();
     if (!trimmed || (!room && !bot?.config) || isStreaming || sending) return;
-    if (!bypassReminderParse && !room && bot && isTauriRuntime()) {
-      const lower = trimmed.toLowerCase();
-      if (
-        lower.startsWith("remind me ") ||
-        lower.startsWith("set a reminder ") ||
-        lower.startsWith("set reminder ") ||
-        lower.startsWith("create a reminder ") ||
-        lower.startsWith("reminder: ")
-      ) {
-        try {
-          const parsed = await parseChatReminder(trimmed);
-          if (parsed.kind !== "none") {
-            setPendingReminder({ botId: bot.id, originalText: trimmed, parsed });
-            return;
-          }
-        } catch {
-          // Fall through to normal chat if local parser is unavailable.
+    if (!bypassReminderParse && !room && bot && isTauriRuntime() && looksLikeProactiveChatIntent(trimmed)) {
+      try {
+        const parsed = await parseChatReminder(trimmed);
+        if (parsed.kind !== "none") {
+          setPendingReminder({ botId: bot.id, originalText: trimmed, parsed });
+          return;
         }
+      } catch {
+        // Fall through to normal chat if local parser is unavailable.
       }
     }
     setPendingReminder(null);

@@ -77,6 +77,7 @@ type Inbox = {
   reminders?: Reminder[];
   unavailable: string[];
   any_enabled?: boolean;
+  any_initiative_enabled?: boolean;
 };
 type Destination = "review" | "chat" | "routines" | "memory";
 type Props = {
@@ -634,15 +635,15 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
 
   async function handleReminderAction(
     rem: Reminder,
-    kind: "snooze_15m" | "snooze_1h" | "snooze_tomorrow" | "dismiss",
+    kind: "snooze_15m" | "snooze_1h" | "snooze_tomorrow" | "dismiss" | "done",
   ) {
     const id = `rem:${kind}:${rem.id}`;
     setBusyKey(id);
     setError("");
     try {
-      if (kind === "dismiss") {
-        await dismissReminder({ bot: rem.bot_id, id: rem.id, status: "dismissed" });
-        onNotify?.("info", "Reminder dismissed.");
+      if (kind === "dismiss" || kind === "done") {
+        await dismissReminder({ bot: rem.bot_id, id: rem.id, status: kind === "done" ? "done" : "dismissed" });
+        onNotify?.("info", kind === "done" ? "Marked done." : `${rem.kind === "follow_up" ? "Follow-up" : "Reminder"} dismissed.`);
       } else {
         const preset =
           kind === "snooze_15m" ? "15m" : kind === "snooze_1h" ? "1h" : "tomorrow_9am";
@@ -651,7 +652,7 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
           id: rem.id,
           until: computeSnoozeUntil(preset),
         });
-        onNotify?.("info", "Reminder snoozed.");
+        onNotify?.("info", `${rem.kind === "follow_up" ? "Follow-up" : "Reminder"} snoozed.`);
       }
       refresh();
     } catch (err) {
@@ -872,19 +873,32 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
               })}
             </ul>
           </section>}
-          {reminders.length > 0 && <section aria-label="Reminders">
-            <h3>Reminders</h3>
+          {reminders.length > 0 && <section aria-label="Reminders & follow-ups">
+            <h3>Reminders &amp; follow-ups</h3>
             <ul className="proactive-inbox__list">
-              {reminders.map((rem) => (
+              {reminders.map((rem) => {
+                const isFollowUp = rem.kind === "follow_up";
+                return (
                 <li key={`rem:${rem.id}`} className="proactive-inbox__card">
                   <div className="proactive-inbox__card-head">
                     <div className="proactive-inbox__card-brand min-w-0">
                       <Clock size={14} aria-hidden="true" />
                       <div className="proactive-inbox__card-meta min-w-0">
-                        <strong className="truncate">{rem.title}</strong>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <strong className="truncate">{rem.title}</strong>
+                          <span
+                            className="inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{
+                              background: isFollowUp ? "var(--brand-emerald-soft)" : "var(--bg-surface-hover)",
+                              color: isFollowUp ? "var(--brand-emerald-ink)" : "var(--text-secondary)",
+                            }}
+                          >
+                            {isFollowUp ? "Follow-up" : "Reminder"}
+                          </span>
+                        </div>
                         <small>
                           {botName(rem.bot_id)} · {formatLocalDateTime(rem.due_at)} ({rem.timezone_label})
-                          {rem.status === "delivered" ? " · Due" : rem.status === "snoozed" ? " · Snoozed" : ""}
+                          {rem.status === "delivered" ? " · Due" : rem.status === "snoozed" ? " · Snoozed" : " · Scheduled"}
                         </small>
                       </div>
                     </div>
@@ -900,6 +914,15 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
                     </PopoverClose>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => void handleReminderAction(rem, "done")}
+                    >
+                      Done
+                    </Button>
                     <Button
                       type="button"
                       size="xs"
@@ -951,7 +974,8 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
                     </Button>
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           </section>}
           {initiativeBriefs.length > 0 && <section aria-label="Teammate briefs">
@@ -1066,6 +1090,11 @@ export function ProactiveInbox({ bots, queued, active, routines, onOpen, onNotif
               })}
             </ul>
           </section>}
+          {inbox && !inbox.any_initiative_enabled && (count > 0 || hasInitiatives || reminders.length > 0 || inbox.briefs.length > 0 || recent.length > 0) && (
+            <p className="proactive-inbox__feedback" role="status">
+              Automatic suggestions are off — turn on Teammate initiative in a bot’s Routines tab.
+            </p>
+          )}
           {inbox && !count && !hasInitiatives && !reminders.length && !inbox.briefs.length && !recent.length && !inbox.unavailable.length && (
             <div className="proactive-inbox__empty">
               <InboxIcon size={18} aria-hidden="true" />

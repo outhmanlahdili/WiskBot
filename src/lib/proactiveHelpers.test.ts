@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   computeSnoozeUntil,
   isValidHHMM,
+  looksLikeProactiveChatIntent,
   sourceRefDestination,
   sourceStatusLabel,
 } from "./proactiveHelpers.ts";
@@ -37,5 +38,16 @@ describe("proactiveHelpers", () => {
     assert.equal(sourceStatusLabel("active"), "Active");
     assert.equal(sourceStatusLabel("privacy_blocked"), "Blocked");
     assert.equal(sourceStatusLabel("off"), "Off");
+  });
+
+  it("matches explicit reminders and follow-ups while ignoring ordinary conversation", () => {
+    assert.equal(looksLikeProactiveChatIntent("Remind me Friday at 10 to test the installer"), true);
+    assert.equal(looksLikeProactiveChatIntent("Track a follow-up for tomorrow to verify installers"), true);
+    assert.equal(looksLikeProactiveChatIntent("Please follow up on the PR tomorrow"), true);
+    assert.equal(looksLikeProactiveChatIntent("Can you track a follow-up for tomorrow?"), true);
+    assert.equal(looksLikeProactiveChatIntent("Follow up tomorrow with Sara"), true);
+    assert.equal(looksLikeProactiveChatIntent("What is a follow-up?"), false);
+    assert.equal(looksLikeProactiveChatIntent("Thanks for the follow-up!"), false);
+    assert.equal(looksLikeProactiveChatIntent("We had a follow-up call yesterday"), false);
   });
 });

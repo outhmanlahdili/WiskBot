@@ -31,10 +31,36 @@ pub enum ReminderStatus {
     Done,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderKind {
+    #[default]
+    Reminder,
+    FollowUp,
+}
+
+impl ReminderKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reminder => "Reminder",
+            Self::FollowUp => "Follow-up",
+        }
+    }
+
+    fn provider_tag(self) -> &'static str {
+        match self {
+            Self::Reminder => "reminder",
+            Self::FollowUp => "follow_up",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reminder {
     pub id: String,
     pub bot_id: String,
+    #[serde(default)]
+    pub kind: ReminderKind,
     pub title: String,
     pub due_at: DateTime<Utc>,
     pub timezone_label: String,
@@ -64,10 +90,12 @@ pub struct ReminderCandidate {
 pub enum ReminderParseResult {
     None,
     Resolved {
+        item_kind: ReminderKind,
         title: String,
         candidate: ReminderCandidate,
     },
     Ambiguous {
+        item_kind: ReminderKind,
         title: String,
         question: String,
         options: Vec<ReminderCandidate>,
@@ -259,9 +287,26 @@ fn next_date_for_weekday(today: NaiveDate, target: Weekday, force_next_week: boo
     today + Duration::days(delta)
 }
 
-fn strip_reminder_prefix(text: &str) -> Option<&str> {
+fn strip_proactive_prefix(text: &str) -> Option<(ReminderKind, &str)> {
     let trimmed = text.trim();
     let lower = trimmed.to_ascii_lowercase();
+    let mut body = trimmed;
+    let mut lower_body = lower.as_str();
+    let mut polite_request = false;
+    for lead in ["please ", "could you ", "can you ", "help me "] {
+        if lower_body.starts_with(lead) {
+            polite_request = lead == "could you " || lead == "can you ";
+            body = body[lead.len()..].trim();
+            lower_body = &lower_body[lead.len()..];
+            lower_body = lower_body.trim_start();
+            break;
+        }
+    }
+    // Reject ordinary questions unless phrased as a direct polite request ("Can you remind me...?").
+    if trimmed.ends_with('?') && !polite_request {
+        return None;
+    }
+
     for prefix in [
         "remind me ",
         "set a reminder ",
@@ -269,10 +314,60 @@ fn strip_reminder_prefix(text: &str) -> Option<&str> {
         "create a reminder ",
         "reminder: ",
     ] {
-        if lower.starts_with(prefix) {
-            return Some(trimmed[prefix.len()..].trim());
+        if lower_body.starts_with(prefix) {
+            return Some((ReminderKind::Reminder, body[prefix.len()..].trim()));
         }
     }
+
+    for prefix in [
+        "track a follow-up ",
+        "track a follow up ",
+        "track follow-up ",
+        "track follow up ",
+        "add a follow-up ",
+        "add a follow up ",
+        "schedule a follow-up ",
+        "schedule a follow up ",
+        "create a follow-up ",
+        "create a follow up ",
+        "log a follow-up ",
+        "log a follow up ",
+        "note a follow-up ",
+        "note a follow up ",
+        "follow-up: ",
+        "follow up: ",
+        "follow-up on ",
+        "follow-up with ",
+        "follow-up for ",
+        "follow up on ",
+        "follow up with ",
+        "follow up for ",
+    ] {
+        if lower_body.starts_with(prefix) {
+            let keep = if prefix.ends_with(" on ") || prefix.ends_with(" with ") {
+                prefix.len() - 3
+            } else {
+                prefix.len()
+            };
+            return Some((ReminderKind::FollowUp, body[keep..].trim()));
+        }
+    }
+
+    for prefix in ["follow up ", "follow-up "] {
+        if let Some(rest) = lower_body.strip_prefix(prefix) {
+            let first = rest.split_whitespace().next().unwrap_or("");
+            let starts_with_date = matches!(
+                first.trim_end_matches([',', '.', ';']),
+                "today" | "tomorrow" | "next"
+            ) || parse_weekday_token(first).is_some()
+                || NaiveDate::parse_from_str(first.trim_end_matches([',', '.', ';']), "%Y-%m-%d")
+                    .is_ok();
+            if starts_with_date {
+                return Some((ReminderKind::FollowUp, body[prefix.len()..].trim()));
+            }
+        }
+    }
+
     None
 }
 
@@ -298,9 +393,9 @@ fn clean_extracted_title(tokens: &[&str], consumed: &[bool]) -> String {
     }
 }
 
-/// Deterministic, offline reminder parser. Never calls an LLM.
+/// Deterministic, offline reminder & explicit follow-up parser. Never calls an LLM.
 pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderParseResult {
-    let Some(body) = strip_reminder_prefix(raw) else {
+    let Some((item_kind, body)) = strip_proactive_prefix(raw) else {
         return ReminderParseResult::None;
     };
     if body.is_empty() {
@@ -335,6 +430,7 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                     let title = clean_extracted_title(&tokens, &consumed);
                     let due_utc = (now_local + d).with_timezone(&Utc);
                     return ReminderParseResult::Resolved {
+                        item_kind,
                         title,
                         candidate: build_candidate_from_utc(due_utc),
                     };
@@ -343,7 +439,7 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
         }
     }
 
-    // 2. Date token: "today", "tomorrow", "[next] <weekday>", "on <weekday>", or ISO "YYYY-MM-DD"
+    // 2. Date token: "today", "tomorrow", "[next] <weekday>", "on/for <date>", or ISO "YYYY-MM-DD"
     let mut parsed_date: Option<NaiveDate> = None;
     let mut explicit_weekday = false;
     let mut date_label = String::new();
@@ -354,12 +450,18 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
             parsed_date = Some(today);
             date_label = "today".into();
             consumed[i] = true;
+            if i > 0 && (tokens[i - 1].eq_ignore_ascii_case("for") || tokens[i - 1].eq_ignore_ascii_case("on")) {
+                consumed[i - 1] = true;
+            }
             break;
         }
         if low == "tomorrow" {
             parsed_date = Some(today + Duration::days(1));
             date_label = "tomorrow".into();
             consumed[i] = true;
+            if i > 0 && (tokens[i - 1].eq_ignore_ascii_case("for") || tokens[i - 1].eq_ignore_ascii_case("on")) {
+                consumed[i - 1] = true;
+            }
             break;
         }
         if low == "next" && i + 1 < tokens.len() {
@@ -369,10 +471,13 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                 date_label = tokens[i + 1].trim_end_matches([',', '.', ';']).to_string();
                 consumed[i] = true;
                 consumed[i + 1] = true;
+                if i > 0 && (tokens[i - 1].eq_ignore_ascii_case("for") || tokens[i - 1].eq_ignore_ascii_case("on")) {
+                    consumed[i - 1] = true;
+                }
                 break;
             }
         }
-        if low == "on" && i + 1 < tokens.len() {
+        if (low == "on" || low == "for") && i + 1 < tokens.len() {
             let next_clean = tokens[i + 1].trim_end_matches([',', '.', ';']);
             if let Some(wd) = parse_weekday_token(next_clean) {
                 parsed_date = Some(next_date_for_weekday(today, wd, false));
@@ -395,12 +500,18 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
             explicit_weekday = true;
             date_label = tokens[i].trim_end_matches([',', '.', ';']).to_string();
             consumed[i] = true;
+            if i > 0 && (tokens[i - 1].eq_ignore_ascii_case("for") || tokens[i - 1].eq_ignore_ascii_case("on")) {
+                consumed[i - 1] = true;
+            }
             break;
         }
         if let Ok(d) = NaiveDate::parse_from_str(tokens[i].trim_end_matches([',', '.', ';']), "%Y-%m-%d") {
             parsed_date = Some(d);
             date_label = d.format("%a, %b %-d, %Y").to_string();
             consumed[i] = true;
+            if i > 0 && (tokens[i - 1].eq_ignore_ascii_case("for") || tokens[i - 1].eq_ignore_ascii_case("on")) {
+                consumed[i - 1] = true;
+            }
             break;
         }
         i += 1;
@@ -487,6 +598,7 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                     date_label
                 };
                 return ReminderParseResult::Ambiguous {
+                    item_kind,
                     title,
                     question: format!(
                         "Did you mean {:02}:{:02} AM or {:02}:{:02} PM on {display_date} ({tz})?",
@@ -502,7 +614,7 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                 date += Duration::days(7);
             }
             match build_candidate_from_local(date, time, now_local) {
-                Some(candidate) => ReminderParseResult::Resolved { title, candidate },
+                Some(candidate) => ReminderParseResult::Resolved { item_kind, title, candidate },
                 None => ReminderParseResult::None,
             }
         }
@@ -524,6 +636,7 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                     }
                 }
                 ReminderParseResult::Ambiguous {
+                    item_kind,
                     question: format!(
                         "Which time did you mean for \"{title}\" ({tz})?"
                     ),
@@ -540,7 +653,7 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                     today
                 };
                 match build_candidate_from_local(date, time, now_local) {
-                    Some(candidate) => ReminderParseResult::Resolved { title, candidate },
+                    Some(candidate) => ReminderParseResult::Resolved { item_kind, title, candidate },
                     None => ReminderParseResult::None,
                 }
             }
@@ -555,9 +668,15 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                 }
             }
             let display_date = date.format("%a, %b %-d, %Y").to_string();
+            let prompt = if item_kind == ReminderKind::FollowUp {
+                format!("What time on {display_date} ({tz}) should I schedule this follow-up?")
+            } else {
+                format!("What time on {display_date} ({tz}) should I remind you?")
+            };
             ReminderParseResult::Ambiguous {
+                item_kind,
                 title,
-                question: format!("What time on {display_date} ({tz}) should I remind you?"),
+                question: prompt,
                 options,
             }
         }
@@ -568,8 +687,14 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                     options.push(c);
                 }
             }
+            let prompt = if item_kind == ReminderKind::FollowUp {
+                format!("When should I follow up about \"{title}\"? Pick a time or edit it ({tz}).")
+            } else {
+                format!("When should I remind you about \"{title}\"? Pick a time or edit it ({tz}).")
+            };
             ReminderParseResult::Ambiguous {
-                question: format!("When should I remind you about \"{title}\"? Pick a time or edit it ({tz})."),
+                item_kind,
+                question: prompt,
                 title,
                 options,
             }
@@ -667,8 +792,13 @@ pub(crate) fn deliver_due_for_bot(
             }
 
             let due_local = r.due_at.with_timezone(&Local);
+            let heading = if r.kind == ReminderKind::FollowUp {
+                "Follow-up due"
+            } else {
+                "Reminder"
+            };
             let msg_text = format!(
-                "Reminder: {}\nScheduled for {} at {} ({})",
+                "{heading}: {}\nScheduled for {} at {} ({})",
                 r.title,
                 due_local.format("%a, %b %-d, %Y"),
                 due_local.format("%H:%M"),
@@ -677,7 +807,7 @@ pub(crate) fn deliver_due_for_bot(
             let mut msg = ChatMessage::new(
                 ChatRole::Assistant,
                 msg_text,
-                Some("reminder".into()),
+                Some(r.kind.provider_tag().into()),
                 Some("local-scheduler".into()),
             );
             msg.id = delivery_id.clone();
@@ -731,7 +861,12 @@ pub async fn poll(app: &AppHandle) {
             let _ = app.emit("bot-history-updated", &r.bot_id);
         }
         let key = format!("reminder:{}:{}", r.id, r.due_at.timestamp());
-        let text = format!("Reminder ({bot_name}): {}", r.title);
+        let heading = if r.kind == ReminderKind::FollowUp {
+            "Follow-up due"
+        } else {
+            "Reminder"
+        };
+        let text = format!("{heading} ({bot_name}): {}", r.title);
         crate::tray::notify_once(app, &key, &text);
     }
     let _ = app.emit("proactive-inbox-changed", ());
@@ -772,61 +907,143 @@ pub async fn list_reminders(
     .await?)
 }
 
+/// Persists a reminder or explicit follow-up FIRST, and appends a truthful confirmation
+/// to `history.jsonl` ONLY after `reminders.json` succeeds. Deduplicates active matches.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_reminder_for_bot(
+    store: &BotStore,
+    bot_id: &str,
+    kind: ReminderKind,
+    title: &str,
+    due_utc: DateTime<Utc>,
+    source_text: Option<&str>,
+    source_message_id: Option<String>,
+    now: DateTime<Utc>,
+) -> Result<Reminder, CoreError> {
+    let clean_title = sanitize_title(title);
+    if clean_title.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "{} text cannot be empty.",
+            kind.label()
+        )));
+    }
+    let dir = bot_dir(store, bot_id)?;
+    let tz_label = format_tz_offset(&due_utc.with_timezone(&Local));
+    with_file_lock(&dir.join(".wiskbot.lock"), || {
+        let cfg = store.get_bot(bot_id)?.config.ok_or_else(|| {
+            CoreError::Validation("Reminders require a valid local bot.".into())
+        })?;
+        if cfg.execution_target != ExecutionTarget::Local {
+            return Err(CoreError::Validation(
+                "Reminders currently run on local desktop bots.".into(),
+            ));
+        }
+        let mut data = load_store(&dir)?;
+
+        // Prevent duplicate active reminders/follow-ups for the same (kind, title, due_at).
+        let norm_title = clean_title.to_ascii_lowercase();
+        if let Some(existing) = data.reminders.iter().find(|r| {
+            matches!(r.status, ReminderStatus::Scheduled | ReminderStatus::Snoozed)
+                && r.kind == kind
+                && r.due_at == due_utc
+                && r.title.to_ascii_lowercase() == norm_title
+        }) {
+            return Ok(existing.clone());
+        }
+
+        let user_msg_opt = match (source_message_id.as_deref(), source_text.map(str::trim).filter(|s| !s.is_empty())) {
+            (None, Some(src)) => Some(ChatMessage::new(
+                ChatRole::User,
+                src.to_string(),
+                None,
+                None,
+            )),
+            _ => None,
+        };
+        let resolved_source_id = source_message_id
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| user_msg_opt.as_ref().map(|m| m.id.clone()));
+
+        let seq = REMINDER_SEQ.fetch_add(1, Ordering::Relaxed);
+        let reminder = Reminder {
+            id: format!("rem_{}_{}_{}", now.timestamp_millis(), std::process::id(), seq),
+            bot_id: bot_id.to_string(),
+            kind,
+            title: clean_title.clone(),
+            due_at: due_utc,
+            timezone_label: tz_label.clone(),
+            status: ReminderStatus::Scheduled,
+            created_at: now,
+            delivered_at: None,
+            snoozed_until: None,
+            source_message_id: resolved_source_id,
+            delivery_message_id: None,
+        };
+        data.reminders.push(reminder.clone());
+        if data.reminders.len() > MAX_REMINDERS {
+            data.reminders.sort_by_key(|r| {
+                let active = matches!(r.status, ReminderStatus::Scheduled | ReminderStatus::Snoozed);
+                (!active, std::cmp::Reverse(r.due_at))
+            });
+            data.reminders.truncate(MAX_REMINDERS);
+        }
+
+        // Persist FIRST — if this fails, never append a false chat confirmation.
+        save_store(&dir, &data)?;
+
+        if let Some(ref user_msg) = user_msg_opt {
+            let _ = store.append_message(bot_id, user_msg);
+        }
+        let due_local = due_utc.with_timezone(&Local);
+        let confirm_text = format!(
+            "{} saved: {}\nDue {} at {} ({}). Manage, snooze, or mark done in the Proactive Inbox.",
+            kind.label(),
+            clean_title,
+            due_local.format("%a, %b %-d, %Y"),
+            due_local.format("%H:%M"),
+            tz_label
+        );
+        let mut confirm_msg = ChatMessage::new(
+            ChatRole::Assistant,
+            confirm_text,
+            Some(kind.provider_tag().into()),
+            Some("local-scheduler".into()),
+        );
+        confirm_msg.id = format!("rem_confirm:{}", reminder.id);
+        let _ = store.append_message(bot_id, &confirm_msg);
+
+        Ok(reminder)
+    })
+}
+
 #[tauri::command]
 pub async fn create_reminder(
     bot: String,
     title: String,
     due_at: String,
+    kind: Option<ReminderKind>,
+    source_text: Option<String>,
     source_message_id: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Reminder, ErrorPayload> {
-    let clean_title = sanitize_title(&title);
-    if clean_title.is_empty() {
-        return Err(CoreError::Validation("Reminder text cannot be empty.".into()).into());
-    }
     let due_utc = parse_rfc3339_utc(&due_at)?;
-    let tz_label = format_tz_offset(&due_utc.with_timezone(&Local));
+    let bot_id = bot.clone();
+    let item_kind = kind.unwrap_or(ReminderKind::Reminder);
     let created = with_store(state.store.clone(), move |store| {
-        let dir = bot_dir(store, &bot)?;
-        with_file_lock(&dir.join(".wiskbot.lock"), || {
-            let cfg = store.get_bot(&bot)?.config.ok_or_else(|| {
-                CoreError::Validation("Reminders require a valid local bot.".into())
-            })?;
-            if cfg.execution_target != ExecutionTarget::Local {
-                return Err(CoreError::Validation(
-                    "Reminders currently run on local desktop bots.".into(),
-                ));
-            }
-            let mut data = load_store(&dir)?;
-            let now = Utc::now();
-            let seq = REMINDER_SEQ.fetch_add(1, Ordering::Relaxed);
-            let reminder = Reminder {
-                id: format!("rem_{}_{}_{}", now.timestamp_millis(), std::process::id(), seq),
-                bot_id: bot,
-                title: clean_title,
-                due_at: due_utc,
-                timezone_label: tz_label,
-                status: ReminderStatus::Scheduled,
-                created_at: now,
-                delivered_at: None,
-                snoozed_until: None,
-                source_message_id: source_message_id.filter(|s| !s.trim().is_empty()),
-                delivery_message_id: None,
-            };
-            data.reminders.push(reminder.clone());
-            if data.reminders.len() > MAX_REMINDERS {
-                data.reminders.sort_by_key(|r| {
-                    let active = matches!(r.status, ReminderStatus::Scheduled | ReminderStatus::Snoozed);
-                    (!active, std::cmp::Reverse(r.due_at))
-                });
-                data.reminders.truncate(MAX_REMINDERS);
-            }
-            save_store(&dir, &data)?;
-            Ok(reminder)
-        })
+        create_reminder_for_bot(
+            store,
+            &bot,
+            item_kind,
+            &title,
+            due_utc,
+            source_text.as_deref(),
+            source_message_id,
+            Utc::now(),
+        )
     })
     .await?;
+    let _ = app.emit("bot-history-updated", &bot_id);
     let _ = app.emit("proactive-inbox-changed", ());
     Ok(created)
 }
@@ -971,7 +1188,7 @@ mod tests {
 
         // Bare "Friday at 10" asks AM vs PM with exact local date/time/timezone.
         match parse_reminder_text("Remind me Friday at 10 to test the installer", base) {
-            ReminderParseResult::Ambiguous { title, question, options } => {
+            ReminderParseResult::Ambiguous { title, question, options, .. } => {
                 assert_eq!(title, "test the installer");
                 assert!(question.contains("10:00 AM") && question.contains("10:00 PM"));
                 assert_eq!(options.len(), 2);
@@ -984,21 +1201,21 @@ mod tests {
 
         // Explicit AM/PM and 24h resolve immediately.
         match parse_reminder_text("Remind me Friday at 10am to test the installer", base) {
-            ReminderParseResult::Resolved { title, candidate } => {
+            ReminderParseResult::Resolved { title, candidate, .. } => {
                 assert_eq!(title, "test the installer");
                 assert_eq!(candidate.local_time, "10:00");
             }
             other => panic!("expected resolved 10am, got {other:?}"),
         }
         match parse_reminder_text("Remind me tomorrow at 14:30 to send release notes", base) {
-            ReminderParseResult::Resolved { title, candidate } => {
+            ReminderParseResult::Resolved { title, candidate, .. } => {
                 assert_eq!(title, "send release notes");
                 assert_eq!(candidate.local_time, "14:30");
             }
             other => panic!("expected resolved 14:30, got {other:?}"),
         }
         match parse_reminder_text("Remind me in 30 minutes to check CI", base) {
-            ReminderParseResult::Resolved { title, candidate } => {
+            ReminderParseResult::Resolved { title, candidate, .. } => {
                 assert_eq!(title, "check CI");
                 assert_eq!(candidate.local_time, "09:00");
             }
@@ -1020,6 +1237,7 @@ mod tests {
             reminders: vec![Reminder {
                 id: "rem_1".into(),
                 bot_id: "rembot".into(),
+                kind: ReminderKind::Reminder,
                 title: "Test the installer".into(),
                 due_at,
                 timezone_label: "UTC".into(),
@@ -1076,6 +1294,7 @@ mod tests {
         let rem = Reminder {
             id: "rem_crash_1".into(),
             bot_id: "rembot".into(),
+            kind: ReminderKind::Reminder,
             title: "Verify crash recovery".into(),
             due_at,
             timezone_label: "UTC".into(),
@@ -1148,6 +1367,141 @@ mod tests {
             Some(snooze_expected_id.as_str())
         );
         assert_eq!(restarted.load_messages("rembot").unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn followup_parser_matches_explicit_requests_flags_ambiguous_and_ignores_ordinary_chat() {
+        let base = Local.with_ymd_and_hms(2027, 1, 4, 8, 30, 0).unwrap();
+
+        match parse_reminder_text("Track a follow-up for tomorrow to verify installers", base) {
+            ReminderParseResult::Ambiguous { item_kind, title, options, question } => {
+                assert_eq!(item_kind, ReminderKind::FollowUp);
+                assert_eq!(title, "verify installers");
+                assert_eq!(options.len(), 2);
+                assert_eq!(options[0].local_time, "09:00");
+                assert_eq!(options[1].local_time, "14:00");
+                assert!(question.to_ascii_lowercase().contains("follow-up"));
+            }
+            other => panic!("expected ambiguous follow-up, got {other:?}"),
+        }
+
+        match parse_reminder_text("Track a follow-up for tomorrow at 10am to verify installers", base) {
+            ReminderParseResult::Resolved { item_kind, title, candidate } => {
+                assert_eq!(item_kind, ReminderKind::FollowUp);
+                assert_eq!(title, "verify installers");
+                assert_eq!(candidate.local_time, "10:00");
+            }
+            other => panic!("expected resolved follow-up, got {other:?}"),
+        }
+
+        match parse_reminder_text("Track a follow-up on the invoice", base) {
+            ReminderParseResult::Ambiguous { item_kind, title, options, .. } => {
+                assert_eq!(item_kind, ReminderKind::FollowUp);
+                assert_eq!(title, "on the invoice");
+                assert!(!options.is_empty());
+            }
+            other => panic!("expected ambiguous untimed follow-up, got {other:?}"),
+        }
+
+        for ordinary in [
+            "What is a follow-up?",
+            "Thanks for the follow-up!",
+            "We had a follow-up call yesterday",
+            "Can you explain how reminders work?",
+        ] {
+            assert_eq!(
+                parse_reminder_text(ordinary, base),
+                ReminderParseResult::None,
+                "ordinary chat must not trigger parser: {ordinary}"
+            );
+        }
+    }
+
+    #[test]
+    fn followup_persists_confirms_truthfully_surfaces_in_inbox_survives_restart_and_dedups() {
+        let (root, store) = test_store();
+        let now = Utc::now();
+        let due_at = now + Duration::hours(24);
+
+        let created = create_reminder_for_bot(
+            &store,
+            "rembot",
+            ReminderKind::FollowUp,
+            "Verify installers",
+            due_at,
+            Some("Track a follow-up for tomorrow at 10am to verify installers"),
+            None,
+            now,
+        )
+        .unwrap();
+        assert_eq!(created.kind, ReminderKind::FollowUp);
+        assert!(created.source_message_id.is_some());
+
+        // Immediately visible in Inbox query.
+        let inbox = list_active_for_inbox(&store, "rembot").unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].id, created.id);
+        assert_eq!(inbox[0].kind, ReminderKind::FollowUp);
+
+        // Chat has originating user prompt + truthful saved confirmation.
+        let msgs = store.load_messages("rembot").unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].id, created.source_message_id.clone().unwrap());
+        assert!(msgs[1].content.starts_with("Follow-up saved: Verify installers"));
+
+        // Duplicate submission returns existing record without adding another Inbox/chat entry.
+        let dup = create_reminder_for_bot(
+            &store,
+            "rembot",
+            ReminderKind::FollowUp,
+            "verify installers",
+            due_at,
+            Some("Track a follow-up for tomorrow at 10am to verify installers"),
+            None,
+            now + Duration::seconds(10),
+        )
+        .unwrap();
+        assert_eq!(dup.id, created.id);
+        assert_eq!(list_active_for_inbox(&store, "rembot").unwrap().len(), 1);
+        assert_eq!(store.load_messages("rembot").unwrap().len(), 2);
+
+        // Survives restart with fresh BotStore handle.
+        let restarted = BotStore::new(root.clone());
+        let after_restart = list_active_for_inbox(&restarted, "rembot").unwrap();
+        assert_eq!(after_restart.len(), 1);
+        assert_eq!(after_restart[0].id, created.id);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn followup_save_failure_never_writes_false_confirmation_or_inbox_item() {
+        let (root, store) = test_store();
+        let dir = bot_dir(&store, "rembot").unwrap();
+
+        // Corrupt reminders.json so persistence fails closed.
+        std::fs::write(dir.join(REMINDERS_FILE), "{ not valid json").unwrap();
+
+        let err = create_reminder_for_bot(
+            &store,
+            "rembot",
+            ReminderKind::FollowUp,
+            "Verify installers",
+            Utc::now() + Duration::hours(24),
+            Some("Track a follow-up for tomorrow at 10am to verify installers"),
+            None,
+            Utc::now(),
+        );
+        assert!(err.is_err(), "corrupt store must fail closed");
+
+        // ZERO chat messages written (no false confirmation!) and corrupt file preserved.
+        assert!(store.load_messages("rembot").unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(REMINDERS_FILE)).unwrap(),
+            "{ not valid json"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

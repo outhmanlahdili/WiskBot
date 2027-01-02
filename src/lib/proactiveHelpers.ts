@@ -72,3 +72,56 @@ export function sourceRefDestination(
   if (sourceRef === "review") return "review";
   return "chat";
 }
+
+/** Fast client-side gate matching the Rust deterministic reminder/follow-up parser. */
+export function looksLikeProactiveChatIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  let lower = trimmed.toLowerCase();
+  let politeRequest = false;
+  for (const lead of ["please ", "could you ", "can you ", "help me "]) {
+    if (lower.startsWith(lead)) {
+      politeRequest = lead === "could you " || lead === "can you ";
+      lower = lower.slice(lead.length).trimStart();
+      break;
+    }
+  }
+  if (trimmed.endsWith("?") && !politeRequest) {
+    return false;
+  }
+  const prefixes = [
+    "remind me ",
+    "set a reminder ",
+    "set reminder ",
+    "create a reminder ",
+    "reminder: ",
+    "track a follow-up ",
+    "track a follow up ",
+    "track follow-up ",
+    "track follow up ",
+    "add a follow-up ",
+    "add a follow up ",
+    "schedule a follow-up ",
+    "schedule a follow up ",
+    "create a follow-up ",
+    "create a follow up ",
+    "log a follow-up ",
+    "log a follow up ",
+    "note a follow-up ",
+    "note a follow up ",
+    "follow-up: ",
+    "follow up: ",
+    "follow-up on ",
+    "follow-up with ",
+    "follow-up for ",
+    "follow up on ",
+    "follow up with ",
+    "follow up for ",
+  ];
+  if (prefixes.some((p) => lower.startsWith(p))) {
+    return true;
+  }
+  const dateWord =
+    /^(?:follow[- ]up)\s+(?:today|tomorrow|next|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{4}-\d{2}-\d{2})\b/;
+  return dateWord.test(lower);
+}
