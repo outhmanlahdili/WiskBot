@@ -505,4 +505,61 @@ mod tests {
             let _ = std::fs::remove_dir_all(&base);
         });
     }
+
+    #[test]
+    fn windows_bundle_config_invariants_match_keyring_and_license() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let conf_raw = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))
+            .expect("read tauri.conf.json");
+        let conf: serde_json::Value = serde_json::from_str(&conf_raw).expect("parse tauri.conf.json");
+
+        assert_eq!(conf["productName"].as_str(), Some("WiskBot"));
+        assert_eq!(conf["identifier"].as_str(), Some(KEYRING_SERVICE));
+
+        let ver = conf["version"].as_str().expect("version string");
+        let parts: Vec<&str> = ver.split('.').collect();
+        assert_eq!(parts.len(), 3, "MSI requires numeric MAJOR.MINOR.PATCH: {ver}");
+        for p in parts {
+            assert!(p.parse::<u32>().is_ok(), "non-numeric version segment in {ver}");
+        }
+
+        let bundle = &conf["bundle"];
+        assert_eq!(bundle["publisher"].as_str(), Some("WiskBot"));
+        assert_eq!(bundle["copyright"].as_str(), Some("Copyright © 2027 WiskBot"));
+        assert_eq!(bundle["license"].as_str(), Some("MIT"));
+
+        let license_rel = bundle["licenseFile"].as_str().expect("bundle.licenseFile");
+        let license_text = std::fs::read_to_string(manifest_dir.join(license_rel))
+            .expect("MIT LICENSE file must exist for distribution");
+        assert!(license_text.contains("MIT License"));
+        assert!(license_text.contains("2027 WiskBot"));
+
+        let targets: Vec<&str> = bundle["targets"]
+            .as_array()
+            .expect("bundle.targets array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(targets.contains(&"nsis"));
+        assert!(targets.contains(&"msi"));
+
+        for icon in bundle["icon"].as_array().expect("bundle.icon array") {
+            let rel = icon.as_str().expect("icon path");
+            assert!(
+                manifest_dir.join(rel).is_file(),
+                "missing bundled icon: {rel}"
+            );
+        }
+
+        let win = &bundle["windows"];
+        assert_eq!(
+            win["webviewInstallMode"]["type"].as_str(),
+            Some("downloadBootstrapper")
+        );
+        assert!(win["certificateThumbprint"].is_null());
+        assert_eq!(win["nsis"]["installMode"].as_str(), Some("currentUser"));
+        let upgrade_code = win["wix"]["upgradeCode"].as_str().expect("wix.upgradeCode");
+        assert_eq!(upgrade_code.len(), 36);
+        assert!(!conf_raw.to_ascii_lowercase().contains("api_key"));
+    }
 }

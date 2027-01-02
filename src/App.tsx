@@ -4,6 +4,7 @@ import {
   OnboardingModal,
   type SelectedOnboardingModel,
 } from "./components/OnboardingModal";
+import { completeOnboardingFlow } from "./lib/onboardingFlow";
 import {
   WorkflowLauncherModal,
   type WorkflowKind,
@@ -2045,7 +2046,10 @@ export function App() {
   );
 
   const handleCompleteOnboarding = useCallback(
-    async (goal: OnboardingGoal, selectedModel: SelectedOnboardingModel | null) => {
+    async (
+      goal: OnboardingGoal,
+      selectedModel: SelectedOnboardingModel | null,
+    ): Promise<boolean> => {
       const healthyBots = bots.filter((b) => b.status.kind === "ok");
       const preferredId =
         goal === "research"
@@ -2056,43 +2060,6 @@ export function App() {
       const targetBot =
         healthyBots.find((b) => b.id === preferredId) ?? healthyBots[0] ?? null;
 
-      // Cloud onboarding sets the workspace cloud default so all inheriting starter & new bots follow it.
-      // Local onboarding applies strictly to the selected bot and leaves any existing cloud default intact.
-      if (selectedModel && isTauriRuntime()) {
-        try {
-          if (selectedModel.mode === "cloud") {
-            const saved = await setWorkspaceDefaultModel({
-              provider: selectedModel.provider,
-              model_id: selectedModel.modelId,
-            });
-            setWorkspaceDefaultModelState(saved);
-            void refreshProviderHealth(selectedModel.provider, null);
-          } else if (targetBot) {
-            const details = await getBot(targetBot.id);
-            if (details.config) {
-              await updateBotConfig(targetBot.id, {
-                name: details.config.name,
-                avatar_id: details.config.avatar_id,
-                description: details.config.description,
-                role: details.config.role,
-                execution_target: details.config.execution_target,
-                model: {
-                  ...details.config.model,
-                  inherit_workspace_default: false,
-                  provider: selectedModel.provider,
-                  model_id: selectedModel.modelId,
-                },
-                permissions: details.config.permissions,
-                schedule: details.config.schedule,
-              });
-              await refreshWorkspace();
-            }
-          }
-        } catch (err) {
-          showToast("error", formatBackendError(err));
-        }
-      }
-
       const next: OnboardingState = {
         version: 1,
         completed: true,
@@ -2102,7 +2069,60 @@ export function App() {
         completed_at: new Date().toISOString(),
         migrated_existing_user: false,
       };
-      await handleSaveOnboardingProgress(next);
+
+      const result = isTauriRuntime()
+        ? await completeOnboardingFlow({
+            selectedModel,
+            targetBotId: targetBot?.id ?? null,
+            saveWorkspaceDefault: async (provider, modelId) => {
+              const saved = await setWorkspaceDefaultModel({
+                provider,
+                model_id: modelId,
+              });
+              setWorkspaceDefaultModelState(saved);
+            },
+            saveBotLocalOverride: async (botId, provider, modelId) => {
+              const details = await getBot(botId);
+              if (!details.config) {
+                throw new Error(
+                  "Repair config.json before applying a local model to this bot.",
+                );
+              }
+              await updateBotConfig(botId, {
+                name: details.config.name,
+                avatar_id: details.config.avatar_id,
+                description: details.config.description,
+                role: details.config.role,
+                execution_target: details.config.execution_target,
+                model: {
+                  ...details.config.model,
+                  inherit_workspace_default: false,
+                  provider,
+                  model_id: modelId,
+                },
+                permissions: details.config.permissions,
+                schedule: details.config.schedule,
+              });
+            },
+            refreshWorkspace: async (id) => {
+              await refreshWorkspace(id);
+            },
+            refreshProviderHealth: (provider) => {
+              void refreshProviderHealth(provider, null);
+            },
+            persistCompleted: async () => {
+              await handleSaveOnboardingProgress(next);
+            },
+            formatError: formatBackendError,
+          })
+        : { ok: true as const };
+
+      if (!result.ok) {
+        const message = result.error || "Could not finish setup. Please try again.";
+        showToast("error", message);
+        throw new Error(message);
+      }
+
       setOnboardingOpen(false);
       if (targetBot) {
         handleRequestSelectBot(targetBot.id);
@@ -2113,8 +2133,16 @@ export function App() {
       } else if (goal === "briefing") {
         setSidebarOpen(true);
       }
+      return true;
     },
-    [bots, handleSaveOnboardingProgress, handleRequestSelectBot, refreshWorkspace, showToast],
+    [
+      bots,
+      handleSaveOnboardingProgress,
+      handleRequestSelectBot,
+      refreshProviderHealth,
+      refreshWorkspace,
+      showToast,
+    ],
   );
 
   const runCitationValidation = useCallback((job: PendingCitationValidation) => {

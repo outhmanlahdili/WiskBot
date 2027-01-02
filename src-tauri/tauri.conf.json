@@ -28,11 +28,36 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
+    "publisher": "WiskBot",
+    "copyright": "Copyright © 2027 WiskBot",
+    "homepage": "https://wiskbot.com",
+    "category": "Productivity",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "shortDescription": "Local-first desktop AI agent workspace",
+    "longDescription": "WiskBot is a local-first desktop multi-agent workspace where every bot lives as editable local files on disk, with cloud-first BYOK model routing, optional offline local models, and approval-gated actions.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "",
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English"],
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "en-US",
+        "upgradeCode": "7d8c2a64-3e91-4b5f-9c12-6a4f8b2d5e01"
+      }
+    }
   }
 }

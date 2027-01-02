@@ -634,6 +634,35 @@ mod tests {
     }
 
     #[test]
+    fn fresh_starter_bot_immediately_routes_to_onboarding_cloud_default() {
+        let dir = tempdir().unwrap();
+        let store = BotStore::new(dir.path().to_path_buf());
+        store.init_and_seed().unwrap();
+        let pstore = ProviderStore::new(dir.path().to_path_buf());
+        pstore
+            .set_default_model(Some(WorkspaceDefaultModel {
+                provider: "openrouter".into(),
+                model_id: "openrouter/free".into(),
+                base_url: None,
+            }))
+            .unwrap();
+
+        let wisk_cfg = store.get_bot("wisk").unwrap().config.unwrap();
+        let route = resolve_model_route(
+            dir.path(),
+            &wisk_cfg,
+            ExecutionTarget::Local,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(route.provider, "openrouter");
+        assert_eq!(route.model_id, "openrouter/free");
+        assert_eq!(route.source, RouteSource::WorkspaceDefault);
+        assert_eq!(route.transport, RouteTransport::Cloud);
+    }
+
+    #[test]
     fn precedence_pinned_gt_run_override_gt_bot_override_gt_workspace_default_gt_error() {
         let dir = tempdir().unwrap();
         let store = BotStore::new(dir.path().to_path_buf());

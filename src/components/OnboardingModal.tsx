@@ -5,6 +5,10 @@ import {
   formatBackendError,
   saveProviderSettings,
 } from "../api/bots";
+import {
+  validateCloudTestInput,
+  type SelectedOnboardingModel,
+} from "../lib/onboardingFlow";
 import type {
   OnboardingGoal,
   OnboardingState,
@@ -36,11 +40,7 @@ import {
 import { Input } from "./ui/input";
 import { SegmentedControl } from "./ui/segmented-control-clean";
 
-export interface SelectedOnboardingModel {
-  provider: string;
-  modelId: string;
-  mode: "cloud" | "local";
-}
+export type { SelectedOnboardingModel };
 
 interface OnboardingModalProps {
   open: boolean;
@@ -48,7 +48,7 @@ interface OnboardingModalProps {
   providers: ProviderSettingsSummary[];
   onSaveProgress: (next: OnboardingState) => Promise<void>;
   onSkip: (step: OnboardingStep) => Promise<void>;
-  onComplete: (goal: OnboardingGoal, selectedModel: SelectedOnboardingModel | null) => Promise<void>;
+  onComplete: (goal: OnboardingGoal, selectedModel: SelectedOnboardingModel | null) => Promise<boolean>;
   onProvidersChanged: () => Promise<void>;
 }
 
@@ -142,6 +142,7 @@ export function OnboardingModal({
     initialState.selected_goal || "research",
   );
   const [submitting, setSubmitting] = useState(false);
+  const [finishError, setFinishError] = useState("");
 
   useEffect(() => {
     if (open) {
@@ -195,6 +196,12 @@ export function OnboardingModal({
 
   const handleTestCloud = async () => {
     if (cloudTesting) return;
+    const hasSaved = Boolean(providerSummary(selectedCloudProvider)?.has_api_key);
+    const inputErr = validateCloudTestInput(cloudKeyInput, hasSaved);
+    if (inputErr) {
+      setCloudError(inputErr);
+      return;
+    }
     setCloudTesting(true);
     setCloudError("");
     try {
@@ -249,8 +256,11 @@ export function OnboardingModal({
 
   const handleFinish = async () => {
     setSubmitting(true);
+    setFinishError("");
     try {
       await onComplete(selectedGoal, resolvedModel);
+    } catch (err) {
+      setFinishError(formatBackendError(err));
     } finally {
       setSubmitting(false);
     }
@@ -310,7 +320,7 @@ export function OnboardingModal({
                 Meet your local AI team
               </DialogTitle>
               <DialogDescription className="max-w-[400px] text-[13.5px] leading-relaxed">
-                Your bots, memory, and files stay on your computer. Run local models offline, or bring your own API keys—no WiskBot account required.
+                Your bots, memory, and files stay on your computer. Connect your own cloud API key in under a minute—or run local models offline whenever you want. No WiskBot account required.
               </DialogDescription>
             </DialogHeader>
             <div className="pt-2">
@@ -326,7 +336,7 @@ export function OnboardingModal({
             <DialogHeader>
               <DialogTitle className="text-[20px]">Choose your AI</DialogTitle>
               <DialogDescription>
-                Run offline on your PC, connect an API provider, or explore first.
+                Connect your own cloud API key (recommended), optionally run offline models locally, or explore first.
               </DialogDescription>
             </DialogHeader>
 
@@ -540,7 +550,7 @@ export function OnboardingModal({
                     disabled={cloudTesting}
                     onClick={() => void handleTestCloud()}
                   >
-                    {cloudTesting ? "Testing…" : "Test"}
+                    {cloudTesting ? "Testing…" : "Test & load models"}
                   </Button>
                 </div>
 
@@ -675,6 +685,21 @@ export function OnboardingModal({
                 );
               })}
             </div>
+
+            {finishError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg px-3 py-2 text-[12px] leading-relaxed"
+                style={{
+                  background: "var(--danger-bg)",
+                  color: "var(--danger-text)",
+                  border: "1px solid var(--danger-border)",
+                }}
+              >
+                <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">{finishError}</span>
+              </div>
+            )}
 
             <div className="flex items-center justify-between pt-1">
               <Button type="button" variant="ghost" onClick={() => void goToStep("provider")}>
