@@ -943,8 +943,23 @@ export interface ReminderCandidate {
 
 export type ReminderParseResult =
   | { kind: "none" }
-  | { kind: "resolved"; item_kind: ReminderKind; title: string; candidate: ReminderCandidate }
-  | { kind: "ambiguous"; item_kind: ReminderKind; title: string; question: string; options: ReminderCandidate[] };
+  | {
+      kind: "resolved";
+      item_kind: ReminderKind;
+      title: string;
+      candidate: ReminderCandidate;
+      remaining_draft?: string | null;
+      matched_text?: string | null;
+    }
+  | {
+      kind: "ambiguous";
+      item_kind: ReminderKind;
+      title: string;
+      question: string;
+      options: ReminderCandidate[];
+      remaining_draft?: string | null;
+      matched_text?: string | null;
+    };
 
 export interface ProactiveCheckInSettings {
   enabled: boolean;

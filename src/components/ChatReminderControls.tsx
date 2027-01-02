@@ -24,7 +24,7 @@ interface ReminderConfirmCardProps {
   botId: string;
   originalText: string;
   parsed: Exclude<ReminderParseResult, { kind: "none" }>;
-  onSaved: () => void;
+  onSaved: (remainingDraft: string) => void;
   onCancel: () => void;
   onSendAsChat: (text: string) => void;
 }
@@ -64,9 +64,9 @@ export function ReminderConfirmCard({
         title: title.trim(),
         dueAt: dueIso,
         kind: parsed.item_kind,
-        sourceText: originalText,
+        sourceText: parsed.matched_text ?? originalText,
       });
-      onSaved();
+      onSaved(parsed.remaining_draft ?? "");
     } catch (err) {
       setError(formatBackendError(err));
     } finally {
@@ -102,6 +102,11 @@ export function ReminderConfirmCard({
                   {Noun}: {title}
                 </div>
               </>
+            )}
+            {parsed.remaining_draft && (
+              <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                The rest of your message stays in the composer to send separately.
+              </div>
             )}
           </div>
         </div>

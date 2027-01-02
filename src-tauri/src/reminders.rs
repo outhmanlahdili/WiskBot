@@ -93,12 +93,20 @@ pub enum ReminderParseResult {
         item_kind: ReminderKind,
         title: String,
         candidate: ReminderCandidate,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_draft: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        matched_text: Option<String>,
     },
     Ambiguous {
         item_kind: ReminderKind,
         title: String,
         question: String,
         options: Vec<ReminderCandidate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_draft: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        matched_text: Option<String>,
     },
 }
 
@@ -287,6 +295,138 @@ fn next_date_for_weekday(today: NaiveDate, target: Weekday, force_next_week: boo
     today + Duration::days(delta)
 }
 
+/// Matches verbs like `track this open follow-up: ...`, `add a follow up ...`, etc.
+fn match_followup_verb_prefix(lower_body: &str) -> Option<usize> {
+    const VERBS: &[&str] = &["track ", "add ", "schedule ", "create ", "log ", "note "];
+    let mut pos = 0usize;
+    let verb = VERBS.iter().find(|v| lower_body.starts_with(**v))?;
+    pos += verb.len();
+    let mut rest = &lower_body[pos..];
+
+    for det in ["a ", "an ", "this ", "the "] {
+        if rest.starts_with(det) {
+            pos += det.len();
+            rest = &lower_body[pos..];
+            break;
+        }
+    }
+    if rest.starts_with("open ") {
+        pos += "open ".len();
+        rest = &lower_body[pos..];
+    }
+    for noun in ["follow-up", "follow up"] {
+        if let Some(after_noun) = rest.strip_prefix(noun) {
+            pos += noun.len();
+            if let Some(after_colon) = after_noun.strip_prefix(':') {
+                let ws = after_colon.len() - after_colon.trim_start().len();
+                return Some(pos + 1 + ws);
+            }
+            if after_noun.starts_with(char::is_whitespace) {
+                let ws = after_noun.len() - after_noun.trim_start().len();
+                return Some(pos + ws);
+            }
+        }
+    }
+    None
+}
+
+fn is_polite_command_question(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(after) = lower
+        .strip_prefix("can you ")
+        .or_else(|| lower.strip_prefix("could you "))
+    else {
+        return false;
+    };
+    let after = after.trim_start();
+    [
+        "remind me ",
+        "set a reminder ",
+        "set reminder ",
+        "create a reminder ",
+        "follow up ",
+        "follow-up ",
+    ]
+    .iter()
+    .any(|p| after.starts_with(p))
+        || match_followup_verb_prefix(after).is_some()
+}
+
+/// Splits text into top-level sentence segments without splitting inside quotes or backticks.
+/// Returns `(start_byte, end_byte, is_quoted_or_example)`.
+fn split_top_level_sentences(raw: &str) -> Vec<(usize, usize, bool)> {
+    let mut segments = Vec::new();
+    let mut quote_char: Option<char> = None;
+    let mut seg_start = 0usize;
+    let bytes: Vec<(usize, char)> = raw.char_indices().collect();
+
+    let push_seg = |segs: &mut Vec<(usize, usize, bool)>, start: usize, end: usize| {
+        let slice = raw[start..end].trim();
+        if slice.is_empty() {
+            return;
+        }
+        let s_offset = raw[start..end].find(slice).unwrap_or(0);
+        let actual_start = start + s_offset;
+        let actual_end = actual_start + slice.len();
+        let first = slice.chars().next().unwrap_or(' ');
+        let quoted = matches!(first, '"' | '\'' | '\u{201C}' | '\u{2018}' | '`' | '>')
+            || slice.contains(": \"")
+            || slice.contains(": \u{201C}")
+            || slice.contains(": `")
+            || slice.contains(": '");
+        segs.push((actual_start, actual_end, quoted));
+    };
+
+    for (idx, &(pos, ch)) in bytes.iter().enumerate() {
+        if let Some(q) = quote_char {
+            let closes = match q {
+                '\u{201C}' => ch == '\u{201D}',
+                '\u{2018}' => ch == '\u{2019}',
+                _ => ch == q,
+            };
+            if closes {
+                quote_char = None;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' | '\u{201C}' | '`' => {
+                quote_char = Some(ch);
+                continue;
+            }
+            '\'' | '\u{2018}' => {
+                let prev_alnum = idx > 0 && bytes[idx - 1].1.is_alphanumeric();
+                let next_alnum = idx + 1 < bytes.len() && bytes[idx + 1].1.is_alphanumeric();
+                // Skip apostrophes inside contractions/possessives like `don't`.
+                if !(prev_alnum && next_alnum) {
+                    quote_char = Some(ch);
+                    continue;
+                }
+            }
+            '\n' => {
+                push_seg(&mut segments, seg_start, pos);
+                seg_start = pos + ch.len_utf8();
+                continue;
+            }
+            '.' | '!' | '?' => {
+                let next_is_boundary = idx + 1 >= bytes.len() || bytes[idx + 1].1.is_whitespace();
+                if next_is_boundary {
+                    push_seg(&mut segments, seg_start, pos + ch.len_utf8());
+                    seg_start = pos + ch.len_utf8();
+                    continue;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if seg_start < raw.len() {
+        push_seg(&mut segments, seg_start, raw.len());
+    }
+    segments
+}
+
 fn strip_proactive_prefix(text: &str) -> Option<(ReminderKind, &str)> {
     let trimmed = text.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -319,21 +459,11 @@ fn strip_proactive_prefix(text: &str) -> Option<(ReminderKind, &str)> {
         }
     }
 
+    if let Some(after_idx) = match_followup_verb_prefix(lower_body) {
+        return Some((ReminderKind::FollowUp, body[after_idx..].trim()));
+    }
+
     for prefix in [
-        "track a follow-up ",
-        "track a follow up ",
-        "track follow-up ",
-        "track follow up ",
-        "add a follow-up ",
-        "add a follow up ",
-        "schedule a follow-up ",
-        "schedule a follow up ",
-        "create a follow-up ",
-        "create a follow up ",
-        "log a follow-up ",
-        "log a follow up ",
-        "note a follow-up ",
-        "note a follow up ",
         "follow-up: ",
         "follow up: ",
         "follow-up on ",
@@ -394,7 +524,111 @@ fn clean_extracted_title(tokens: &[&str], consumed: &[bool]) -> String {
 }
 
 /// Deterministic, offline reminder & explicit follow-up parser. Never calls an LLM.
+/// Recognizes standalone commands and clearly phrased commands after a short preamble,
+/// preserving all other sentences as `remaining_draft`.
 pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderParseResult {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ReminderParseResult::None;
+    }
+    if trimmed.ends_with('?') && !is_polite_command_question(trimmed) {
+        return ReminderParseResult::None;
+    }
+
+    let segments = split_top_level_sentences(trimmed);
+    if segments.len() <= 1 {
+        if segments.first().is_some_and(|s| s.2) {
+            return ReminderParseResult::None;
+        }
+        return parse_single_segment(trimmed, now_local);
+    }
+
+    // Check segment 0, or segment 1 after one short unquoted non-question/non-colon preamble.
+    let mut matched_idx: Option<usize> = None;
+    for idx in 0..segments.len().min(2) {
+        let (s, e, quoted) = segments[idx];
+        if quoted {
+            break;
+        }
+        let seg_text = trimmed[s..e].trim();
+        if idx == 1 {
+            let (ps, pe, prev_quoted) = segments[0];
+            let prev_text = trimmed[ps..pe].trim();
+            if prev_quoted
+                || prev_text.chars().count() > 60
+                || prev_text.ends_with('?')
+                || prev_text.ends_with(':')
+            {
+                break;
+            }
+        }
+        if strip_proactive_prefix(seg_text).is_some() {
+            matched_idx = Some(idx);
+            break;
+        }
+    }
+
+    let Some(m_idx) = matched_idx else {
+        return ReminderParseResult::None;
+    };
+    let (ms, me, _) = segments[m_idx];
+    let matched_slice = trimmed[ms..me].trim();
+    let parsed = parse_single_segment(matched_slice, now_local);
+    if matches!(parsed, ReminderParseResult::None) {
+        return ReminderParseResult::None;
+    }
+
+    let rest_parts: Vec<&str> = segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(s, e, _))| {
+            if i == m_idx {
+                None
+            } else {
+                let part = trimmed[s..e].trim();
+                (!part.is_empty()).then_some(part)
+            }
+        })
+        .collect();
+    let remaining_draft = if rest_parts.is_empty() {
+        None
+    } else {
+        Some(rest_parts.join(" "))
+    };
+    let matched_text = Some(matched_slice.to_string());
+
+    match parsed {
+        ReminderParseResult::Resolved {
+            item_kind,
+            title,
+            candidate,
+            ..
+        } => ReminderParseResult::Resolved {
+            item_kind,
+            title,
+            candidate,
+            remaining_draft,
+            matched_text,
+        },
+        ReminderParseResult::Ambiguous {
+            item_kind,
+            title,
+            question,
+            options,
+            ..
+        } => ReminderParseResult::Ambiguous {
+            item_kind,
+            title,
+            question,
+            options,
+            remaining_draft,
+            matched_text,
+        },
+        ReminderParseResult::None => ReminderParseResult::None,
+    }
+}
+
+fn parse_single_segment(raw: &str, now_local: DateTime<Local>) -> ReminderParseResult {
     let Some((item_kind, body)) = strip_proactive_prefix(raw) else {
         return ReminderParseResult::None;
     };
@@ -433,6 +667,8 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                         item_kind,
                         title,
                         candidate: build_candidate_from_utc(due_utc),
+                        remaining_draft: None,
+                        matched_text: None,
                     };
                 }
             }
@@ -605,6 +841,8 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                         pt.hour, pt.minute, pt.hour, pt.minute
                     ),
                     options,
+                    remaining_draft: None,
+                    matched_text: None,
                 };
             }
             let Some(time) = NaiveTime::from_hms_opt(pt.hour, pt.minute, 0) else {
@@ -614,7 +852,13 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                 date += Duration::days(7);
             }
             match build_candidate_from_local(date, time, now_local) {
-                Some(candidate) => ReminderParseResult::Resolved { item_kind, title, candidate },
+                Some(candidate) => ReminderParseResult::Resolved {
+                    item_kind,
+                    title,
+                    candidate,
+                    remaining_draft: None,
+                    matched_text: None,
+                },
                 None => ReminderParseResult::None,
             }
         }
@@ -642,6 +886,8 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                     ),
                     title,
                     options,
+                    remaining_draft: None,
+                    matched_text: None,
                 }
             } else {
                 let Some(time) = NaiveTime::from_hms_opt(pt.hour, pt.minute, 0) else {
@@ -653,7 +899,13 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                     today
                 };
                 match build_candidate_from_local(date, time, now_local) {
-                    Some(candidate) => ReminderParseResult::Resolved { item_kind, title, candidate },
+                    Some(candidate) => ReminderParseResult::Resolved {
+                        item_kind,
+                        title,
+                        candidate,
+                        remaining_draft: None,
+                        matched_text: None,
+                    },
                     None => ReminderParseResult::None,
                 }
             }
@@ -678,6 +930,8 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                 title,
                 question: prompt,
                 options,
+                remaining_draft: None,
+                matched_text: None,
             }
         }
         (None, None) => {
@@ -697,6 +951,8 @@ pub fn parse_reminder_text(raw: &str, now_local: DateTime<Local>) -> ReminderPar
                 question: prompt,
                 title,
                 options,
+                remaining_draft: None,
+                matched_text: None,
             }
         }
     }
@@ -1376,7 +1632,7 @@ mod tests {
         let base = Local.with_ymd_and_hms(2027, 1, 4, 8, 30, 0).unwrap();
 
         match parse_reminder_text("Track a follow-up for tomorrow to verify installers", base) {
-            ReminderParseResult::Ambiguous { item_kind, title, options, question } => {
+            ReminderParseResult::Ambiguous { item_kind, title, options, question, .. } => {
                 assert_eq!(item_kind, ReminderKind::FollowUp);
                 assert_eq!(title, "verify installers");
                 assert_eq!(options.len(), 2);
@@ -1388,7 +1644,7 @@ mod tests {
         }
 
         match parse_reminder_text("Track a follow-up for tomorrow at 10am to verify installers", base) {
-            ReminderParseResult::Resolved { item_kind, title, candidate } => {
+            ReminderParseResult::Resolved { item_kind, title, candidate, .. } => {
                 assert_eq!(item_kind, ReminderKind::FollowUp);
                 assert_eq!(title, "verify installers");
                 assert_eq!(candidate.local_time, "10:00");
@@ -1504,5 +1760,112 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compound_followup_after_preamble_extracts_subject_preserves_remaining_draft_and_saves_to_inbox() {
+        let base = Local.with_ymd_and_hms(2027, 1, 4, 8, 30, 0).unwrap();
+        let prompt = "Proactivity QA. Track this open follow-up: check whether the demo is complete tomorrow. Then propose a helpful local action.";
+
+        let (item_kind, title, options, remaining_draft, matched_text) =
+            match parse_reminder_text(prompt, base) {
+                ReminderParseResult::Ambiguous {
+                    item_kind,
+                    title,
+                    options,
+                    remaining_draft,
+                    matched_text,
+                    ..
+                } => (item_kind, title, options, remaining_draft, matched_text),
+                other => panic!("expected ambiguous compound follow-up, got {other:?}"),
+            };
+
+        assert_eq!(item_kind, ReminderKind::FollowUp);
+        assert_eq!(title, "check whether the demo is complete");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].local_time, "09:00");
+        assert_eq!(options[1].local_time, "14:00");
+        assert_eq!(
+            remaining_draft.as_deref(),
+            Some("Proactivity QA. Then propose a helpful local action.")
+        );
+        assert_eq!(
+            matched_text.as_deref(),
+            Some("Track this open follow-up: check whether the demo is complete tomorrow.")
+        );
+
+        // Save selected option using matched_text only (never running the other action).
+        let (root, store) = test_store();
+        let created = create_reminder_for_bot(
+            &store,
+            "rembot",
+            item_kind,
+            &title,
+            options[0].due_at,
+            matched_text.as_deref(),
+            None,
+            base.with_timezone(&Utc),
+        )
+        .unwrap();
+        assert_eq!(created.kind, ReminderKind::FollowUp);
+        assert_eq!(created.title, "check whether the demo is complete");
+
+        let inbox = list_active_for_inbox(&store, "rembot").unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].title, "check whether the demo is complete");
+
+        let msgs = store.load_messages("rembot").unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[1].content.starts_with("Follow-up saved: check whether the demo is complete"));
+        assert!(!msgs.iter().any(|m| m.content.contains("Then propose a helpful local action.")));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compound_followup_with_explicit_time_resolves_and_preserves_draft() {
+        let base = Local.with_ymd_and_hms(2027, 1, 4, 8, 30, 0).unwrap();
+        let prompt = "Release prep. Track this open follow-up: verify Windows installer tomorrow at 10am. Then draft release notes.";
+
+        match parse_reminder_text(prompt, base) {
+            ReminderParseResult::Resolved {
+                item_kind,
+                title,
+                candidate,
+                remaining_draft,
+                matched_text,
+            } => {
+                assert_eq!(item_kind, ReminderKind::FollowUp);
+                assert_eq!(title, "verify Windows installer");
+                assert_eq!(candidate.local_time, "10:00");
+                assert_eq!(
+                    remaining_draft.as_deref(),
+                    Some("Release prep. Then draft release notes.")
+                );
+                assert_eq!(
+                    matched_text.as_deref(),
+                    Some("Track this open follow-up: verify Windows installer tomorrow at 10am.")
+                );
+            }
+            other => panic!("expected resolved compound follow-up, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn quoted_followup_examples_and_ordinary_mentions_stay_on_normal_chat() {
+        let base = Local.with_ymd_and_hms(2027, 1, 4, 8, 30, 0).unwrap();
+        for msg in [
+            "Please review this example: \"Track this open follow-up: check whether the demo is complete tomorrow.\"",
+            "What does \"Track a follow-up for tomorrow\" do?",
+            "Use `Track this open follow-up: check demo tomorrow.` as a test.",
+            "Remember our team rule. \"Track this open follow-up: check demo tomorrow.\" is just an example.",
+            "Thanks for checking in yesterday. We already closed that follow-up.",
+        ] {
+            assert_eq!(
+                parse_reminder_text(msg, base),
+                ReminderParseResult::None,
+                "quoted/ordinary message must stay on normal chat: {msg}"
+            );
+        }
     }
 }

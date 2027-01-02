@@ -49,5 +49,41 @@ describe("proactiveHelpers", () => {
     assert.equal(looksLikeProactiveChatIntent("What is a follow-up?"), false);
     assert.equal(looksLikeProactiveChatIntent("Thanks for the follow-up!"), false);
     assert.equal(looksLikeProactiveChatIntent("We had a follow-up call yesterday"), false);
+
+    // Compound requests after a short preamble match (must agree with Rust parser).
+    assert.equal(
+      looksLikeProactiveChatIntent(
+        "Proactivity QA. Track this open follow-up: check whether the demo is complete tomorrow. Then propose a helpful local action.",
+      ),
+      true,
+    );
+    assert.equal(
+      looksLikeProactiveChatIntent(
+        "Release prep. Track this open follow-up: verify Windows installer tomorrow at 10am. Then draft release notes.",
+      ),
+      true,
+    );
+
+    // Quoted examples and ordinary mentions stay on normal chat.
+    assert.equal(
+      looksLikeProactiveChatIntent(
+        'Please review this example: "Track this open follow-up: check whether the demo is complete tomorrow."',
+      ),
+      false,
+    );
+    assert.equal(
+      looksLikeProactiveChatIntent('What does "Track a follow-up for tomorrow" do?'),
+      false,
+    );
+    assert.equal(
+      looksLikeProactiveChatIntent("Use `Track this open follow-up: check demo tomorrow.` as a test."),
+      false,
+    );
+    assert.equal(
+      looksLikeProactiveChatIntent(
+        'Remember our team rule. "Track this open follow-up: check demo tomorrow." is just an example.',
+      ),
+      false,
+    );
   });
 });

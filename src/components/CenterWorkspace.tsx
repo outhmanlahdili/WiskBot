@@ -2134,9 +2134,9 @@ export function CenterWorkspace({
                 botId={bot.id}
                 originalText={pendingReminder.originalText}
                 parsed={pendingReminder.parsed}
-                onSaved={() => {
+                onSaved={(remainingDraft) => {
                   setPendingReminder(null);
-                  setCurrentDraft("");
+                  setCurrentDraft(remainingDraft);
                 }}
                 onCancel={() => setPendingReminder(null)}
                 onSendAsChat={(text) => {

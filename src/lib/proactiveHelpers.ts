@@ -73,9 +73,35 @@ export function sourceRefDestination(
   return "chat";
 }
 
-/** Fast client-side gate matching the Rust deterministic reminder/follow-up parser. */
-export function looksLikeProactiveChatIntent(text: string): boolean {
-  const trimmed = text.trim();
+function matchFollowUpVerbPrefix(lowerBody: string): boolean {
+  const verbMatch = lowerBody.match(
+    /^(?:track|add|schedule|create|log|note)\s+(?:(?:a|an|this|the)\s+)?(?:open\s+)?follow[- ]up(?::\s*|\s+)/,
+  );
+  return Boolean(verbMatch);
+}
+
+function isPoliteCommandQuestion(trimmed: string): boolean {
+  const lower = trimmed.toLowerCase();
+  const after = lower.startsWith("can you ")
+    ? lower.slice("can you ".length).trimStart()
+    : lower.startsWith("could you ")
+      ? lower.slice("could you ".length).trimStart()
+      : null;
+  if (after === null) return false;
+  return (
+    [
+      "remind me ",
+      "set a reminder ",
+      "set reminder ",
+      "create a reminder ",
+      "follow up ",
+      "follow-up ",
+    ].some((p) => after.startsWith(p)) || matchFollowUpVerbPrefix(after)
+  );
+}
+
+function matchesProactiveSegmentPrefix(segment: string): boolean {
+  const trimmed = segment.trim();
   if (!trimmed) return false;
   let lower = trimmed.toLowerCase();
   let politeRequest = false;
@@ -95,20 +121,6 @@ export function looksLikeProactiveChatIntent(text: string): boolean {
     "set reminder ",
     "create a reminder ",
     "reminder: ",
-    "track a follow-up ",
-    "track a follow up ",
-    "track follow-up ",
-    "track follow up ",
-    "add a follow-up ",
-    "add a follow up ",
-    "schedule a follow-up ",
-    "schedule a follow up ",
-    "create a follow-up ",
-    "create a follow up ",
-    "log a follow-up ",
-    "log a follow up ",
-    "note a follow-up ",
-    "note a follow up ",
     "follow-up: ",
     "follow up: ",
     "follow-up on ",
@@ -118,10 +130,105 @@ export function looksLikeProactiveChatIntent(text: string): boolean {
     "follow up with ",
     "follow up for ",
   ];
-  if (prefixes.some((p) => lower.startsWith(p))) {
+  if (prefixes.some((p) => lower.startsWith(p)) || matchFollowUpVerbPrefix(lower)) {
     return true;
   }
   const dateWord =
     /^(?:follow[- ]up)\s+(?:today|tomorrow|next|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{4}-\d{2}-\d{2})\b/;
   return dateWord.test(lower);
+}
+
+function splitTopLevelSentences(raw: string): Array<{ text: string; quoted: boolean }> {
+  const segments: Array<{ text: string; quoted: boolean }> = [];
+  let quoteChar: string | null = null;
+  let segStart = 0;
+
+  const pushSeg = (start: number, end: number) => {
+    const slice = raw.slice(start, end).trim();
+    if (!slice) return;
+    const first = slice[0] ?? " ";
+    const quoted =
+      ['"', "'", "\u201C", "\u2018", "`", ">"].includes(first) ||
+      slice.includes(': "') ||
+      slice.includes(": \u201C") ||
+      slice.includes(": `") ||
+      slice.includes(": '");
+    segments.push({ text: slice, quoted });
+  };
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quoteChar !== null) {
+      const closes =
+        quoteChar === "\u201C"
+          ? ch === "\u201D"
+          : quoteChar === "\u2018"
+            ? ch === "\u2019"
+            : ch === quoteChar;
+      if (closes) quoteChar = null;
+      continue;
+    }
+    if (ch === '"' || ch === "\u201C" || ch === "`") {
+      quoteChar = ch;
+      continue;
+    }
+    if (ch === "'" || ch === "\u2018") {
+      const prevAlnum = i > 0 && /[a-z0-9]/i.test(raw[i - 1]);
+      const nextAlnum = i + 1 < raw.length && /[a-z0-9]/i.test(raw[i + 1]);
+      if (!(prevAlnum && nextAlnum)) {
+        quoteChar = ch;
+        continue;
+      }
+    }
+    if (ch === "\n") {
+      pushSeg(segStart, i);
+      segStart = i + 1;
+      continue;
+    }
+    if (ch === "." || ch === "!" || ch === "?") {
+      if (i + 1 >= raw.length || /\s/.test(raw[i + 1])) {
+        pushSeg(segStart, i + 1);
+        segStart = i + 1;
+      }
+    }
+  }
+  if (segStart < raw.length) {
+    pushSeg(segStart, raw.length);
+  }
+  return segments;
+}
+
+/** Fast client-side gate mirroring the Rust deterministic reminder/follow-up parser. */
+export function looksLikeProactiveChatIntent(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.endsWith("?") && !isPoliteCommandQuestion(trimmed)) {
+    return false;
+  }
+
+  const segments = splitTopLevelSentences(trimmed);
+  if (segments.length <= 1) {
+    if (segments[0]?.quoted) return false;
+    return matchesProactiveSegmentPrefix(trimmed);
+  }
+
+  for (let i = 0; i < Math.min(segments.length, 2); i += 1) {
+    const seg = segments[i];
+    if (seg.quoted) break;
+    if (i === 1) {
+      const prev = segments[0];
+      if (
+        prev.quoted ||
+        prev.text.length > 60 ||
+        prev.text.endsWith("?") ||
+        prev.text.endsWith(":")
+      ) {
+        break;
+      }
+    }
+    if (matchesProactiveSegmentPrefix(seg.text)) {
+      return true;
+    }
+  }
+  return false;
 }
