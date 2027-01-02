@@ -2100,9 +2100,9 @@ export function CenterWorkspace({
                 type="button"
                 aria-label="Remove attached browser tab"
                 onClick={onClearSharedBrowserTab}
-                className="shrink-0 rounded-full p-0.5 opacity-70 hover:opacity-100"
+                className="appearance-none border-0 bg-transparent text-current inline-flex size-5 shrink-0 items-center justify-center rounded-full p-0 cursor-pointer opacity-70 transition-opacity hover:bg-[var(--bg-surface)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
               >
-                <X size={13} strokeWidth={1.6} aria-hidden="true" />
+                <X size={12} strokeWidth={1.6} aria-hidden="true" />
               </button>
             )}
           </div>

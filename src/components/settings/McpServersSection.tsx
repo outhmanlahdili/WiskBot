@@ -657,6 +657,7 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                       <span>{secretKey}=••••••••</span>
                       <button
                         type="button"
+                        className="appearance-none border-0 bg-transparent p-0 text-current inline-flex size-4 shrink-0 items-center justify-center rounded-full cursor-pointer opacity-70 transition-opacity hover:opacity-100"
                         aria-label={`Remove keyring secret ${secretKey}`}
                         title="Remove saved secret on save"
                         onClick={() =>
@@ -666,7 +667,7 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                           })
                         }
                       >
-                        <X size={11} aria-hidden="true" />
+                        <X size={10} aria-hidden="true" />
                       </button>
                     </span>
                   ))}
@@ -696,6 +697,7 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                       <span>{legacyKey}=••••••••</span>
                       <button
                         type="button"
+                        className="appearance-none border-0 bg-transparent p-0 text-current inline-flex size-4 shrink-0 items-center justify-center rounded-full cursor-pointer opacity-70 transition-opacity hover:opacity-100"
                         aria-label={`Remove legacy secret ${legacyKey}`}
                         title="Remove fallback secret on save"
                         onClick={() => {
@@ -708,7 +710,7 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                           });
                         }}
                       >
-                        <X size={11} aria-hidden="true" />
+                        <X size={10} aria-hidden="true" />
                       </button>
                     </span>
                   ))}
@@ -846,7 +848,7 @@ export function McpServersSection({ active }: McpServersSectionProps) {
                               onClick={() =>
                                 setExpandedId(isExpanded ? null : config.id)
                               }
-                              className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                              className="appearance-none border-0 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-medium cursor-pointer"
                               style={{
                                 background: "var(--bg-surface-hover)",
                                 color: "var(--text-secondary)",

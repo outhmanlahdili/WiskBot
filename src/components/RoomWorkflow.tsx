@@ -137,7 +137,11 @@ export function RoomWorkflow({ roomId, members, streaming, approval }: Props) {
         </div>
       )}
       {error && !open && (
-        <button type="button" onClick={() => void update({ action: "read" })}>
+        <button
+          type="button"
+          className="appearance-none border-0 bg-transparent p-0 text-current underline cursor-pointer"
+          onClick={() => void update({ action: "read" })}
+        >
           {error} · Refresh
         </button>
       )}

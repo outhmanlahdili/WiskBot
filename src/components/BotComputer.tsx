@@ -741,7 +741,7 @@ export function BotComputer({
                       >
                         <button
                           type="button"
-                          className="flex items-center gap-1.5 min-w-0 flex-1 text-left rounded px-1 py-0.5 hover:bg-[var(--bg-surface-hover)]"
+                          className="appearance-none border-0 bg-transparent text-inherit cursor-pointer flex items-center gap-1.5 min-w-0 flex-1 text-left rounded px-1 py-0.5 hover:bg-[var(--bg-surface-hover)]"
                           disabled={filesLoading || isLoadingThis}
                           onClick={() =>
                             entry.is_dir

@@ -172,7 +172,7 @@ export default function CodeBlock({
             type="button"
             aria-label="Copy code"
             onClick={copy}
-            className={`-mr-1 ml-auto flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[12px]
+            className={`appearance-none border-0 bg-transparent cursor-pointer -mr-1 ml-auto flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[12px]
               font-medium transition-colors duration-100 hover:bg-hover
               ${copied ? "text-green" : "text-ink-3 hover:text-ink"}`}
           >

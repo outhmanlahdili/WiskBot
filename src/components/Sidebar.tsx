@@ -615,7 +615,7 @@ export function Sidebar({
                     </span>
                     <button
                       type="button"
-                      className="underline font-medium"
+                      className="appearance-none border-0 bg-transparent p-0 text-current underline font-medium cursor-pointer"
                       disabled={editRoomSaving}
                       onClick={() =>
                         setEditRoomMembers((prev) =>
@@ -636,13 +636,14 @@ export function Sidebar({
                         @{missingId}
                         <button
                           type="button"
+                          className="appearance-none border-0 bg-transparent p-0 text-current inline-flex size-4 shrink-0 items-center justify-center rounded-full cursor-pointer opacity-70 transition-opacity hover:opacity-100"
                           aria-label={`Remove deleted bot ${missingId}`}
                           disabled={editRoomSaving}
                           onClick={() =>
                             setEditRoomMembers((prev) => prev.filter((id) => id !== missingId))
                           }
                         >
-                          <X size={11} aria-hidden="true" />
+                          <X size={10} aria-hidden="true" />
                         </button>
                       </span>
                     ))}
