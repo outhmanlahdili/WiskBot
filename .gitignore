@@ -20,5 +20,7 @@ workspace_state.json
 .DS_Store
 Thumbs.db
 
-# UI reference screenshots (untracked)
+# UI reference screenshots & local tool artifacts
 docs/references/
+graphify-out/
+Microsoft/
