@@ -54,6 +54,7 @@ export interface ToolPermissions {
   shell_exec: PermissionMode;
   update_memory: PermissionMode;
   network: boolean;
+  persist_browser_session?: boolean;
   sandbox?: boolean;
   sandbox_desktop?: boolean;
   sandbox_allowed_domains?: string[];
@@ -609,6 +610,46 @@ export interface McpServerTestResult {
   tool_count: number;
   tools: McpToolInfo[];
   message: string;
+}
+
+export interface BrowserBlockedRedirect {
+  attempted_target: string;
+  reason: string;
+  recorded_at: string;
+}
+
+export interface BrowserUncertainOutcome {
+  action: string;
+  destination: string;
+  reason: string;
+  recorded_at: string;
+}
+
+export interface BrowserDownloadOutcome {
+  ok: boolean;
+  filename: string;
+  relative_path?: string | null;
+  full_path?: string | null;
+  bytes?: number | null;
+  sha256_prefix?: string | null;
+  error?: string | null;
+  recorded_at: string;
+}
+
+export interface BrowserSessionStatus {
+  bot_id: string;
+  manual: boolean;
+  stopped: boolean;
+  activity: string;
+  title: string;
+  domain: string;
+  origin: string;
+  persisted_session: boolean;
+  active_route?: PinnedModelRoute | null;
+  last_blocked_redirect?: BrowserBlockedRedirect | null;
+  uncertain_outcome?: BrowserUncertainOutcome | null;
+  last_download?: BrowserDownloadOutcome | null;
+  session_cleanup_warning?: string | null;
 }
 
 export interface DaemonStatusResponse {

@@ -219,6 +219,9 @@ export function RightInspector({
   const [writeFilesMode, setWriteFilesMode] = useState<PermissionMode>("ask");
   const [shellExecMode, setShellExecMode] = useState<PermissionMode>("ask");
   const [networkEnabled, setNetworkEnabled] = useState(true);
+  const [persistBrowserSession, setPersistBrowserSession] = useState(false);
+  const [clearingBrowserSession, setClearingBrowserSession] = useState(false);
+  const [browserSessionNotice, setBrowserSessionNotice] = useState<string | null>(null);
   const [updateMemoryMode, setUpdateMemoryMode] = useState<PermissionMode>("ask");
   const [dirCheck, setDirCheck] = useState<DirectoryCheckResult | null>(null);
   const [checkingDir, setCheckingDir] = useState(false);
@@ -330,6 +333,8 @@ export function RightInspector({
     setWriteFilesMode(cfg?.permissions.write_files === "deny" ? "deny" : "ask");
     setShellExecMode(cfg?.permissions.shell_exec === "deny" ? "deny" : "ask");
     setNetworkEnabled(cfg?.permissions.network ?? true);
+    setPersistBrowserSession(Boolean(cfg?.permissions.persist_browser_session));
+    setBrowserSessionNotice(null);
     setUpdateMemoryMode(cfg?.permissions.update_memory ?? "ask");
     setScheduleEnabled(cfg?.schedule.enabled ?? false);
     setCatchUpMissed(cfg?.schedule.catch_up_missed ?? true);
@@ -443,6 +448,7 @@ export function RightInspector({
       writeFilesMode !== (cfg.permissions.write_files === "deny" ? "deny" : "ask") ||
       shellExecMode !== (cfg.permissions.shell_exec === "deny" ? "deny" : "ask") ||
       networkEnabled !== (cfg.permissions.network ?? true) ||
+      persistBrowserSession !== Boolean(cfg.permissions.persist_browser_session) ||
       updateMemoryMode !== (cfg.permissions.update_memory ?? "ask") ||
       scheduleEnabled !== cfg.schedule.enabled ||
       catchUpMissed !== cfg.schedule.catch_up_missed ||
@@ -469,6 +475,7 @@ export function RightInspector({
     writeFilesMode,
     shellExecMode,
     networkEnabled,
+    persistBrowserSession,
     updateMemoryMode,
     scheduleEnabled,
     catchUpMissed,
@@ -647,6 +654,7 @@ export function RightInspector({
         write_files: writeFilesMode,
         shell_exec: shellExecMode,
         network: networkEnabled,
+        persist_browser_session: persistBrowserSession,
         update_memory: updateMemoryMode,
       },
       schedule: {
@@ -1443,6 +1451,49 @@ export function RightInspector({
                             <SelectItem value="deny">Offline only</SelectItem>
                           </SelectContent>
                         </Select>
+                      </div>
+
+                      <div className="field">
+                        <Switch
+                          id="bot-persist-browser"
+                          placement="end"
+                          size="sm"
+                          label="Save browser session"
+                          description="Off by default (ephemeral incognito). Enable to keep logins isolated for this bot across restarts."
+                          checked={persistBrowserSession}
+                          onChange={(e) => setPersistBrowserSession(e.target.checked)}
+                        />
+                        {isTauriRuntime() && (
+                          <div className="flex items-center justify-between gap-2 pt-1.5">
+                            <ActionButton
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              disabled={busy || clearingBrowserSession}
+                              onClick={async () => {
+                                if (!bot) return;
+                                setClearingBrowserSession(true);
+                                setBrowserSessionNotice(null);
+                                try {
+                                  await invoke("browser_control", {
+                                    bot: bot.id,
+                                    command: "clear_session",
+                                  });
+                                  setBrowserSessionNotice("Saved browser session cleared.");
+                                } catch (err) {
+                                  setBrowserSessionNotice(formatBackendError(err));
+                                } finally {
+                                  setClearingBrowserSession(false);
+                                }
+                              }}
+                            >
+                              {clearingBrowserSession ? "Clearing…" : "Clear saved session"}
+                            </ActionButton>
+                          </div>
+                        )}
+                        {browserSessionNotice && (
+                          <p className="field__hint">{browserSessionNotice}</p>
+                        )}
                       </div>
 
                       <div className="safety-strip">

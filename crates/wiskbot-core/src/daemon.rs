@@ -497,6 +497,11 @@ pub fn validate_remote_daemon_url(raw: &str) -> Result<String, CoreError> {
 
 /// Computes lowercase hex SHA-256 without adding an external crate dependency (FIPS 180-4 / RFC 6234).
 pub fn sha256_hex(input: &str) -> String {
+    sha256_bytes_hex(input.as_bytes())
+}
+
+/// Computes lowercase hex SHA-256 over arbitrary bytes without an external dependency.
+pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -515,7 +520,6 @@ pub fn sha256_hex(input: &str) -> String {
         0x5be0cd19,
     ];
 
-    let bytes = input.as_bytes();
     let bit_len = (bytes.len() as u64).wrapping_mul(8);
     let mut padded = Vec::with_capacity((bytes.len() + 9 + 63) & !63);
     padded.extend_from_slice(bytes);

@@ -318,7 +318,7 @@ async fn build_single_provider_summary_async(
     })?
 }
 
-fn cancel_active_stream(
+pub(crate) fn cancel_active_stream(
     active_streams: &Arc<Mutex<HashMap<String, ActiveStream>>>,
     bot_id: &str,
     persist_partial: bool,
@@ -485,6 +485,7 @@ pub async fn delete_bot(app: tauri::AppHandle, bot_id: String, state: State<'_, 
         ).into());
     }
     crate::interactive::close(&app, &bot_id).await;
+    let _ = crate::interactive::clear_session_files(&state.data_dir, &bot_id);
     crate::desktop::stop_session(&app, &bot_id).await;
     let _ = cancel_active_stream(&state.active_streams, &bot_id, false)?;
     crate::sandbox::remove_bot_resources(&state, &bot_id).await;
@@ -2012,8 +2013,13 @@ pub async fn send_chat_message(
                             .unwrap_or(false);
 
                         let (ticket, browser_policy) = crate::interactive::review(
-                            &app, &bot_id_bg, room_turn.is_some(), &call,
-                        ).await;
+                            &app,
+                            &bot_id_bg,
+                            room_turn.is_some(),
+                            &call,
+                            &resolved_route,
+                        )
+                        .await;
                         let desktop_policy = crate::desktop::review(
                             &app, &bot_id_bg, room_turn.is_some(), &call,
                         ).await;
@@ -2398,7 +2404,10 @@ pub async fn send_chat_message(
                         {
                             PolicyVerdict::Deny { reason: "Execution environment changed. Send the request again.".into() }
                         } else if ticket.is_some() {
-                            crate::interactive::recheck(latest_perms.network)
+                            match &call {
+                                ToolCall::Browser(action) => crate::interactive::recheck(&latest_perms, action),
+                                _ => PolicyVerdict::Deny { reason: "Invalid browser ticket.".into() },
+                            }
                         } else if matches!(&call, ToolCall::Computer(_)) {
                             match crate::desktop::review(&app, &bot_id_bg, room_turn.is_some(), &call).await {
                                 Some(PolicyVerdict::Deny { reason }) => PolicyVerdict::Deny { reason },
@@ -2767,8 +2776,13 @@ pub async fn send_chat_message(
                         .unwrap_or(false);
 
                     let (ticket, browser_policy) = crate::interactive::review(
-                        &app, &bot_id_bg, room_turn.is_some(), &parsed.call,
-                    ).await;
+                        &app,
+                        &bot_id_bg,
+                        room_turn.is_some(),
+                        &parsed.call,
+                        &resolved_route,
+                    )
+                    .await;
                     let verdict = if let Some(policy) = browser_policy {
                         policy
                     } else if parsed.call.is_connector_tool() {
@@ -3133,7 +3147,10 @@ pub async fn send_chat_message(
                     {
                         PolicyVerdict::Deny { reason: "Execution environment changed. Send the request again.".into() }
                     } else if ticket.is_some() {
-                        crate::interactive::recheck(latest_perms.network)
+                        match &parsed.call {
+                            ToolCall::Browser(action) => crate::interactive::recheck(&latest_perms, action),
+                            _ => PolicyVerdict::Deny { reason: "Invalid browser ticket.".into() },
+                        }
                     } else if parsed.call.is_connector_tool() {
                         if latest_model != started_model {
                             PolicyVerdict::Deny {

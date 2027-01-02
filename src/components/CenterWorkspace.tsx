@@ -2060,7 +2060,14 @@ export function CenterWorkspace({
       </div>
 
       <div className="composer-wrap">
-        {!room && bot && <BrowserControls key={`browser-${bot.id}`} bot={bot.id} />}
+        {!room && bot && (
+          <BrowserControls
+            key={`browser-${bot.id}`}
+            bot={bot.id}
+            botName={config?.name || bot.id}
+            effectiveRouting={effectiveRouting}
+          />
+        )}
         {!room && bot && <GitHubWorkflow key={bot.id} bot={bot.id} onOpenConnectors={onOpenConnectors} />}
         {room && (
           <div className="room-members" role="group" aria-label="Address a room member">

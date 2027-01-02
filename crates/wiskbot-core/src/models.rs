@@ -330,6 +330,10 @@ pub struct ToolPermissions {
     pub update_memory: PermissionMode,
     #[serde(default = "default_true")]
     pub network: bool,
+    /// Opt-in per-bot persistence for the Windows WebView2 interactive browser profile.
+    /// Defaults to `false` (ephemeral incognito session).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub persist_browser_session: bool,
 }
 
 impl Default for ToolPermissions {
@@ -344,6 +348,7 @@ impl Default for ToolPermissions {
             shell_exec: PermissionMode::Ask,
             update_memory: PermissionMode::Ask,
             network: true,
+            persist_browser_session: false,
         }
     }
 }
