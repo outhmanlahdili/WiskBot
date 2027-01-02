@@ -9539,11 +9539,20 @@ textarea[data-slot="textarea"]:disabled {
 .browser-controls__page {
   display: flex;
   align-items: center;
-  flex: 1 1 140px;
+  flex: 1 1 160px;
   min-width: 0;
   gap: 8px;
   color: var(--text-muted);
   font-weight: 400;
+}
+
+.browser-controls__actions {
+  flex: 0 0 auto;
+}
+
+.browser-controls__actions button {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .browser-controls__page,

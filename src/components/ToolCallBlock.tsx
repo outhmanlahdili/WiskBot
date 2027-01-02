@@ -15,6 +15,7 @@ import {
   Terminal,
 } from "@/components/icons";
 import { formatBackendError, isTauriRuntime, openWorkspacePath } from "../api/bots";
+import { classifyBrowserNotice } from "../lib/browserUiHelpers";
 import type { ToolCallRecord } from "../types/bot";
 
 interface ToolCallBlockProps {
@@ -432,6 +433,11 @@ function classifyToolNotice(record: ToolCallRecord, rawError: string): ToolNotic
       isPre: false,
       action: { label: "Open Connectors", kind: "connectors" },
     };
+  }
+
+  if (record.tool === "browser") {
+    const browserNotice = classifyBrowserNotice(record.decision, trimmed);
+    if (browserNotice) return browserNotice;
   }
 
   if (

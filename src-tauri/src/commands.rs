@@ -1282,6 +1282,10 @@ fn sanitize_approval_feedback(raw: Option<String>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+fn should_defer_batched_browser_call(call: &ToolCall, browser_action_ran_this_turn: bool) -> bool {
+    browser_action_ran_this_turn && matches!(call, ToolCall::Browser(_))
+}
+
 fn format_tool_denial_message(call: &ToolCall, feedback: Option<&str>) -> String {
     let mut msg = if matches!(call, ToolCall::WriteFile { .. } | ToolCall::EditFile { .. }) {
         "[Tool Denied] The user denied this edit. The file was NOT modified and still contains its original content.".to_string()
@@ -1930,6 +1934,7 @@ pub async fn send_chat_message(
                     ));
 
                     let mut aborted = false;
+                    let mut browser_action_ran_this_turn = false;
                     for native in batch {
                         let call = match ToolCall::from_native(&native.name, native.arguments) {
                             Ok(c) => c,
@@ -2012,6 +2017,18 @@ pub async fn send_chat_message(
                             .lock()
                             .map(|s| s.contains(&bot_id_bg))
                             .unwrap_or(false);
+
+                        if should_defer_batched_browser_call(&call, browser_action_ran_this_turn) {
+                            conversation_messages.push(ProviderMessage::tool_result(
+                                native.id,
+                                result_tool_name,
+                                "[Deferred] Only one browser action can run per turn so page state stays fresh. Use the previous action's result and issue the next browser action in the next step.".to_string(),
+                            ));
+                            continue;
+                        }
+                        if matches!(&call, ToolCall::Browser(_)) {
+                            browser_action_ran_this_turn = true;
+                        }
 
                         let (ticket, browser_policy) = crate::interactive::review(
                             &app,
@@ -2225,6 +2242,9 @@ pub async fn send_chat_message(
                                                 bot_id: bot_id_bg.clone(),
                                             },
                                         );
+                                        if let Some(t) = ticket.as_ref() {
+                                            crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t).await;
+                                        }
                                         last_turn_text = turn_output.clone();
                                         loop_error = Some(CoreError::Cancelled);
                                         aborted = true;
@@ -2309,6 +2329,9 @@ pub async fn send_chat_message(
                         };
 
                         if outcome == ApprovalOutcome::Denied {
+                            if let Some(t) = ticket.as_ref() {
+                                crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t).await;
+                            }
                             let denial_msg = format_tool_denial_message(
                                 &call,
                                 denial_feedback.as_deref(),
@@ -2984,6 +3007,9 @@ pub async fn send_chat_message(
                                             bot_id: bot_id_bg.clone(),
                                         },
                                     );
+                                    if let Some(t) = ticket.as_ref() {
+                                        crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t).await;
+                                    }
                                     last_turn_text = parsed.preamble;
                                     loop_error = Some(CoreError::Cancelled);
                                     break;
@@ -3055,6 +3081,9 @@ pub async fn send_chat_message(
                     };
 
                     if outcome == ApprovalOutcome::Denied {
+                        if let Some(t) = ticket.as_ref() {
+                            crate::interactive::clear_waiting_approval(&app, &bot_id_bg, t).await;
+                        }
                         let denial_msg = format_tool_denial_message(
                             &parsed.call,
                             denial_feedback.as_deref(),
@@ -5303,6 +5332,19 @@ fn upsert_mcp_server_preserves_legacy_plaintext_secret_when_keyring_fails() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn batched_browser_calls_are_deferred_after_first_browser_action_in_turn() {
+    let browser_call = ToolCall::Browser(wiskbot_core::browser::BrowserAction::Snapshot {});
+    let read_call = ToolCall::ReadFile {
+        path: "notes.md".into(),
+        start_line: None,
+        end_line: None,
+    };
+    assert!(!should_defer_batched_browser_call(&browser_call, false));
+    assert!(should_defer_batched_browser_call(&browser_call, true));
+    assert!(!should_defer_batched_browser_call(&read_call, true));
 }
 
 #[test]

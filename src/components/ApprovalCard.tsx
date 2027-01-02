@@ -12,6 +12,7 @@ import {
 } from "@/components/icons";
 import { Button } from "@/components/ui/button-clean";
 import { ConnectorLogo, type ConnectorId } from "./ConnectorLogo";
+import { parseBrowserApprovalPreview } from "../lib/browserUiHelpers";
 import type { ApprovalDecision, ToolApprovalRequest } from "../types/bot";
 
 interface ApprovalCardProps {
@@ -312,34 +313,8 @@ function parseApprovalPreview(
   }
 
   if (tool === "browser" && sep >= 0) {
-    const [url, action = ""] = trimmed.slice(0, sep).split("\n");
-    const payload = trimmed.slice(sep + 2);
-    const fields = [
-      { label: "URL", value: url.slice(5) },
-      { label: "Action", value: action.slice(8) },
-    ];
-    if (action === "Action: snapshot") {
-      fields.push({ label: "Shares", value: "Visible text and controls with your model" });
-    }
-    if (payload === "{}") return { fields, body: "" };
-    try {
-      const data = JSON.parse(payload);
-      const control = data.control;
-      if (control && typeof control === "object") {
-        const label = control.label || control.name || control.kind;
-        fields.push({ label: "Target", value: `#${control.target} · ${label}` });
-      }
-      if (data.destination !== data.url || data.method) {
-        fields.push({ label: "To", value: [data.method?.toUpperCase(), data.destination].filter(Boolean).join(" ") });
-      }
-      if (typeof data.value === "string") return { fields, body: JSON.stringify(data.value) };
-      if (Array.isArray(data.fields)) {
-        return { fields, body: data.fields.length ? JSON.stringify(data.fields, null, 2) : "" };
-      }
-    } catch {
-      // Keep the original request visible if the preview format changes.
-    }
-    return { fields, body: payload };
+    const parsed = parseBrowserApprovalPreview(rawPreview);
+    if (parsed) return parsed;
   }
   if (tool === "web_browse" || tool === "web_fetch") {
     const match = trimmed.match(/^URL:\s*(.+)$/i);

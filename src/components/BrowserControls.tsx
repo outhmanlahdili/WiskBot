@@ -150,12 +150,13 @@ export function BrowserControls({
         )}
       </button>
 
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="browser-controls__actions flex items-center gap-1.5 shrink-0">
         {!status.manual && !status.stopped && (
           <Button
             type="button"
             size="sm"
             variant="secondary"
+            className="whitespace-nowrap shrink-0"
             disabled={busy}
             onClick={() => void control("stop")}
             icon={<Square size={12} aria-hidden="true" />}
@@ -167,6 +168,7 @@ export function BrowserControls({
           type="button"
           size="sm"
           variant="primary"
+          className="whitespace-nowrap shrink-0"
           disabled={busy}
           onClick={() => void control(status.manual ? "hand_back" : "take_over")}
         >

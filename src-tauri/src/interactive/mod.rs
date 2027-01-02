@@ -1161,8 +1161,23 @@ fn policy(ok: bool) -> PolicyVerdict {
 impl Ticket {
     pub fn review(&self) -> String {
         let mut payload = self.preview.clone();
-        if let BrowserAction::Fill { value, .. } = &self.action {
-            payload["value"] = json!(value);
+        match &self.action {
+            BrowserAction::Fill { value, .. } => {
+                payload["value"] = json!(value);
+            }
+            BrowserAction::Select { option, .. } => {
+                payload["option"] = json!(option);
+            }
+            BrowserAction::PressKey { key, .. } => {
+                payload["key"] = json!(key);
+            }
+            BrowserAction::Scroll { direction, amount } => {
+                payload["direction"] = json!(direction);
+                if let Some(a) = amount {
+                    payload["amount"] = json!(a);
+                }
+            }
+            _ => {}
         }
         if let Some(up) = &self.prepared_upload {
             payload["upload_file"] = json!({
@@ -1230,6 +1245,7 @@ impl Ticket {
                 }
                 if let Some(s) = all.get_mut(bot) {
                     s.active_route = Some(self.effective_route.clone());
+                    s.title.clear();
                     s.phase = BrowserPhase::Running;
                     s.recovery_note = None;
                     s.activity = "opening".into();
@@ -1255,6 +1271,28 @@ impl Ticket {
             let _ = app.emit_to("main", "browser-session", bot);
             if let Some(view) = nav_view {
                 wait_for_navigation(&view, prev_url.as_deref(), url, &op_cancel).await;
+                let fresh_title = match eval_page(
+                    &view,
+                    &op_cancel,
+                    json!({ "action": "ready_check" }),
+                )
+                .await
+                {
+                    PageEvalOutcome::Ok(data) => data["title"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_string),
+                    _ => None,
+                };
+                if let Some(title) = fresh_title {
+                    let mut all = sessions.lock().await;
+                    if let Some(s) = all.get_mut(bot) {
+                        if s.generation == nav_gen {
+                            s.title = title;
+                        }
+                    }
+                }
             }
             let blocked = {
                 let mut all = sessions.lock().await;
@@ -2346,6 +2384,35 @@ pub async fn review(
     }
 }
 
+pub(crate) fn clear_waiting_approval_state(s: &mut Session, generation: u64) -> bool {
+    if s.generation == generation
+        && s.phase == BrowserPhase::WaitingApproval
+        && !s.manual
+        && !s.stopped
+    {
+        s.phase = BrowserPhase::Idle;
+        s.activity = "idle".into();
+        true
+    } else {
+        false
+    }
+}
+
+pub async fn clear_waiting_approval(app: &AppHandle, bot: &str, ticket: &Ticket) {
+    let changed = {
+        let sessions = app.state::<Sessions>();
+        let mut all = sessions.lock().await;
+        if let Some(s) = all.get_mut(bot) {
+            clear_waiting_approval_state(s, ticket.generation)
+        } else {
+            false
+        }
+    };
+    if changed {
+        let _ = app.emit_to("main", "browser-session", bot);
+    }
+}
+
 pub fn recheck(perms: &ToolPermissions, action: &BrowserAction) -> PolicyVerdict {
     if !perms.network {
         return policy(false);
@@ -2892,5 +2959,72 @@ mod tests {
         s.interrupt_with_control(false, "Interrupted submit");
         assert_eq!(s.phase, BrowserPhase::Uncertain);
         assert!(s.uncertain_outcome.is_some());
+    }
+
+    #[test]
+    fn clear_waiting_approval_state_respects_generation_and_other_phases() {
+        let mut s = Session::default();
+        s.generation = 42;
+        s.phase = BrowserPhase::WaitingApproval;
+        s.activity = "waiting_approval".into();
+
+        // Stale generation is ignored.
+        assert!(!clear_waiting_approval_state(&mut s, 99));
+        assert_eq!(s.phase, BrowserPhase::WaitingApproval);
+
+        // Matching generation clears WaitingApproval to Idle.
+        assert!(clear_waiting_approval_state(&mut s, 42));
+        assert_eq!(s.phase, BrowserPhase::Idle);
+        assert_eq!(s.activity, "idle");
+
+        // Never clobbers ManualTakeover, Stopped, or Uncertain.
+        for (phase, manual, stopped) in [
+            (BrowserPhase::ManualTakeover, true, false),
+            (BrowserPhase::Stopped, false, true),
+            (BrowserPhase::Uncertain, false, false),
+        ] {
+            s.phase = phase;
+            s.manual = manual;
+            s.stopped = stopped;
+            assert!(!clear_waiting_approval_state(&mut s, 42));
+            assert_eq!(s.phase, phase);
+        }
+    }
+
+    #[test]
+    fn ticket_review_shows_select_key_scroll_details_without_leaking_fill_in_safe_preview() {
+        let route = test_route(
+            RouteTransport::Cloud,
+            "openrouter",
+            "openrouter/free",
+            "https://openrouter.ai/api/v1",
+        );
+        let mk = |action: BrowserAction| Ticket {
+            generation: 1,
+            url: "https://example.org/form".into(),
+            action,
+            preview: json!({
+                "url": "https://example.org/form",
+                "destination": "https://example.org/form",
+                "control": { "target": 5, "kind": "select-one", "name": "my-select", "label": "Choice" }
+            }),
+            sensitive_kind: SensitiveActionKind::Ordinary,
+            prepared_upload: None,
+            effective_route: route.clone(),
+        };
+
+        let sel_review = mk(BrowserAction::Select { target: 5, option: "Two".into() }).review();
+        assert!(sel_review.contains("\"option\": \"Two\""), "got: {sel_review}");
+
+        let key_review = mk(BrowserAction::PressKey { key: "Enter".into(), target: Some(5) }).review();
+        assert!(key_review.contains("\"key\": \"Enter\""), "got: {key_review}");
+
+        let scroll_review = mk(BrowserAction::Scroll { direction: "down".into(), amount: Some(400) }).review();
+        assert!(scroll_review.contains("\"direction\": \"down\""), "got: {scroll_review}");
+        assert!(scroll_review.contains("\"amount\": 400"), "got: {scroll_review}");
+
+        let fill_action = BrowserAction::Fill { target: 1, value: "PRIVATE_INPUT".into() };
+        assert!(!fill_action.safe_preview().contains("PRIVATE_INPUT"));
+        assert!(mk(fill_action).review().contains("\"value\": \"PRIVATE_INPUT\""));
     }
 }
